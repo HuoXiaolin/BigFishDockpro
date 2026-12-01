@@ -248,6 +248,37 @@ def check_widgets(api,runtime,output,checks):
                             window.resize(540,32);window._compact_cache=window._compact_surface=None
                             picture(window,'capsule-'+name)
                         indicator.deleteLater()
+                from compact_colors import area_colors
+                from PyQt5.QtCore import QRectF
+                from resource_compact import paint_clock
+                pixels=tuple(QColor('#1597f3' if x<8 else '#1663ea').getRgb()[:3]
+                             for y in range(16) for x in range(16))
+                cfg.update(panel_material='crystal',panel_theme='light',panel_color='#deedf9')
+                window.sync_palette()
+                window._content_contrast.refresh()
+                left_box=QRectF(0,0,window.width()/4,window.height())
+                right_box=left_box.translated(window.width()*3/4,0)
+                assert area_colors(window,left_box,window.colors)['ink']=='#101b25'
+                assert area_colors(window,right_box,window.colors)['ink']=='#ffffff'
+                frame=QImage(window.size(),QImage.Format_ARGB32_Premultiplied)
+                p=QPainter(frame)
+                try:
+                    with patch('resource_compact.draw_clock') as draw:
+                        paint_clock(window,p,('time','seconds'),window.width()-70,65,window.height()/2)
+                    assert draw.call_args.args[-1]=='#ffffff'
+                finally:p.end()
+                picture(window,'crystal-adaptive')
+
+                pixels=((25,17,67),)*256
+                cfg.update(panel_material='paper_glass',panel_color='#f5e8d2',panel_opacity=84,card_design='paper_glass')
+                window.sync_palette()
+                panel.refresh_content_style()
+                assert window._content_contrast.result and panel._content_contrast.result
+                cfg['adaptive_text_material']=False
+                window.sync_palette()
+                panel.refresh_content_style()
+                assert not window._content_contrast.result and not panel._content_contrast.result
+                cfg['adaptive_text_material']=True
                 for mode,light in [('light',True),('dark',False),('app',True)]:
                     cfg.update({key+'_content_mode':mode for key in ('panel','resource','daily_picture')})
                     daily.sync();window.sync_palette();panel.refresh_content_style()
@@ -269,4 +300,4 @@ def check_widgets(api,runtime,output,checks):
                 daily.close();daily.deleteLater()
     panel.apply_options()
     if not owned:window.sync_window()
-    checks.append('Desktop collection, folded capsule and daily picture render adaptive controls on purple, blue, light and split wallpapers; checked local foreground contrast for plain filenames, both manual modes, Dock theme changes and all three settings entry points.')
+    checks.append('Desktop collection, folded capsule and daily picture adapt on split wallpapers. Clear crystal paints white clock text on deep blue. Opaque paper uses its light material, and the global switch restores backdrop-driven colors.')

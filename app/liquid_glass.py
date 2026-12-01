@@ -1,8 +1,20 @@
-"""The original Dock liquid-glass renderer, shared by desktop collection panels."""
-from PyQt5.QtCore import Qt, QPointF, QRectF
-from PyQt5.QtGui import QColor, QLinearGradient, QRadialGradient, QBrush, QPen, QImage
-from appearance_presets import FLOWING_TINT, LIQUID_TINT, THEME_GRADIENTS, THEME_INKS, VIVID_BLUE
+"""Shared glass tint, wallpaper refraction and reflections for app surfaces."""
+from functools import lru_cache
 
+from PyQt5.QtCore import Qt, QPointF, QRectF
+from PyQt5.QtGui import (QBrush, QColor, QGradient, QImage, QLinearGradient,
+                         QPen, QRadialGradient, QTransform)
+from appearance_presets import FLOWING_TINT, LIQUID_TINT, THEME_GRADIENTS, THEME_INKS, VIVID_BLUE
+from liquid_lens import draw_backdrop, draw_reflections, pointer_glint
+
+
+# Frosted and paper finishes spread the reflection and bend less of the wallpaper.
+GLASS_OPTICS = {
+    'liquid': (1., .10, 1.), 'gloss': (.8, .24, 1.10), 'crystal': (.43, .15, .78),
+    'flowing': (.74, .30, .90), 'acrylic': (.38, .48, .74),
+    'mica': (0., .65, .56), 'paper_glass': (.22, .66, .66),
+}
+GLASS_MATERIALS = GLASS_OPTICS.keys()
 
 SURFACE_FINISHES = {
     'obsidian': dict(border=('#dfa47a','#dfa47a',220), border_w=1.2, corner=.23, spec=15, spec_wide=.92,
@@ -107,6 +119,13 @@ def dock_tint_layers(colors, transparency):
     return tint, layer_opacity
 
 
+def dock_text_tint(colors, cfg, has_wallpaper):
+    if cfg.get('clear_background') or cfg['dock_material']=='clear':
+        return 0.
+    tint, opacity = dock_tint_layers(colors, cfg['transparency'])
+    return surface_alpha(tint, cfg['dock_material'], wallpaper=has_wallpaper) * opacity / 255
+
+
 def material_palette(colors, material):
     colors = dict(colors)
     strength = {'gloss':1.55, 'acrylic':.22, 'mica':.08, 'clear':.12, 'solid':0}.get(material, 1)
@@ -115,6 +134,8 @@ def material_palette(colors, material):
     family='vivid' if material=='liquid' and tint==VIVID_BLUE else material
     if family in THEME_INKS:
         colors['fg']=QColor(THEME_INKS[family] if colors.get('light',True) else '#ffffff')
+    if material == 'liquid':
+        colors['tint_floor'] = round(colors['tint_floor'] * .42)
     if material!='clear' and (material!='liquid' or tint in ('',LIQUID_TINT,'#b8d9ef',VIVID_BLUE)):
         colors['wash']=THEME_GRADIENTS.get(family)
     if material=='flowing' and tint not in ('',FLOWING_TINT,'#ffe0e9'):
@@ -190,6 +211,8 @@ def merged_grad_stops(c):
 
 def material_alpha(alpha, material):
     if material == 'clear': return min(alpha, 30)
+    if material == 'liquid': return max(alpha, 16)
+    if material == 'gloss': return max(alpha, 22)
     if material == 'acrylic': return max(alpha, 130)
     if material == 'mica': return max(alpha, 232)
     if material == 'solid': return 255
@@ -199,9 +222,26 @@ def material_alpha(alpha, material):
     return alpha
 
 
+def surface_alpha(alpha, material, *, wallpaper=False, dynamic=False):
+    alpha = int(material_alpha(alpha, material))
+    if wallpaper or material in ('clear', 'solid'):
+        return alpha
+    if dynamic:
+        # A nonzero alpha keeps the body clickable on Qt's layered HWND.
+        return max(2, alpha)
+    if material == 'liquid':
+        return max(20, alpha)
+    if material == 'gloss':
+        return max(26, alpha)
+    return min(255, alpha + (10 if material == 'crystal' else 20))
+
+
 def material_blur(value, material):
     value = max(0,min(40,int(value)))
     if value == 0: return 0
+    if material=='liquid':
+        # Keep the default liquid setting sharp, with blur available above it.
+        return max(1, round((value - 6) * value / 34)) if value > 6 else 0
     if material=='acrylic': return max(16,min(40,value*2))
     if material=='mica': return max(24,min(40,value*3))
     if material=='gloss': return max(2,value//2)
@@ -211,7 +251,6 @@ def material_blur(value, material):
     return value
 
 
-from functools import lru_cache
 @lru_cache(maxsize=4)
 def grain_tile(material):
     tile = QImage(64,64,QImage.Format_ARGB32_Premultiplied)
@@ -264,11 +303,11 @@ def _material_wash(painter, rect, material, colors):
         stops=((0,'#ffad83',105),(.35,'#ef8879',66),(.67,'#843854',42),(1,'#372039',122))
         dark_strength=1.
     elif material=='flowing':
-        stops=((0,wash[0],108),(1,wash[1],98))
+        stops=((0,wash[0],68),(1,wash[1],54))
         dark_strength=.76
     else:
-        first,last={'crystal':(20,13),'paper_glass':(45,34)}.get(material,(18,14))
-        stops=((0,wash[0],first),(.56,'#ffffff',4),(1,wash[1],last))
+        first,last={'liquid':(6,4),'crystal':(13,9),'paper_glass':(45,34)}.get(material,(13,10))
+        stops=((0,wash[0],first),(.56,colors['tint'].name(),3),(1,wash[1],last))
         dark_strength=.38
     for position,value,alpha in stops:
         if material=='crystal':alpha=round(alpha*min(1,max(0,colors.get('spec',58)/58)))
@@ -276,7 +315,7 @@ def _material_wash(painter, rect, material, colors):
     painter.fillRect(rect,gradient)
 
 
-def _interaction_light(painter, rect, material):
+def _interaction_light(painter, rect, material, colors):
     # One finite animation is attached to the actual widget. Analysis images and
     # previews have no controller, and never create animation work while painting.
     controller=getattr(painter.device(),'_interaction_motion',None)
@@ -289,97 +328,152 @@ def _interaction_light(painter, rect, material):
     width=max(rect.height()*.9,rect.width()*.26)
     x=rect.left()-width+(rect.width()+width*2)*progress
     sheen=QLinearGradient(QPointF(x,rect.top()),QPointF(x+width,rect.bottom()))
+    tint = _reflection_tint(colors)
     for position,alpha in ((0,0),(.42,18),(.58,25),(1,0)):
-        sheen.setColorAt(position,QColor(255,255,255,round(alpha*amount)))
+        tint.setAlpha(round(alpha * amount))
+        sheen.setColorAt(position, tint)
     box=QRectF(x,rect.top(),width,rect.height()).intersected(rect)
     if not box.isEmpty():painter.fillRect(box,sheen)
 
 
-def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops):
-    """画一段玻璃（隔断模式下会有好几段，每段都有自己的圆角）。
+def _inset_transform(rect, inset):
+    sx = 1 - 2 * inset / rect.width()
+    sy = 1 - 2 * inset / rect.height()
+    return QTransform(sx, 0, 0, sy, rect.left() * (1 - sx) + inset,
+                      rect.top() * (1 - sy) + inset)
 
-    整段只做一次 setClipPath —— 复杂路径的裁切光栅化是这里最贵的操作，
-    之前每层各裁一次，一帧要裁好几遍，这就是鼠标滑动时占用偏高的主因。
-    """
-    if surface.cfg.get('clear_background', False): return
-    tint_a = int(material_alpha(tint_a, surface.cfg.get('dock_material', 'liquid')))
+
+def _reflection_tint(colors):
+    accent = QColor(colors.get('edge_tint') or colors.get('theme_color') or '#72aeca')
+    hue, saturation, lightness, _ = accent.getHsl()
+    return QColor.fromHsl(hue if hue >= 0 else 200, max(75, min(saturation, 154)),
+                          max(128, min(lightness, 183)))
+
+
+def glass_light(colors, stops, material):
+    strength = GLASS_OPTICS[material][2]
+    top = stops[0][1] if stops else 0
+    return _reflection_tint(colors), min(215, (colors['border'].alpha() * .42 + top * .97) * strength)
+
+
+def _paint_glass_reflection(painter, rect, colors, stops, strength):
+    """Tint two small areas inside the lens with feathered reflections."""
+    top_light = stops[0][1] if stops else 0
+    alpha = min(66, round((colors['border'].alpha() * .30 + top_light * .06) * strength))
+    if alpha <= 0:
+        return
+    width = min(154., rect.width() * .56)
+    height = min(12., rect.height() * .30, rect.width() * .36)
+    inset = min(2.2, height * .25)
+    left = rect.left() + rect.width() * .12
+    right = rect.right() - rect.width() * .11 - width
+    color = _reflection_tint(colors)
+    for x, y, opacity in ((left, rect.top() + inset, alpha),
+                          (right, rect.bottom() - height - inset, round(alpha * .46))):
+        reflection = QRadialGradient(.5, .5, .5)
+        reflection.setCoordinateMode(QGradient.ObjectBoundingMode)
+        for position, weight in ((0., 1.), (.48, .50), (1., 0.)):
+            color.setAlpha(round(opacity * weight))
+            reflection.setColorAt(position, color)
+        painter.fillRect(QRectF(x, y, width, height), reflection)
+
+
+def _paint_clear_connector(painter, path, rect, colors, connector):
+    # The transparent tether has no body tint. Its coloured refraction marks
+    # the narrow moving water surface while leaving the centre fully clear.
+    end = rect.topRight() if connector in ('top', 'bottom') else rect.bottomLeft()
+    reflection = QLinearGradient(rect.topLeft(), end)
+    tint = _reflection_tint(colors).lighter(109)
+    shade = tint.darker(268)
+    tint.setAlpha(182)
+    shade.setAlpha(156)
+    reflection.setColorAt(0., tint)
+    reflection.setColorAt(.48, tint)
+    reflection.setColorAt(.57, shade)
+    reflection.setColorAt(1., shade)
+    painter.save()
+    painter.setClipPath(path, Qt.IntersectClip)
+    painter.setBrush(Qt.NoBrush)
+    painter.setPen(QPen(QBrush(reflection), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    inset = min(.7, min(rect.width(), rect.height()) * .18)
+    painter.drawPath(_inset_transform(rect, inset).map(path))
+    painter.restore()
+
+
+def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops, *, backing_opacity=1., connector=None, dock_rim=False, cache_frame=True):
+    """Paint one glass surface, including individual Dock segments and the capsule bridge."""
+    if surface.cfg.get('clear_background', False) or path_rect.isEmpty():
+        return
+    material = surface.cfg.get('dock_material', c.get('material', 'liquid'))
+    if material == 'clear' and connector:
+        _paint_clear_connector(p, path, path_rect, c, connector)
+        return
+    refract, sheen, reflection_strength = GLASS_OPTICS.get(material, (0., 1., 1.))
+    glass_finish = material in GLASS_MATERIALS
+    from glass_feedback import for_painter
+    state = for_painter(p, surface) if glass_finish or surface.cfg['glass'] else None
+    feedback = state if glass_finish else None
+    if feedback:
+        path = feedback.shell_path(path)
+        path_rect = path.boundingRect()
+    texture = surface.backdrop if surface.cfg['glass'] else None
+    has_wallpaper = texture is not None and not texture.isNull()
+    tint_a = surface_alpha(tint_a, material, wallpaper=has_wallpaper,
+                           dynamic=surface.cfg.get('live_backdrop', False))
     p.save()
-    p.setClipPath(path)
-    if surface.cfg["glass"] and surface.backdrop is not None:
-        # 只画这一段所在的那块区域，避免整窗重绘浪费性能
-        # QPainter's explicit source rectangle uses physical pixmap pixels,
-        # even when the pixmap carries a DPR. The target remains logical.
-        ratio=surface.backdrop.devicePixelRatio()
-        source=QRectF(path_rect.x()*ratio,path_rect.y()*ratio,
-                      path_rect.width()*ratio,path_rect.height()*ratio)
-        p.drawPixmap(path_rect, surface.backdrop, source)
-        if tint_a > 0:
-            col = QColor(c["tint"])
-            col.setAlpha(tint_a)
-            p.fillRect(path_rect, col)
-    else:
-        col = QColor(c["tint"])
-        if surface.cfg.get('live_backdrop'):
-            # A nonzero alpha keeps the body clickable on Qt's layered HWND.
-            col.setAlpha(max(2, tint_a))
+    frame_opacity = p.opacity()
+    body_opacity = frame_opacity * backing_opacity
+    p.setOpacity(body_opacity)
+    p.setClipPath(path, Qt.IntersectClip)
+    if has_wallpaper:
+        # Target coordinates are logical, but Qt's source rectangle is physical.
+        ratio = texture.devicePixelRatio()
+        source = QRectF(path_rect.x() * ratio, path_rect.y() * ratio,
+                        path_rect.width() * ratio, path_rect.height() * ratio)
+        if glass_finish and refract > 0 and tint_a < 255:
+            draw_backdrop(p, path, path_rect, texture, refract, dock_rim=dock_rim, cache_frame=cache_frame)
         else:
-            col.setAlpha(min(255, tint_a + (10 if surface.cfg.get('dock_material')=='crystal' else 20)))
-        p.fillRect(path_rect, col)
+            p.drawPixmap(path_rect, texture, source)
+    if tint_a:
+        tint = QColor(c['tint'])
+        tint.setAlpha(tint_a)
+        p.fillRect(path_rect, tint)
+    if material in ('acrylic', 'mica', 'obsidian', 'velvet'):
+        p.fillRect(path_rect, QBrush(grain_tile(material)))
 
-    material = surface.cfg.get('dock_material',c.get('material','liquid'))
-    if material in ('acrylic','mica','obsidian','velvet'): p.fillRect(path_rect,QBrush(grain_tile(material)))
+    _material_wash(p, path_rect, material, c)
+    if material != 'crystal' or c.get('spec', 0) > 0:
+        _interaction_light(p, path_rect, material, c)
 
-    # 竖向渐变 + 顶部高光（已经合并成一条渐变，省一次裁切+填充）
-    # 注：实测这里用 QLinearGradient 直接填充比"缓存贴图再拉伸"更快，
-    # 因为 Qt 的线性渐变填充走的是优化过的快路径。
-    g = QLinearGradient(QPointF(0, path_rect.top()), QPointF(0, path_rect.bottom()))
-    for pos, a in stops:
-        g.setColorAt(pos, QColor(255, 255, 255, a))
-    p.fillRect(path_rect, QBrush(g))
-    _material_wash(p,path_rect,material,c)
-    if material!='crystal' or c.get('spec',0)>0:
-        _interaction_light(p,path_rect,material)
-
-    # 跟着鼠标走的柔光（液态感的关键）
-    # 只填"柔光实际照到的那一块"：半径外的颜色本来就是全透明，
-    # 限制填充范围不改变画面，但能省掉几倍的像素量。
-    if surface.spec_alpha > 0.01:
-        wide = float(c.get("spec_wide", 1.2))
-        radius = bar.height() * wide
-        if path_rect.left() - radius <= surface.spec_x <= path_rect.right() + radius:
-            rad = QRadialGradient(QPointF(surface.spec_x, bar.center().y()), radius)
-            a = int(c["spec"] * surface.spec_alpha)
-            rad.setColorAt(0.0, QColor(255, 255, 255, a))
-            rad.setColorAt(0.55, QColor(255, 255, 255, int(a * 0.35)))
-            rad.setColorAt(1.0, QColor(255, 255, 255, 0))
-            box = QRectF(surface.spec_x - radius, path_rect.top(),
-                         radius * 2.0, path_rect.height()).intersected(path_rect)
-            if not box.isEmpty():
-                p.fillRect(box, QBrush(rad))
-
-    # 光感模式：再补一道斜向的"光扫过玻璃"的光带，就是那种带光照的观感
-    # （同样只填光带实际覆盖的那一段，右边全透明的地方不浪费像素）
-    if c.get("gloss"):
-        gx0 = path_rect.left()
-        gy0 = path_rect.top()
-        sweep_w = max(path_rect.height()*1.5,path_rect.width()*.85)
-        sweep = QLinearGradient(QPointF(gx0, gy0),
-                                QPointF(gx0 + sweep_w, path_rect.bottom()))
-        sweep.setColorAt(0.00, QColor(255, 255, 255, 0))
-        sweep.setColorAt(0.25, QColor(255, 255, 255, 12))
-        sweep.setColorAt(0.38, QColor(255, 255, 255, 190))
-        sweep.setColorAt(0.45, QColor(255, 255, 255, 28))
-        sweep.setColorAt(0.60, QColor(255, 255, 255, 0))
-        sbox = QRectF(gx0, path_rect.top(), sweep_w,
-                      path_rect.height()).intersected(path_rect)
-        if not sbox.isEmpty():
-            p.fillRect(sbox, QBrush(sweep))
+    if not glass_finish and surface.spec_alpha > .01:
+        radius = bar.height() * c.get('spec_wide', 1.2)
+        box = QRectF(surface.spec_x - radius, path_rect.top(), 2 * radius,
+                     path_rect.height()).intersected(path_rect)
+        if not box.isEmpty():
+            reflection = QRadialGradient(QPointF(surface.spec_x, bar.center().y()), radius)
+            alpha = round(c['spec'] * surface.spec_alpha * sheen)
+            tint = _reflection_tint(c)
+            for position, weight in ((0., 1.), (.55, .35), (1., 0.)):
+                tint.setAlpha(round(alpha * weight))
+                reflection.setColorAt(position, tint)
+            p.fillRect(box, reflection)
+    if glass_finish:
+        # Even perfectly clear glass catches light at the tangent. Highlight
+        # strength sets that light; fading the whole widget still fades it all.
+        p.setOpacity(frame_opacity)
+        accent, intensity = glass_light(c, stops, material)
+        draw_reflections(p, path, path_rect, accent, intensity, dock_rim=dock_rim)
+        if feedback and feedback.hover and feedback.cfg.get('motion_enabled', True):
+            pointer_glint(p, path, path_rect, accent, intensity, feedback.pointer, feedback.hover, dock_rim=dock_rim)
+    elif material not in ('solid', 'clear'):
+        _paint_glass_reflection(p, path_rect, c, stops, reflection_strength)
     p.restore()
 
-    # 描边（不需要裁切）
-    pen = QPen(c["border"])
-    pen.setWidthF(float(c.get("border_w", 1.0)))
-    p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
-    p.drawPath(path)
+    if material not in GLASS_MATERIALS and not connector and material != 'clear':
+        p.save()
+        p.setOpacity(p.opacity() * backing_opacity)
+        p.setPen(QPen(c['border'], float(c.get('border_w', 1.))))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        p.restore()
 

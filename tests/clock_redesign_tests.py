@@ -51,6 +51,7 @@ def run(api,runtime,root,output,checks):
                 x=15+(index%3)*370;y=32+(index//3)*260
                 sp.setPen(QColor('#36516a'));sp.setFont(QFont('Microsoft YaHei UI',11));sp.drawText(x,y-7,title);sp.drawPixmap(x,y,tile)
         sp.end();sheet=sheet.copy(0,0,1120,530);sheet.save(str(Path(output)/'clock-redesign-overview.png'))
+        runtime.clock.set_enabled(True)
         runtime.clock.resize(520,280);dialog=ClockOptions(runtime.clock);dialog.show();app.processEvents()
         assert dialog.tabs.count()==4 and len(dialog.style_buttons)==6
         assert sum(item.isChecked() for item,value in dialog.style_buttons)==1
@@ -91,7 +92,8 @@ def run(api,runtime,root,output,checks):
         for field in dialog.weekdays:assert field.mapTo(viewport,field.rect().bottomRight()).x()<viewport.width(),'weekday selector clipped'
         dialog.grab().save(str(Path(output)/'clock-redesign-settings-3.png'))
         runtime.clock.resize(320,180);runtime.clock.position_flip();app.processEvents()
-        assert runtime.clock.flip_button.y()==14 and runtime.clock.flip_button.size().width()==12 and runtime.clock.flip_button.size().height()==12 and runtime.clock.flip_button.iconSize().width()==12 and not runtime.clock.flip_button.text()
+        flip = runtime.clock.flip_button
+        assert (flip.y(), flip.width(), flip.height(), flip.iconSize().width(), flip.text())==(14,12,12,12,''), (flip.geometry(), flip.iconSize(), flip.text())
         from clock_design import draw
         from clock_appearance import normalize as clock_options
         options=clock_options({});options['_header_controls']=True;labels=[];image=QPixmap(320,180);image.fill(Qt.transparent);p=QPainter(image)

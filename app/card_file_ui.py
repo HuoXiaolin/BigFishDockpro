@@ -1,10 +1,11 @@
 """Shell-composed state icons and bounded file-name layout for collection cards."""
 import ctypes
 import os
+from collections import OrderedDict
 from stat import S_ISDIR
 from ctypes import wintypes
 from PyQt5.QtCore import Qt, QRect, QSize
-from PyQt5.QtGui import QColor, QIcon, QPalette, QTextLayout, QTextOption, QFontMetrics
+from PyQt5.QtGui import QColor, QIcon, QPalette, QPixmapCache, QTextLayout, QTextOption, QFontMetrics
 from PyQt5.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QStyle, QApplication, QListView
 
 
@@ -62,23 +63,41 @@ def extract_card_hicon(api,path,pixels,hide_shortcut=False):
         if fallback:api.user32.DestroyIcon(fallback)
 
 
-def file_name_lines(text,font,width):
+def file_name_lines(text,font,width,max_lines=3):
     layout=QTextLayout(text,font);option=QTextOption();option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere);layout.setTextOption(option)
     layout.beginLayout();lines=[]
-    for _ in range(3):
+    for _ in range(max_lines):
         line=layout.createLine()
         if not line.isValid():break
         line.setLineWidth(max(1,width));start=line.textStart();length=line.textLength()
         remaining=text[start:]
-        lines.append(QFontMetrics(font).elidedText(remaining,Qt.ElideRight,width) if len(lines)==2 and start+length<len(text) else text[start:start+length].rstrip())
+        lines.append(QFontMetrics(font).elidedText(remaining,Qt.ElideRight,width) if len(lines)==max_lines-1 and start+length<len(text) else text[start:start+length].rstrip())
     layout.endLayout();return lines
 
 
 class FileNameDelegate(QStyledItemDelegate):
+    def __init__(self, view, provider):
+        super().__init__(view)
+        self.provider = provider
+        self.icons = OrderedDict()
+
+    def visible_icon(self, index):
+        path, pixels, icon_view, state = index.data(Qt.UserRole+1)
+        key = (path, pixels, icon_view, tuple(state) if state is not None else None)
+        if key not in self.icons:
+            self.icons[key] = QIcon(file_item_pixmap(self.provider, path, pixels,
+                                                   state=state, hide_shortcut=icon_view))
+            if len(self.icons) > 48:
+                self.icons.popitem(last=False)
+        self.icons.move_to_end(key)
+        return self.icons[key]
+
     def paint(self,painter,option,index):
         opt=QStyleOptionViewItem(option);self.initStyleOption(opt,index)
         view=opt.widget;is_list=view.viewMode()==QListView.ListMode
-        text=opt.text;icon=QIcon(opt.icon);opt.text='';opt.icon=QIcon()
+        text=opt.text
+        icon=QIcon(opt.icon) if not opt.icon.isNull() else self.visible_icon(index)
+        opt.text='';opt.icon=QIcon()
         # Only the selection/hover surface is native; names and icons are drawn below.
         # An empty native label still gets a focus mark over our custom filename.
         opt.state &= ~QStyle.State_HasFocus
@@ -142,14 +161,16 @@ def picture_thumbnail(path,pixels,state=None):
 
 PICTURE_SUFFIXES={'.jpg','.jpeg','.png','.webp','.bmp','.gif','.tif','.tiff','.ico'}
 
-from functools import lru_cache
-@lru_cache(maxsize=96)
 def _picture_thumbnail(path,stamp,length,pixels):
     from PyQt5.QtGui import QImageReader,QPixmap,QPainter
-    if os.path.splitext(path)[1].lower() not in PICTURE_SUFFIXES:return None
+    key=f'fish-card-thumb:{pixels}:{stamp}:{length}:{path}'
+    cached=QPixmapCache.find(key)
+    if cached is not None:return cached
     reader=QImageReader(path);reader.setAutoTransform(True);size=reader.size()
     if not size.isValid():return None
     reader.setScaledSize(size.scaled(QSize(pixels,pixels),Qt.KeepAspectRatio));image=reader.read()
     if image.isNull():return None
     image=image.scaled(pixels,pixels,Qt.KeepAspectRatio,Qt.SmoothTransformation)
-    result=QPixmap(pixels,pixels);result.fill(Qt.transparent);painter=QPainter(result);painter.drawImage((pixels-image.width())//2,(pixels-image.height())//2,image);painter.end();return result
+    result=QPixmap(pixels,pixels);result.fill(Qt.transparent);painter=QPainter(result);painter.drawImage((pixels-image.width())//2,(pixels-image.height())//2,image);painter.end()
+    QPixmapCache.insert(key,result)
+    return result

@@ -74,7 +74,7 @@ def resolve(window, runtime, point=None, *, snap_edges=True, snap_peers=True):
     if snap_peers:
         custom = getattr(runtime, 'custom_cards', None)
         cards = (*runtime.panels.windows.values(), *runtime.notes.windows.values(),
-                 runtime.clock, runtime.calendar, runtime.resources.window, getattr(runtime, 'spectrum', None),
+                 *runtime.time_windows.values(), runtime.resources.window, getattr(runtime, 'spectrum', None),
                  getattr(runtime, 'daily_picture', None),
                  *getattr(runtime.resources, 'desktop_cards', {}).values(),
                  *(custom.windows.values() if custom else ()))

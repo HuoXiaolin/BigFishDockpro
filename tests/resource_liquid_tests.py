@@ -599,9 +599,10 @@ def run(api,runtime,app,output,checks):
         current=wallpapers[0];now=0.0
         wallpaper.invalidate_source()
         service.set_options(motion_enabled=False, resource_expanded_width=501, resource_expanded_height=321,
-                            resource_edge='free', resource_halo=True)
-        # Large panels cache the background at half resolution. The four
-        # margins must stay transparent and the far side must still be filled.
+                            resource_edge='free', resource_halo=True,
+                            resource_appearance=dict(w.background, blur=20))
+        # Strong blur can use a half-resolution cache while clear glass keeps
+        # full detail. Both must preserve the transparent animation margins.
         try:
             with patch.object(wallpaper,'desktop_wallpaper',side_effect=lambda _: (current,2,QColor('white'),monitor,monitor)), \
                  patch.object(wallpaper,'time',SimpleNamespace(monotonic=lambda:now)), \
@@ -631,6 +632,9 @@ def run(api,runtime,app,output,checks):
                         assert first.pixelColor(x,y).blue()<cache.pixelColor(x,y).blue()
                     w.sync_wallpaper()
                     if compact:assert frame.save(str(output/'liquid-wallpaper-compact.png'))
+                with patch.object(runtime.dock, 'preview', False), patch.object(w, 'background', dict(w.background, blur=6)):
+                    w.grab()
+                    assert w.glass.image.width() == round(w.width()*w.devicePixelRatioF())
                 assert frame.save(str(output/'liquid-expanded-clip.png'))
                 assert cache.width()==round(w.width()*w.devicePixelRatioF()/2)
                 for image in (cache,frame):

@@ -1,6 +1,8 @@
 """Choose a readable foreground against a solid or composited background."""
 from functools import lru_cache
 
+MATERIAL_OPACITY_LIMIT = .75
+
 
 def rgb(color):
     return tuple(int(color[i:i+2], 16) for i in (1, 3, 5))
@@ -22,6 +24,22 @@ def blend(color, backdrop, opacity):
 def foreground(color, backdrop=None, opacity=1):
     luminance = _luminance(blend(color, backdrop, opacity))
     return '#000000' if (luminance+.05)/.05 >= 1.05/(luminance+.05) else '#ffffff'
+
+
+def follows_backdrop(opacity, prefer_material=True):
+    return not prefer_material or opacity < MATERIAL_OPACITY_LIMIT
+
+
+def text_surface(color, backdrop, opacity, prefer_material=True):
+    """Choose the material, visible composite, or unmodified backdrop for auto ink."""
+    if backdrop is not None and not prefer_material:
+        return backdrop
+    return blend(color, backdrop if follows_backdrop(opacity, prefer_material) else None, opacity)
+
+
+def light_surface(color):
+    # Compare the slate ink actually painted on light surfaces with white.
+    return contrast(color, '#101b25') >= contrast(color, '#ffffff')
 
 
 def contrast(color, ink):
@@ -96,7 +114,22 @@ def wallpaper_samples(window, local_rect=None, *, allow_fallback=False):
     return _pixels(key, region.getRect())
 
 
-def wallpaper_color(window, local_rect=None):
-    samples = wallpaper_samples(window, local_rect)
+def native_wallpaper_samples(hwnd, points):
+    """Read the wallpaper at physical points below a non-Qt window."""
+    from wallpaper_source import _window_monitor, wallpaper_key
+    monitor=_window_monitor(hwnd).monitor
+    location=(monitor.left,monitor.top,monitor.right,monitor.bottom)
+    key=wallpaper_key(hwnd,location,allow_fallback=True)
+    if key[0] and key[1] is None:
+        return ()
+    x0,y0=min(x for x,_ in points),min(y for _,y in points)
+    width=max(x for x,_ in points)-x0+1
+    height=max(y for _,y in points)-y0+1
+    pixels=_pixels(key,(x0,y0,width,height))
+    return tuple(pixels[(y-y0)*16//height*16+(x-x0)*16//width] for x,y in points)
+
+
+def wallpaper_color(window, local_rect=None, *, allow_fallback=False):
+    samples = wallpaper_samples(window, local_rect, allow_fallback=allow_fallback)
     if samples:
         return tuple(sum(channel)/len(samples) for channel in zip(*samples))

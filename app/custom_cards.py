@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import QApplication, QWidget
 from appearance_presets import dock_appearance, panel_appearance
 from capsule_glass import CapsuleGlass
 from custom_card_data import SAMPLERS
-from card_design import paint_capsule_card,paint_design
+from card_design import paint_capsule_card
 from resource_compact import text
 from resource_options import content_columns
 from screen_layout import capture, project, screen_records
@@ -114,7 +114,7 @@ class CustomCard(QWidget):
 
     def sync(self,card):
         self.card=card
-        if card.get('appearance_source')!='app':
+        if card.get('appearance_source')!='app' and card['style']!='follow':
             self.glass.clear();self.glass.uses_wallpaper=False
         self.setProperty('clickThroughKey','custom:'+card['id'])
         self.setWindowTitle(card['title']+' · 大肥鱼Dock')
@@ -313,21 +313,23 @@ class CustomCard(QWidget):
         dock=self.runtime.dock;cfg=dock.cfg;rect=QRectF(self.rect()).adjusted(1,1,-1,-1)
         card=self.card;style=card['style'];following=card.get('appearance_source')=='app'
         background=dock_appearance(cfg) if following else panel_appearance(cfg)
-        colors=dock.base_theme_colors(background['theme'])
         custom={} if following else card['colors'];factor=cfg['card_scale']/70
+        glass = following or style == 'follow'
+        if glass and custom.get('surface'):
+            background = dict(background, color=custom['surface'])
+        colors=dock.base_theme_colors(background['theme'])
         from capsule_scale import native_host
         host=native_host(self) if self.embedded else None
-        clear=background['material']=='clear' if following else style=='clear' or style=='follow' and background['material']=='clear'
+        clear=background['material']=='clear' if glass else style=='clear'
         from component_contrast import card_text_ink, content_contrast
         mode=cfg.get('custom_card_content_mode','auto')
         custom_ink=custom.get('text') if mode=='auto' else None
         surface=QColor(custom.get('surface') or ('#f5fafc' if colors['light'] else '#1e2b34'))
-        if style=='follow':surface.setAlpha(min(250,155+background['opacity']))
         if host and mode=='auto' and not custom.get('surface'):
             light=host.colors['light']
             ink_background=QColor(host.colors['surface']).getRgb()[:3]
         else:
-            solid=None if following or clear else surface.name(QColor.HexArgb)
+            solid=None if glass or clear else surface.name(QColor.HexArgb)
             glass_style=dict(background,material='clear') if clear else background
             light=content_contrast(self,dock,glass_style,mode,self.update,solid=solid,custom_ink=bool(custom_ink))
             ink_background=self._content_contrast.ink_background
@@ -335,14 +337,11 @@ class CustomCard(QWidget):
         if host:
             paint_capsule_card(p,QRectF(self.rect()),dict(host.colors,ink=ink,light=light),'lavender',host.background,
                                radius=12,base=custom.get('surface'))
-        elif following:
-            self.glass.paint(p,self,self.service.runtime.dock,12,moving=self.drag is not None,appearance=background)
+        elif glass:
+            self.glass.paint(p,self,dock,12,moving=self.drag is not None,appearance=background,edge_tint=custom.get('accent'))
         elif not clear:
             path=QPainterPath();path.addRoundedRect(rect,12,12)
             p.fillPath(path,surface)
-            if style=='follow':
-                design=dict(theme_color=custom.get('accent') or cfg['theme_color'],panel_color=background['color'],card_design=cfg['card_design'])
-                paint_design(p,rect,design,corner_radius=12,header_separator=False)
         muted=QColor('#34485a' if light else '#e1ebf3')
         fonts={key:max(1,round(size*factor)) for key,size in card['fonts'].items()}
         latest=self.runtime.resources.latest;now=datetime.datetime.now()

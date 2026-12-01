@@ -21,7 +21,8 @@ def run(output,checks):
     assert background_mode(auto, None, previous='light') == 'light'
     assert background_mode(auto, None) == 'system'
     auto.update(taskbar_mode='color', taskbar_color='#ffffff', taskbar_opacity=100)
-    assert background_mode(auto, (0,0,0)) == 'light'
+    assert background_mode(auto, (0,0,0)) == 'dark'
+    assert background_mode(dict(auto,adaptive_text_material=False), (0,0,0)) == 'light'
     auto['taskbar_mode']='system'
     assert background_mode(auto, (0,0,0)) == 'system'
     auto['taskbar_text_auto']=False
@@ -86,6 +87,17 @@ def run(output,checks):
         gdi.GetPixel.return_value=0xffffffff
         assert composed_color(points) is None
         assert all(c.args[0]==123 for c in gdi.GetPixel.call_args_list)
+    from taskbar_surface import _sample_screen_dc
+    import struct
+    gdi = Mock()
+    gdi.SelectClipRgn.return_value = 2
+    points = [(-1700, -960), (2080, 1180), (10, -960), (2080, 1180)]
+    sampled = {(0,0):11, (3780,1):22, (1710,0):33}
+    gdi.GetPixel.side_effect = lambda dc, x, y: sampled[x,y]
+    assert _sample_screen_dc(gdi, 123, points) == [11,22,33,22]
+    info = gdi.CreateDIBSection.call_args.args[1]
+    assert struct.unpack_from('<ii', info, 4) == (3781,-2)
+    assert [(c.args[2],c.args[6],c.args[7]) for c in gdi.BitBlt.call_args_list] == [(0,-1700,-960),(1,-1700,1180)]
     for original in (None,0,1):
         with tempfile.TemporaryDirectory(prefix='bfp-taskbar-theme-') as folder:
             path=Path(folder)/'restore.json';state={'system':original,'apps':1};events=[]
@@ -133,5 +145,5 @@ def run(output,checks):
     with patch('background_contrast.wallpaper_color',side_effect=OSError):
         component.sync()
     assert component.text.sync.call_args.args==('light',)
-    checks.append('Taskbar automatic text: wallpaper-only contrast for the taskbar monitor, real image strips on a mixed-DPI secondary display, auto-hide, primary fallback, modes and last good color.')
+    checks.append('Taskbar automatic text: transparent styles use the taskbar wallpaper and opaque styles use their tint. Turning off material priority restores wallpaper selection. Real image strips cover mixed-DPI and auto-hide fallback.')
     checks.append('taskbar text: follow/white/black normalization; fake registry preserves application theme; original/missing value restore, newer user override wins, crash recovery, disk/registry failure rollback, isolated no-op; text-only change does not restart background backend (no real Windows theme changed)')

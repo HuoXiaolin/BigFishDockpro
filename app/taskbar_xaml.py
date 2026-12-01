@@ -135,7 +135,7 @@ def effect_settings(cfg):
     if taskbar_surfaces_requested(cfg):
         import dock as api
         from shell_appearance import system_appearance
-        from shell_appearance_model import appearance, brush_spec, panel_highlight, panel_ink
+        from shell_appearance_model import appearance, brush_spec, panel_border_alpha, panel_ink, samples_backdrop
         style = appearance(cfg, 'notifications', *system_appearance(api))
         brush = brush_spec(style)
         if cfg.get('shell_notifications_tray_overflow', True):
@@ -146,9 +146,9 @@ def effect_settings(cfg):
                 from taskbar_text import system_mode
                 mode = system_mode()
                 system_text_light = None if mode is None else bool(mode)
-            ink = 0 if style['text_mode'] == 'auto' else (
+            ink = 0 if samples_backdrop(style) else (
                 1 if panel_ink(style, system_text_light=system_text_light) == '#000000' else 2)
-            settings[MENU_STYLE] = (brush, ink, panel_highlight(style), int(style['material'] == 'flowing'))
+            settings[MENU_STYLE] = (brush, ink, panel_border_alpha(style), 0)
     return settings
 
 

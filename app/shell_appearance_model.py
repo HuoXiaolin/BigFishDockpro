@@ -3,7 +3,7 @@ import re
 from functools import lru_cache
 from typing import NamedTuple
 from appearance_presets import APPEARANCE_SOURCES, DEFAULT_PANEL_STYLE, dock_appearance
-from background_contrast import blend, foreground, rgb
+from background_contrast import blend, follows_backdrop, foreground, rgb
 
 KINDS = ('start', 'notifications')
 NOTIFICATION_PARTS = (('quick', '快速设置'), ('media', '媒体控制'), ('toast', '通知弹窗'),
@@ -112,13 +112,11 @@ def catalog(start_page, notification_page):
 
 @lru_cache(maxsize=32)
 def _dock_surface(material, theme, accent, opacity, blur_enabled, highlight, system_light):
-    from liquid_glass import dock_theme_colors, dock_tint_layers, material_alpha
+    from liquid_glass import dock_theme_colors, dock_tint_layers, surface_alpha
     colors = dock_theme_colors(dict(dock_material=material, theme=theme, theme_color=accent,
                                    dock_highlight=highlight), system_light)
     tint, layer_opacity = dock_tint_layers(colors, 100 - opacity)
-    alpha = material_alpha(tint, material)
-    if not blur_enabled:
-        alpha = min(255, alpha + (10 if material == 'crystal' else 20))
+    alpha = surface_alpha(tint, material, wallpaper=blur_enabled)
     return colors['tint'].name(), (0 if material == 'clear' else round(alpha * layer_opacity)), colors['light']
 
 
@@ -136,6 +134,7 @@ def appearance(cfg, kind, system_light=True, transparent=True):
         values = {key: cfg[prefix + key] for key in ('material', 'theme', 'color', 'opacity', 'blur', 'highlight')}
     values.setdefault('blur_enabled', True)
     values['text_mode'] = cfg[prefix + 'text_mode']
+    values['adaptive_text_material'] = cfg.get('adaptive_text_material',True)
     values['system_light'] = system_light
     values['light'] = system_light if values['theme'] == 'auto' else values['theme'] == 'light'
     if source == 'app':
@@ -165,13 +164,14 @@ def brush_spec(values):
     opacity = max(0, min(100, values['opacity']))
     alpha = values.get('tint_alpha', round(opacity / 100 * 255))
     tint = f'#{alpha:02x}' + color[1:]
-    if alpha == 255 or material in ('clear', 'solid', 'mica') or not values['blur_enabled'] or not values['blur']:
+    blur = values.get('brush_blur', values['blur'])
+    if alpha == 255 or material in ('clear', 'solid', 'mica') or not values['blur_enabled'] or not blur:
         return 'solid', tint, 0
     # Dock composites its tint over the background. Native Acrylic's luminosity
     # blend produces a different colour even when fed the same RGB and opacity.
     if 'tint_alpha' not in values and material in ('acrylic', 'paper_glass'):
         return 'acrylic', tint, opacity
-    return 'blur', tint, max(0, min(50, values.get('brush_blur', values['blur'])))
+    return 'blur', tint, max(0, min(50, blur))
 
 
 def background(values):
@@ -188,6 +188,11 @@ def shows_backdrop(style):
     return style.get('tint_alpha', round(style['opacity'] * 255 / 100)) < 255
 
 
+def samples_backdrop(style):
+    alpha = style.get('tint_alpha', round(style['opacity'] * 255 / 100))
+    return style['text_mode']=='auto' and follows_backdrop(alpha/255,style.get('adaptive_text_material',True))
+
+
 def panel_ink(style, surface=None, system_text_light=None):
     mode = style['text_mode']
     if mode == 'white':
@@ -198,15 +203,32 @@ def panel_ink(style, surface=None, system_text_light=None):
         light = style['system_light'] if system_text_light is None else system_text_light
         return '#000000' if light else '#ffffff'
     # A sampled surface already includes the brush and backdrop.
-    return foreground(surface if surface is not None and shows_backdrop(style) else style['color'])
+    return foreground(surface if surface is not None and samples_backdrop(style) else style['color'])
 
 
 def menu_color(ink):
     return '#26323e' if ink == '#ffffff' else '#edf5fc'
 
 
-def panel_highlight(style):
-    return round(style['highlight'] * 1.6)
+def panel_border_alpha(style):
+    from liquid_glass import GLASS_MATERIALS
+    material = style['material']
+    return 0 if material in GLASS_MATERIALS or material == 'clear' else round(style['highlight'] * 1.6)
+
+
+def glass_surface_edge(style, default):
+    from liquid_glass import GLASS_OPTICS
+    optics = GLASS_OPTICS.get(style['material'])
+    if not optics or not style['highlight']:
+        return default
+    peak = min(165, round(style['highlight'] * 2 * optics[2]))
+    brush = ['<LinearGradientBrush StartPoint="0,0" EndPoint="0,1">']
+    for offset, alpha, rgb in ((0, peak, 'e3f3f8'), (.08, peak//6, '71868a'),
+                               (.25, peak//4, '131e25'), (.75, peak//4, '131e25'),
+                               (.92, peak//6, '71868a'), (1, peak, 'd8eaf1')):
+        brush.append(f'<GradientStop Offset="{offset}" Color="#{alpha:02x}{rgb}"/>')
+    brush.append('</LinearGradientBrush>')
+    return 'BorderThickness=1', 'BorderBrush:=' + ''.join(brush)
 
 
 def rules(cfg, kind, system_light=True, transparent=True, surface_color=None, system_text_light=None, layout=None):
@@ -215,13 +237,10 @@ def rules(cfg, kind, system_light=True, transparent=True, surface_color=None, sy
     ink = panel_ink(style, surface_color, system_text_light)
     theme = 'Light' if ink == '#000000' else 'Dark'
     brush = background(style)
-    highlight = panel_highlight(style)
-    edge = f'#{highlight:02x}ffffff'
-    if style['material'] == 'flowing':
-        edge_brush = '<LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#b864e8de" Offset="0"/><GradientStop Color="#b88a64eb" Offset="1"/></LinearGradientBrush>'
-    else:
-        edge_brush = f'<SolidColorBrush Color="{edge}"/>'
-    surface = [f'Background:={brush}', 'CornerRadius=18', 'BorderThickness=1', f'BorderBrush:={edge_brush}', f'RequestedTheme={theme}']
+    alpha = panel_border_alpha(style)
+    edge = ('BorderThickness=1', f'BorderBrush:=<SolidColorBrush Color="#{alpha:02x}ffffff"/>') if alpha else (
+        'BorderThickness=0', 'BorderBrush=Transparent')
+    surface = [f'Background:={brush}', 'CornerRadius=18', *glass_surface_edge(style, edge), f'RequestedTheme={theme}']
     result = []
     def add(target, *properties):
         result.append((target, list(properties)))
@@ -338,8 +357,7 @@ def rules(cfg, kind, system_light=True, transparent=True, surface_color=None, sy
         # Cascading Windows menus share the same presenter template at every depth.
         add('MenuFlyoutPresenter', f'Background:={brush}', 'CornerRadius=12', 'BorderThickness=0',
             'BorderBrush=Transparent', f'Foreground={ink}')
-        add('FlyoutPresenter', f'Background:={brush}', 'CornerRadius=12', 'BorderThickness=1',
-            f'BorderBrush:={edge_brush}', f'Foreground={ink}')
+        add('FlyoutPresenter', f'Background:={brush}', 'CornerRadius=12', *edge, f'Foreground={ink}')
         search = 'Cortana.UI.Views.TaskbarSearchPage'
         search_root = search + ' > Grid#RootGrid'
         search_frame = 'Grid#OuterBorderGrid > Grid#BorderGrid'
@@ -354,7 +372,7 @@ def rules(cfg, kind, system_light=True, transparent=True, surface_color=None, sy
             add(search_frame + ' > Border#' + name, 'Visibility=Collapsed')
         input_brush = f'<SolidColorBrush Color="#19{ink[1:]}"/>'
         add('Grid#RootGrid > Border#TaskbarSearchBackground', f'Background:={input_brush}',
-            'CornerRadius=12', 'BorderThickness=1', f'BorderBrush:={edge_brush}', f'RequestedTheme={theme}')
+            'CornerRadius=12', *edge, f'RequestedTheme={theme}')
         add('Cortana.UI.Views.RichSearchBoxControl#SearchBoxControl > Grid#RootGrid',
             'CornerRadius=12', f'RequestedTheme={theme}')
         add('Cortana.UI.Views.CortanaRichSearchBox#SearchTextBox', f'Foreground={ink}', f'RequestedTheme={theme}')
@@ -435,6 +453,7 @@ def rules(cfg, kind, system_light=True, transparent=True, surface_color=None, sy
 def search_content_styles(ink, style=None):
     # These selectors target the Windows Search document handled by the bundled engine.
     edge = f'{ink}30'
+    outline = f'1px solid {edge}'
     menu_background = menu_color(ink)
     menu_styles = ()
     if style is not None:
@@ -442,8 +461,11 @@ def search_content_styles(ink, style=None):
         # can add the current tint and blur without selecting a second theme.
         alpha = style.get('tint_alpha', round(style['opacity'] * 255 / 100))
         menu_background = f'{style["color"]}{alpha:02x}'
-        if style['blur_enabled'] and style['blur'] and style['material'] not in ('clear', 'solid', 'mica'):
-            menu_styles = (f'backdrop-filter: blur({style["blur"]}px) !important',)
+        if not panel_border_alpha(style):
+            outline = '1px solid transparent'
+        blur = style.get('brush_blur', style['blur'])
+        if style['blur_enabled'] and blur and style['material'] not in ('clear', 'solid', 'mica'):
+            menu_styles = (f'backdrop-filter: blur({blur}px) !important',)
     results = '#root:not(.zeroInput19H1) '
     return (
         ('html, body, #rootContainer, #root, .scr, #searchPane, #qfContainer, .leftPane, .searchResults, .topResults',
@@ -471,7 +493,7 @@ def search_content_styles(ink, style=None):
          (f'color: {ink} !important',)),
         ('#menuContainer, .contextMenu',
          (f'background-color: {menu_background} !important', f'color: {ink} !important',
-          'border-radius: 12px !important', f'outline: 1px solid {edge} !important', *menu_styles)),
+          'border-radius: 12px !important', f'outline: {outline} !important', *menu_styles)),
         ('.contextMenu::before, .contextMenu::after', ('background-color: transparent !important',)),
         ('#menuContainer .menuItem, #menuContainer .menuItem span, .contextMenu .menuItem, .contextMenu .menuItem span',
          (f'color: {ink} !important',)),
@@ -495,7 +517,7 @@ def settings(cfg, kind, owner_pid, system_light=True, transparent=True, surface_
             # Never force a legacy OS feature or restart the native shell host.
             'disableNewStartMenuLayout': 'default',
             'bigfish_theme': 'Light' if ink == '#000000' else 'Dark'}
-    if kind == 'start' and style['text_mode'] == 'auto' and shows_backdrop(style):
+    if kind == 'start' and samples_backdrop(style):
         data['bigfish_live_ink'] = ink
     if kind == 'start':
         layout = layout or _display_start_layout()

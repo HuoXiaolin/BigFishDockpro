@@ -367,6 +367,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.add_field(appearance, 'dock_material')
         self.add_field(appearance, 'theme')
         self.add_field(appearance, 'theme_color')
+        self.add_field(appearance, 'adaptive_text_material')
+        self.fields['adaptive_text_material'].setToolTip('开启后，高透材质按背景选色，材质占主导时按底色选色。关闭后，始终按背景选色。')
         section_marker(appearance,'质感与尺寸')
         self.add_field(appearance, 'dock_highlight')
         self.add_field(appearance, 'transparency')
@@ -380,11 +382,14 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.add_field(appearance, 'blur_mode')
         self.add_field(appearance, 'magnify')
         self.add_field(appearance, 'motion_enabled')
-        self.fields['motion_enabled'].setToolTip('悬停、展开和切换时短暂流动，静止后停止；壁纸取样位置保持不变。')
+        self.fields['motion_enabled'].setToolTip('鼠标经过时显示边缘高光和拉伸鼓包，按下图标时轻压回弹。')
+        self.add_field(appearance, 'bump_level')
+        self.fields['bump_level'].setToolTip('调节指针经过图标时 Dock 边缘的拱起高度，可在上方预览。')
         section_marker(appearance,'Dock 扩展')
         from settings_design import ResponsiveFields
         extras=ResponsiveFields()
-        for key,title in [('dock_reflections','图标倒影'),('dock_clock','时间'),('dock_quick_settings','九宫格'),('dock_add_button','＋ 添加')]:
+        for key,title in [('dock_reflections','图标倒影'),('dock_clock','时间'),('dock_quick_settings','九宫格'),
+                          ('dock_app_search','应用快搜'),('dock_add_button','＋ 添加')]:
             control=ModernCheckBox(title);self.fields[key]=control;extras.add(control)
         appearance.addRow(extras)
         from compact_clock import CALENDAR_OPTIONS
@@ -396,7 +401,6 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.clock_options = clock_options
         self.fields['dock_clock'].toggled.connect(clock_options.setEnabled)
         appearance.addRow(self.field_label('时钟内容'), clock_options)
-        self.add_field(appearance, 'bump_level')
         layout = appearance
         section_marker(layout,'停靠与交互')
         self.add_field(layout, 'position')
@@ -1189,7 +1193,7 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             navigation.setFocus(Qt.ShortcutFocusReason)
             return
         runtime=self.tray.runtime
-        actions={'@clock':runtime.clock.open_settings,'@calendar':runtime.calendar.open_settings,'@notes':runtime.notes.manage,'@groups':runtime.panels.manage_groups,'@layouts':runtime.productivity.open_layouts,'@references':runtime.productivity.open_references}
+        actions={'@clock':lambda:runtime.clock.open_settings(),'@calendar':lambda:runtime.calendar.open_settings(),'@notes':runtime.notes.manage,'@groups':runtime.panels.manage_groups,'@layouts':runtime.productivity.open_layouts,'@references':runtime.productivity.open_references}
         if key in actions:actions[key]();return
         if key not in self.catalog:
             return

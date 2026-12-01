@@ -1066,5 +1066,676 @@
   "resource_lyrics": true,
   "resource_equalizer": "flow",
   "resource_quota_alert": true,
-  "resource_open_page": "last"
+  "resource_open_page": "last",
+  "first_run_workspace": {
+    "magnify": true,
+    "glass": true,
+    "running_dots": true,
+    "show_name": true,
+    "sep_split": true,
+    "flash_enabled": false,
+    "flash_auto_hide": true,
+    "flash_edge_hide": true,
+    "flash_drop": true,
+    "taskbar_text_auto": true,
+    "motion_enabled": true,
+    "card_snap": true,
+    "card_edge_hide": false,
+    "passthrough_alt_unlock": true,
+    "dock_reflections": true,
+    "dock_clock": true,
+    "dock_quick_settings": true,
+    "dock_add_button": true,
+    "dock_app_search": true,
+    "dock_clock_seconds": true,
+    "dock_clock_weekday": true,
+    "dock_clock_lunar": true,
+    "dock_clock_festival": true,
+    "calendar_enabled": false,
+    "calendar_locked": false,
+    "watermark_enabled": true,
+    "watermark_auto_contrast": true,
+    "clock_enabled": true,
+    "clock_flipped": true,
+    "clock_locked": false,
+    "spectrum_enabled": true,
+    "spectrum_locked": true,
+    "spectrum_manual_size": true,
+    "daily_picture_enabled": true,
+    "daily_picture_locked": false,
+    "daily_picture_manual_size": true,
+    "notes_enabled": true,
+    "notes_visible": true,
+    "dock_visible": true,
+    "panels_visible": true,
+    "hide_tray": false,
+    "merged_panels": true,
+    "merged_collapsed": true,
+    "merged_compact": false,
+    "screen_corners": true,
+    "desktop_middle_toggle": true,
+    "desktop_icons_override": true,
+    "panel_enabled": true,
+    "panel_locked": false,
+    "panel_auto_hide": true,
+    "panel_face": false,
+    "panel_face_interactive": true,
+    "panel_face_auto_switch": true,
+    "desktop_auto_sort": true,
+    "clear_background": false,
+    "dock_idle_fade": false,
+    "resource_idle_fade": true,
+    "flash_idle_fade": false,
+    "clock_idle_fade": false,
+    "calendar_idle_fade": false,
+    "daily_picture_idle_fade": false,
+    "spectrum_idle_fade": false,
+    "watermark_idle_fade": false,
+    "resource_enabled": true,
+    "resource_click_through": false,
+    "resource_auto_hide": true,
+    "resource_collapsed": false,
+    "resource_capsule_taskbar": false,
+    "resource_taskbar": true,
+    "resource_taskbar_click_through": false,
+    "resource_bt_tray": true,
+    "resource_cpu": true,
+    "resource_memory": true,
+    "resource_network": true,
+    "resource_gpu": true,
+    "resource_rank": true,
+    "resource_bluetooth": true,
+    "resource_system_status": true,
+    "resource_fps": true,
+    "resource_cpu_temp": true,
+    "resource_gpu_temp": true,
+    "resource_cpu_power": true,
+    "resource_gpu_power": true,
+    "resource_traffic": true,
+    "resource_disk_activity": false,
+    "resource_cpu_frequency": true,
+    "resource_cpu_voltage": true,
+    "resource_cpu_fan": true,
+    "resource_cpu_pump": true,
+    "resource_gpu_frequency": true,
+    "resource_gpu_fan": true,
+    "resource_gpu_memory": false,
+    "resource_disk_temp": true,
+    "resource_board_temp": true,
+    "resource_case_temp": false,
+    "resource_board_fan": true,
+    "resource_pomodoro": true,
+    "resource_water_enabled": false,
+    "resource_agenda": true,
+    "resource_alert_agenda": true,
+    "resource_alert_focus": true,
+    "resource_alert_water": true,
+    "resource_alert_battery": true,
+    "resource_alert_almanac": true,
+    "resource_reminder_sound": true,
+    "resource_runner_enabled": false,
+    "resource_tray_runner_enabled": true,
+    "resource_app_traffic": false,
+    "resource_task_threshold": true,
+    "resource_threshold": true,
+    "resource_halo": true,
+    "resource_liquid": true,
+    "resource_edge_snap": true,
+    "resource_peer_snap": true,
+    "resource_face": true,
+    "resource_face_interactive": true,
+    "resource_face_auto_switch": true,
+    "resource_weather": true,
+    "resource_alert_weather": true,
+    "resource_weather_location": true,
+    "resource_weather_alert_sound": true,
+    "resource_weather_compact": true,
+    "resource_news": true,
+    "resource_task_music": true,
+    "resource_task_music_colorful": true,
+    "resource_hide_unavailable": true,
+    "resource_compact_auto_width": false,
+    "resource_compact_ai": true,
+    "resource_compact_music": false,
+    "resource_compact_rings": true,
+    "resource_clock": true,
+    "resource_ai": true,
+    "resource_ai_tray": true,
+    "resource_music": true,
+    "resource_lyrics": true,
+    "resource_quota_alert": true,
+    "resource_mail": false,
+    "resource_mail_notifications": true,
+    "resource_alert_mail_code": true,
+    "resource_mail_icon": false,
+    "resource_alert_caps_lock": false,
+    "resource_alert_input_mode": false,
+    "resource_alert_num_lock": false,
+    "resource_alert_microphone": false,
+    "resource_alert_touchpad": false,
+    "resource_alert_volume": false,
+    "resource_alert_brightness": false,
+    "resource_alert_bluetooth_link": true,
+    "resource_alert_network_link": true,
+    "resource_edge_hide": false,
+    "resource_geometry_locked": false,
+    "resource_alert_stopwatch": true,
+    "resource_alert_alarm": true,
+    "resource_clock_weekday": true,
+    "resource_clock_lunar": true,
+    "resource_clock_festival": false,
+    "resource_compact_rotate_left": true,
+    "resource_compact_rotate_center": true,
+    "resource_compact_rotate_right": true,
+    "resource_almanac_term": true,
+    "resource_almanac_lunar": true,
+    "resource_almanac_civil": true,
+    "resource_almanac_countdown": true,
+    "shell_start_enabled": true,
+    "shell_notifications_enabled": true,
+    "shell_notifications_quick": true,
+    "shell_notifications_media": true,
+    "shell_notifications_toast": true,
+    "shell_notifications_calendar": true,
+    "shell_notifications_tray_overflow": true,
+    "shell_notifications_taskbar_menu": true,
+    "position": "custom",
+    "custom_bottom": 150,
+    "bottom_margin": 6,
+    "icon_size": 42,
+    "card_scale": 80,
+    "corner_radius": 16,
+    "desktop_icon_mode": "both",
+    "desktop_layer_mode": "custom",
+    "passthrough_mode": "custom",
+    "panel_layer": "bottom",
+    "panel_collapse_style": "bar",
+    "panel_geometry": [
+      579,
+      149,
+      800,
+      580
+    ],
+    "panel_page_size": 24,
+    "panel_face_scale": 100,
+    "panel_ball_diameter": 44,
+    "panel_fold_height": 44,
+    "panel_capsule_ratio": 50,
+    "merged_geometry": [
+      0,
+      0,
+      480,
+      278
+    ],
+    "merged_active": "apps",
+    "merge_initialized": true,
+    "disabled_categories": [],
+    "taskbar_mode": "clear",
+    "taskbar_opacity": 32,
+    "taskbar_color": "#85c6ed",
+    "taskbar_blur": 12,
+    "taskbar_text_mode": "dark",
+    "resource_edge": "top",
+    "resource_layer": "top",
+    "resource_fold": "pill",
+    "resource_app_fold": "ball",
+    "resource_expanded_width": 480,
+    "resource_expanded_height": 309,
+    "resource_compact_width": 480,
+    "resource_compact_height": 33,
+    "resource_compact_badge_height": 18,
+    "resource_content_scale": 90,
+    "resource_face_scale": 100,
+    "resource_compact_metrics": [
+      "traffic",
+      "battery",
+      "volume",
+      "agenda"
+    ],
+    "resource_compact_order": [
+      "ai",
+      "music",
+      "resources",
+      "alert_quota",
+      "weather",
+      "water",
+      "pomodoro",
+      "alert_almanac",
+      "connection",
+      "bluetooth",
+      "mail",
+      "device_caps_lock",
+      "device_input_mode",
+      "device_num_lock",
+      "device_microphone",
+      "device_touchpad",
+      "brightness",
+      "traffic",
+      "alert_mail_new",
+      "alert_weather",
+      "alert_focus",
+      "alert_water",
+      "alert_stopwatch",
+      "alert_alarm",
+      "alert_mail_code",
+      "runner",
+      "face",
+      "alert_agenda",
+      "agenda",
+      "alert_battery",
+      "volume",
+      "device_network_link",
+      "device_bluetooth_link",
+      "battery",
+      "clock"
+    ],
+    "resource_compact_zones": {
+      "alert_agenda": "right",
+      "face": "center",
+      "agenda": "right",
+      "alert_battery": "right",
+      "volume": "right",
+      "device_network_link": "right",
+      "device_bluetooth_link": "right",
+      "battery": "right",
+      "clock": "right"
+    },
+    "resource_capsule_taskbar_position": "custom",
+    "resource_taskbar_anchor": {
+      "ratio": 0.5
+    },
+    "resource_capsule_taskbar_anchor": {
+      "ratio": 0.5494791666666666
+    },
+    "resource_taskbar_position": "right",
+    "resource_taskbar_layer": "bottom",
+    "resource_task_metrics": [
+      "cpu_temp",
+      "gpu_temp",
+      "memory",
+      "network",
+      "cpu_power",
+      "gpu_power",
+      "fps"
+    ],
+    "clock_style": "orbit",
+    "calendar_style": "calendar_card",
+    "spectrum_style": "peak_bars",
+    "spectrum_layer": "bottom",
+    "spectrum_ring_height": 140,
+    "watermark_size": 16,
+    "watermark_position": "center",
+    "watermark_mode": "tile",
+    "watermark_layer": "top",
+    "display_layout": {
+      "dock": {
+        "area": [
+          0,
+          0,
+          1920,
+          1020
+        ],
+        "rect": [
+          0,
+          0,
+          1920,
+          1020
+        ],
+        "screen": ""
+      },
+      "merged": {
+        "area": [
+          0,
+          0,
+          1536,
+          816
+        ],
+        "rect": [
+          -1,
+          0,
+          480,
+          278
+        ],
+        "ui_scale": 0.8,
+        "density": 0.8,
+        "screen": ""
+      },
+      "panels": {
+        "apps": {
+          "area": [
+            0,
+            0,
+            1920,
+            1020
+          ],
+          "rect": [
+            5,
+            0,
+            260,
+            250
+          ],
+          "screen": ""
+        },
+        "folders": {
+          "area": [
+            0,
+            0,
+            1920,
+            1020
+          ],
+          "rect": [
+            536,
+            0,
+            260,
+            250
+          ],
+          "screen": ""
+        },
+        "documents": {
+          "area": [
+            0,
+            0,
+            1920,
+            1020
+          ],
+          "rect": [
+            800,
+            0,
+            275,
+            317
+          ],
+          "screen": ""
+        },
+        "images": {
+          "area": [
+            0,
+            0,
+            1920,
+            1020
+          ],
+          "rect": [
+            269,
+            0,
+            267,
+            166
+          ],
+          "screen": ""
+        },
+        "media": {
+          "area": [
+            0,
+            0,
+            1920,
+            1020
+          ],
+          "rect": [
+            1079,
+            1,
+            267,
+            237
+          ],
+          "screen": ""
+        },
+        "archives": {
+          "area": [
+            0,
+            0,
+            1920,
+            1020
+          ],
+          "rect": [
+            668,
+            95,
+            320,
+            172
+          ],
+          "screen": ""
+        },
+        "other": {
+          "area": [
+            0,
+            0,
+            1920,
+            1020
+          ],
+          "rect": [
+            1349,
+            0,
+            260,
+            171
+          ],
+          "screen": ""
+        }
+      },
+      "merge_groups": {}
+    },
+    "clock_layout": {
+      "area": [
+        0,
+        0,
+        1536,
+        816
+      ],
+      "rect": [
+        1199,
+        242,
+        337,
+        190
+      ],
+      "density": 0.8,
+      "screen": ""
+    },
+    "calendar_layout": {
+      "area": [
+        0,
+        0,
+        1536,
+        816
+      ],
+      "rect": [
+        1170,
+        222,
+        326,
+        296
+      ],
+      "density": 0.8,
+      "screen": ""
+    },
+    "resource_layout": {
+      "area": [
+        0,
+        0,
+        1536,
+        816
+      ],
+      "rect": [
+        529,
+        0,
+        480,
+        33
+      ],
+      "screen": ""
+    },
+    "daily_picture_layout": {
+      "area": [
+        0,
+        0,
+        1536,
+        816
+      ],
+      "rect": [
+        1202,
+        0,
+        334,
+        245
+      ],
+      "screen": ""
+    },
+    "spectrum_layout": {
+      "area": [
+        0,
+        0,
+        1536,
+        816
+      ],
+      "rect": [
+        481,
+        305,
+        616,
+        264
+      ],
+      "screen": ""
+    },
+    "flash_layout": {
+      "area": [
+        0,
+        0,
+        1536,
+        816
+      ],
+      "rect": [
+        2,
+        601,
+        29,
+        68
+      ],
+      "screen": ""
+    },
+    "desktop_panels": [
+      {
+        "id": "apps",
+        "name": "应用",
+        "merge_group": "default",
+        "font_size": 12,
+        "font_scale": 0.6474455007490585,
+        "geometry": [
+          4,
+          1,
+          349,
+          253
+        ],
+        "collapsed": true,
+        "compact": false,
+        "enabled": true,
+        "icon_alignment": "center"
+      },
+      {
+        "id": "folders",
+        "name": "文件夹",
+        "merge_group": "default",
+        "font_size": 11,
+        "font_scale": 0.5602536997885835,
+        "geometry": [
+          4,
+          1,
+          265,
+          156
+        ],
+        "collapsed": false,
+        "compact": false,
+        "enabled": true,
+        "view": "list"
+      },
+      {
+        "id": "documents",
+        "name": "文档",
+        "merge_group": "default",
+        "font_size": 10,
+        "font_scale": 0.5602536997885835,
+        "geometry": [
+          4,
+          1,
+          302,
+          219
+        ],
+        "collapsed": false,
+        "compact": false,
+        "enabled": true,
+        "view": "list",
+        "sort": "modified_desc",
+        "icon_alignment": "center"
+      },
+      {
+        "id": "images",
+        "name": "图片",
+        "merge_group": "default",
+        "geometry": [
+          269,
+          0,
+          267,
+          166
+        ],
+        "collapsed": false,
+        "compact": false,
+        "enabled": true,
+        "view": "small",
+        "icon_alignment": "center"
+      },
+      {
+        "id": "media",
+        "name": "影音",
+        "merge_group": "default",
+        "geometry": [
+          1079,
+          1,
+          267,
+          237
+        ],
+        "collapsed": false,
+        "compact": false,
+        "enabled": true
+      },
+      {
+        "id": "archives",
+        "name": "压缩包",
+        "merge_group": "default",
+        "geometry": [
+          668,
+          95,
+          320,
+          172
+        ],
+        "collapsed": false,
+        "enabled": true,
+        "merged": true
+      },
+      {
+        "id": "other",
+        "name": "其他",
+        "merge_group": "default",
+        "geometry": [
+          1349,
+          0,
+          260,
+          171
+        ],
+        "collapsed": false,
+        "compact": false,
+        "enabled": true
+      }
+    ],
+    "merge_groups": [
+      {
+        "id": "default",
+        "name": "合并组 1",
+        "active": "",
+        "geometry": [],
+        "collapsed": false,
+        "compact": true,
+        "fold": {
+          "style": "ball",
+          "ratio": 50
+        }
+      }
+    ],
+    "resource_component_locations": {
+      "ai": "capsule",
+      "picture": "desktop"
+    },
+    "component_passthrough": {
+      "resource": "apps",
+      "panel:images": "apps",
+      "panel:apps": "apps"
+    }
+  }
 }

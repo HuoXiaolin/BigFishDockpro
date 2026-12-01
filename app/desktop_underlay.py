@@ -140,11 +140,15 @@ def exposed_wallpaper_samples(window,local_rect):
 
 def window_samples(window, local_rect, *, sources=None):
     """Return a 16 by 8 grid. Empty cells belong to the wallpaper or are unavailable."""
-    from PyQt5.QtWidgets import QWidget
     grid = _sample_grid(window,local_rect)
     if not grid:
         return None
-    hwnd,frame,points = grid
+    return underlay_samples(*grid,sources=sources)
+
+
+def underlay_samples(hwnd, frame, points, *, sources=None):
+    """Sample the windows beneath a native frame at the supplied physical points."""
+    from PyQt5.QtWidgets import QWidget
     user = _user()
     pending = list(range(len(points)))
     result = [None] * len(points)

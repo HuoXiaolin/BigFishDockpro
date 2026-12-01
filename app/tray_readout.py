@@ -116,6 +116,7 @@ def _tray_event(hwnd, message, wparam, lparam, subclass_id, data):
         elif message == 0x0082:  # WM_NCDESTROY, including QSystemTrayIcon.hide()
             _owners.pop(hwnd, None)
             tray.hwnd = None
+            tray.tried_icon = False
             tray.dismiss()
             if tray.popup is not None:
                 tray.popup.deleteLater()
@@ -228,12 +229,14 @@ class ReadoutTrayIcon(QSystemTrayIcon):
     def hide(self):
         self.dismiss()
         super().hide()
+        if self.hwnd is None:
+            self.tried_icon = False
 
     def set_readout(self, text):
         if text == self.readout:
             return
         self.readout = text
-        if self.hwnd is None:
+        if self.hwnd is None and self.isVisible():
             super().setToolTip(text)
         if not text:
             self.dismiss()

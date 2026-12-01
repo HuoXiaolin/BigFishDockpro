@@ -273,20 +273,21 @@ class TaskbarAppearance:
         return accepted
 
     def sync_text(self):
-        from taskbar_text import background_mode
+        from taskbar_text import background_mode, reads_wallpaper
         cfg = self.dock.cfg
         auto = cfg.get('taskbar_text_auto', False) and cfg.get('taskbar_mode', 'system') != 'system' and self.text.enabled
         timer = getattr(self, 'text_timer', None)
         wallpaper = None
-        if auto:
+        track_wallpaper=auto and reads_wallpaper(cfg)
+        if track_wallpaper:
             try:
                 from background_contrast import wallpaper_color
                 wallpaper = wallpaper_color(self.dock)
             except (OSError, ValueError, RuntimeError, AttributeError):
                 pass
         if timer is not None:
-            if auto and not timer.isActive():timer.start()
-            elif not auto:timer.stop()
+            if track_wallpaper and not timer.isActive():timer.start()
+            elif not track_wallpaper:timer.stop()
         previous = self.text.selection
         self.text.sync(background_mode(cfg, wallpaper, previous=previous))
         if previous != self.text.selection:

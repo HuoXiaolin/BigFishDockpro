@@ -6,7 +6,7 @@ from weakref import WeakSet
 from PyQt5.QtCore import QEvent, QObject, QRectF, QTimer, Qt
 from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
 
-from background_contrast import blend, contrast, majority_surface, wallpaper_samples
+from background_contrast import contrast, follows_backdrop, light_surface, majority_surface, text_surface, wallpaper_samples
 
 
 _windows = WeakSet()
@@ -28,11 +28,14 @@ def _glass_samples(material, theme, tint, opacity, highlight, system_light, desi
         path.addRect(rect)
         surface = SimpleNamespace(cfg=dict(glass=False, live_backdrop=True, dock_material=material),
                                   spec_alpha=0, spec_x=0, backdrop=None)
-        stops = [(pos, min(255, round(a*highlight/45))) for pos,a in merged_grad_stops(colors)]
+        strength = highlight/45
+        colors['border'].setAlpha(min(255, round(colors['border'].alpha()*strength)))
+        stops = [(pos, min(255, round(a*strength))) for pos,a in merged_grad_stops(colors)]
         try:
             paint_liquid_glass(surface,p,path,rect,rect,colors,round(2.55*opacity),stops)
             if design:
-                paint_design(p,rect,dict(theme_color=tint,card_design=design),design,body_top=12,header_separator=False)
+                paint_design(p,rect,dict(theme_color=tint,card_design=design),design,body_top=12,header_separator=False,
+                             material=material)
         finally:
             p.end()
     return tuple(image.pixelColor(2+4*x,2+round(35*y/7)).getRgb() for y in range(8) for x in range(16))
@@ -72,8 +75,8 @@ class ContentContrast(QObject):
         return False
 
     def measure(self):
-        from window_backdrop import desktop_backdrop
-        mode, app_light, fallback_light, material, theme, tint, opacity, highlight, system_light, design, solid, desktop_fallback, _ = self.spec
+        (mode, app_light, fallback_light, material, theme, tint, opacity, highlight, system_light, design,
+         solid, desktop_fallback, backdrop_mode, prefer_material) = self.spec
         if solid:
             layers = (QColor(solid).getRgb(),)*128
         else:
@@ -85,8 +88,8 @@ class ContentContrast(QObject):
         sampled=None
         app_cells=0
         paper_source=None
-        needs_background = mode == 'auto' and any(layer[3]<250 for layer in layers)
-        self.live = needs_background and desktop_backdrop(self.widget,self.dock.cfg) == 'dynamic'
+        needs_background = mode == 'auto' and any(follows_backdrop(layer[3]/255, prefer_material) for layer in layers)
+        self.live = needs_background and backdrop_mode == 'dynamic'
         if needs_background:
             try:
                 # Never create a native HWND for an embedded label or card.
@@ -121,7 +124,7 @@ class ContentContrast(QObject):
                                           self.result,mode,needs_background,self.live,sources)
             return self.result
         self.last_measurement = measurement
-        samples = [blend(layer[:3], (pixels[i] if pixels else None) or fallback, layer[3]/255)
+        samples = [text_surface(layer[:3], pixels[i] if pixels else fallback, layer[3]/255, prefer_material)
                    for i,layer in enumerate(layers)]
         if self.regional:
             self.surface_samples = tuple(tuple(round(v) for v in sample) for sample in samples)
@@ -129,7 +132,7 @@ class ContentContrast(QObject):
             self.texture = None
         representative=majority_surface(samples)
         if mode=='auto':
-            light=contrast(representative,'#000000')>=contrast(representative,'#ffffff')
+            light=light_surface(representative)
         else:
             light=app_light if mode=='app' else mode=='light'
         self.ink_background=representative if self.uses_custom_ink else None
@@ -179,7 +182,7 @@ def content_contrast(widget, dock, style, mode, callback, *, design=None, solid=
     theme = style.get('theme','auto')
     spec = (mode, app_light, dock.base_theme_colors(theme)['light'],style['material'],theme,style.get('color',''),
             style.get('opacity',0),style.get('highlight',0),bool(dock._sys_light),design,solid,not getattr(dock,'preview',False),
-            desktop_backdrop(widget,dock.cfg) if mode=='auto' else None)
+            desktop_backdrop(widget,dock.cfg) if mode=='auto' else None,dock.cfg.get('adaptive_text_material',True))
     state.callback = callback
     state.dock = dock
     if state.spec != spec or state.uses_custom_ink!=custom_ink or state.regional!=regional:

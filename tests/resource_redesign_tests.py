@@ -370,6 +370,16 @@ def ai_tray_modes(service, app, output, checks):
     cfg['resource_ai_tray_metric']='id:session'
     service.sync()
     assert tray.readings[0].remaining == 85
+    with patch.object(service.runtime.dock,'preview',False):
+        bridge.accept(dict(type='ai',providers=[]))
+        assert not tray.tray.isVisible() and cfg['resource_ai_tray']
+        bridge.accept(dict(type='ai',providers=[dict(codex,quotas=[dict(hour,percent=100)])]))
+        assert tray.tray.isVisible() and tray.readings[0].remaining==0
+        bridge.accept(dict(type='ai',providers=[]))
+        assert not tray.tray.isVisible() and cfg['resource_ai_tray']
+        bridge.accept(dict(type='ai',providers=rows))
+        assert tray.tray.isVisible()
+        tray.tray.hide()
     checks.append('AI tray: hourly quota precedence, weekly fallback, live values before stale, up to three rings, saved fixed metric, integer balance in auto and fixed modes, exact amounts in the tooltip and details, single-line digits in both taskbar colors, click-to-prioritize and no refresh for cent-only changes or resource samples.')
 
 

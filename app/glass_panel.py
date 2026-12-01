@@ -322,7 +322,9 @@ class DesktopPanel(Foldable,QDialog):
         self.tabs.setVisible(self.manager.is_merged(self.identity))
         self.query = QLineEdit()
         self.query.setObjectName('PanelSearch')
-        self.query.setPlaceholderText('搜索此面板')
+        self.query.setPlaceholderText('搜索所有桌面卡片')
+        self.query.setClearButtonEnabled(True)
+        self.query.setAccessibleName('搜索所有桌面卡片')
         content.addWidget(self.query)
         self.list = CollectionList()
         self.list.setObjectName('PanelFiles')
@@ -338,7 +340,7 @@ class DesktopPanel(Foldable,QDialog):
         self.list.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         from card_file_ui import FileNameDelegate
-        self.list.setItemDelegate(FileNameDelegate(self.list))
+        self.list.setItemDelegate(FileNameDelegate(self.list,self.dock.icons))
         self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list.setDragEnabled(True)
         self.list.setAcceptDrops(False)
@@ -347,6 +349,11 @@ class DesktopPanel(Foldable,QDialog):
         self.list.customContextMenuRequested.connect(self.item_menu)
         self.list.itemDoubleClicked.connect(self.launch_item)
         content.addWidget(self.list, 1)
+        from panel_search import PanelSearchResults
+        self.search_results = PanelSearchResults(self)
+        content.addWidget(self.search_results, 1)
+        self.search_results.hide()
+        self.query.returnPressed.connect(self.search_results.open_current)
         from flip_stack import ContentTransition
         self.page_transition=ContentTransition(self.list)
         from page_footer import CollectionHint, PagePager
@@ -406,7 +413,7 @@ class DesktopPanel(Foldable,QDialog):
         self._idle_state=None
         self.query.blockSignals(True);self.query.setText(query);self.query.blockSignals(False)
         self.list.clearSelection();self._released_selection=set(selected)
-        if self.isVisible():
+        if self.isVisible() and not self.collapsed:
             self.render();self.fit_content();self.list.verticalScrollBar().setValue(scroll)
         else:self._idle_state=(query,set(selected),scroll)
 
@@ -527,6 +534,7 @@ class DesktopPanel(Foldable,QDialog):
         ink = colors['fg'].name()
         self.page_pager.sync_appearance(self.text_ink_at(self.page_pager,self.page_pager.rect()))
         content_ink='#000000' if colors['light'] else '#ffffff'
+        self.search_results.sync_ink(content_ink,colors['light'],self.text_pixels())
         self.list.setStyleSheet('QListWidget#PanelFiles {color:'+content_ink+';}')
         content_palette=self.list.palette()
         content_palette.setColor(QPalette.Text,QColor(content_ink));content_palette.setColor(QPalette.HighlightedText,QColor(content_ink))
@@ -603,12 +611,20 @@ class DesktopPanel(Foldable,QDialog):
         return [row for row in self.manager.rows(self.identity)
                 if query in row['name'].casefold() or query in row['path'].casefold()]
 
-    def release_hidden_resources(self):
-        if self.isVisible():return False
+    def release_file_list(self):
         if getattr(self,'_idle_state',None) is None:
             self._idle_state=(self.query.text(),self.selected_keys()|getattr(self,'_released_selection',set()),self.list.verticalScrollBar().value())
         self._released_selection=set(self._idle_state[1])
-        self.list.clear();self.backdrop=None;self._render_signature=None
+        if self.list.count():self.list.clear()
+        self.list.itemDelegate().icons.clear()
+        self._render_signature=None
+        if self.search_results.signature is not None:
+            self.search_results.clear();self.search_results.signature=None
+
+    def release_hidden_resources(self):
+        if self.isVisible():return False
+        self.release_file_list()
+        self.backdrop=None
         self.refresh_timer.stop();self.fit_timer.stop()
         return True
 
@@ -622,28 +638,41 @@ class DesktopPanel(Foldable,QDialog):
             # collection is disabled. Do not reuse the previous scan's metadata.
             for row in self.manager.rows(self.identity):self.manager.file_metadata.pop(path_key(row['path']),None)
             self._render_signature=None
+            self.list.itemDelegate().icons.clear()
+        query = self.query.text().strip()
+        result_count = None
+        if query:
+            from panel_search import search_groups
+            groups=search_groups(self.manager,query,self.identity)
+            if not self.collapsed:self.search_results.show_results(query,groups)
+            result_count=sum(len(items) for _,_,items in groups)
+        self.title.setText(self.model['name'])
+        self.count.setText(str(len(self.manager.rows(self.identity)) if result_count is None else result_count))
+        self.count.setToolTip('此分组项目数量' if result_count is None else '所有卡片中的匹配项')
+        if self.collapsed:
+            self.release_file_list()
+            return
+        self.list.setVisible(not query)
+        self.search_results.setVisible(bool(query))
         rows = self.visible_items()
         restoring_idle=getattr(self,'_idle_state',None) is not None
         scroll = self._idle_state[2] if restoring_idle else self.list.verticalScrollBar().value()
         self._idle_state=None
         selected = self.selected_keys() | getattr(self, '_released_selection', set())
         self._released_selection = set()
-        from card_file_ui import card_display_name, file_item_pixmap
+        from card_file_ui import card_display_name
         icon_view=self.list.viewMode()==QListWidget.IconMode
         pixels=max(24,self.list.iconSize().width())
         metadata=self.manager.file_metadata
         signature=(self.identity,icon_view,pixels,self.devicePixelRatioF(),rows,
                    tuple(metadata.get(path_key(row['path'])) for row in rows))
-        self.title.setText(self.model['name'])
-        self.count.setText(str(len(self.manager.rows(self.identity))))
         self.notice.setText(self.manager.message or (self.notice.drop_text if rows else self.notice.empty_text))
         if not restoring_idle and signature==getattr(self,'_render_signature',None):return
         current=self.list.currentItem();current_key=path_key(current.data(Qt.UserRole)['path']) if current else None
         current_row=self.list.currentRow()
         existing={path_key(self.list.item(i).data(Qt.UserRole)['path']):self.list.item(i) for i in range(self.list.count())}
         desired={path_key(row['path']) for row in rows}
-        # Keep existing QListWidgetItems: unchanged files retain their pixmaps,
-        # current keyboard item and selection instead of being recreated on scan.
+        # Each row stores metadata; only cells painted in the viewport need real icons.
         self.list.setUpdatesEnabled(False)
         try:
             for index in range(self.list.count()-1,-1,-1):
@@ -656,8 +685,6 @@ class DesktopPanel(Foldable,QDialog):
                     self.list.takeItem(self.list.row(item));self.list.insertItem(index,item)
                 icon_signature=(row['path'],pixels,icon_view,state)
                 if force or item.data(Qt.UserRole+1)!=icon_signature:
-                    item.setIcon(QIcon(file_item_pixmap(self.dock.icons, row['path'], pixels,
-                                                       state=state, hide_shortcut=icon_view)))
                     item.setData(Qt.UserRole+1,icon_signature)
                 item.setText(card_display_name(row,icon_view,state))
                 item.setToolTip(('已置顶 · ' if row.get('pinned') else '')+row['path'])
@@ -687,9 +714,15 @@ class DesktopPanel(Foldable,QDialog):
         return {path_key(item.data(Qt.UserRole)['path']) for item in self.list.selectedItems()}
 
     def launch_item(self, item):
-        path = item.data(Qt.UserRole)['path']
+        self.launch_path(item.data(Qt.UserRole)['path'])
+
+    def launch_path(self,path):
         if not os.path.exists(path):
-            self.notice.setText('原文件已移动或不存在，请重新拖入。')
+            message='原文件已移动或不存在，请重新拖入。'
+            self.notice.setText(message)
+            if self.search_results.isVisible():
+                from PyQt5.QtWidgets import QToolTip
+                QToolTip.showText(self.query.mapToGlobal(self.query.rect().bottomLeft()),message,self.query)
             return
         self.dock.launch(path,source='file_open')
 
@@ -941,9 +974,20 @@ class DesktopPanel(Foldable,QDialog):
     def edit_options(self,page=0):
         dialog = PanelOptions(self)
         if type(page) is int:dialog.tabs.setCurrentIndex(page)
-        dialog.exec_()
-        dialog.deleteLater()
-        if self.option('auto_hide'): self.collapse_timer.start()
+        self.editing_options = True
+        try:
+            dialog.exec_()
+        finally:
+            from PyQt5 import sip
+            self.editing_options = False
+            if not sip.isdeleted(dialog):
+                dialog.deleteLater()
+        if self.disposed:
+            return
+        if not self.isVisible() and not self.dock.cfg['panel_enabled']:
+            self.manager.release_hidden_windows()
+        elif self.isVisible() and self.option('auto_hide'):
+            self.collapse_timer.start()
 
     def bounds(self):
         raw=(self.manager.group_value(self.identity,'geometry') if self.manager.is_merged(self.identity) and self.manager.group_value(self.identity,'geometry')
@@ -959,6 +1003,8 @@ class DesktopPanel(Foldable,QDialog):
     @instant_geometry
     def set_collapsed_geometry(self, collapsed):
         self.restoring = True
+        if collapsed and not self.collapsed:
+            self.release_file_list()
         self.collapsed = collapsed
         self.edge_drag = None
         self.unsetCursor()
@@ -997,7 +1043,10 @@ class DesktopPanel(Foldable,QDialog):
         self._fold_offset=(self.x()-geometry[0],self.y()-geometry[1]) if collapsed else (0,0)
         self._layout_geometry=self.geometry().getRect()
         self.collapse_button.setText('+' if collapsed else '−')
-        if not collapsed: self.fit_timer.start(0)
+        if not collapsed:
+            if self.isVisible() and getattr(self,'_idle_state',None) is not None:
+                self.render(prepare=True)
+            self.fit_timer.start(0)
         self.restoring = False
         if self.isVisible():
             self.refresh_timer.stop()
@@ -1236,6 +1285,8 @@ class DesktopPanel(Foldable,QDialog):
         if image is not None:
             self.backdrop=smooth_backdrop(image,blur)
             self._backdrop_key=key
+        else:
+            self.backdrop = None
         self.update()
 
     def paintEvent(self, event):
@@ -1272,7 +1323,8 @@ class DesktopPanel(Foldable,QDialog):
         design = material_design(material, 'aurora') if following else None
         design_cfg = {'theme_color': style['color']} if following else self.dock.cfg
         paint_design(painter,rect,design_cfg,design,clear=clear,
-                     body_top=self.design_body_top(),body_inset=metric(4,self.ui_factor),corner_radius=radius)
+                     body_top=self.design_body_top(),body_inset=metric(4,self.ui_factor),corner_radius=radius,
+                     material=material)
         if self.option('face'):
             badge=getattr(self,'fold_badge',None)
             compact=badge is not None and badge.isVisible()

@@ -66,17 +66,19 @@ def run(service, app, output, checks):
     try:
         assert service.set_options(**options)
         bt = service.bluetooth
-        bt.tray.show()  # Preview normally suppresses registering this icon.
         pet = service.runners['tray']
         ai = service.ai_tray.tray
-        ai.show()
-        slots = {bt.tray.hwnd: QRect(100, 200, 24, 24), pet.tray.hwnd: QRect(124, 200, 24, 24),
-                 ai.hwnd: QRect(148, 200, 24, 24)}
-        assert None not in slots and len(slots) == 3
+        service.deck.accept(dict(type='ai',providers=[]))
+        assert not bt.tray.isVisible() and not ai.isVisible()
         names = ['蓝牙耳机', '无线键盘', '旅行鼠标', '电量笔']
         raw = [dict(id=f'{n:012X}', name=name, level=v)
                for n, (name, v) in enumerate(zip(names, [72, 0, None, 49]), 1)]
-        bt.publish(devices(raw), '')
+        with patch.object(bt,'preview',False):
+            bt.publish(devices([raw[2]]), '')
+            assert not bt.tray.isVisible()
+            bt.publish(devices(raw), '')
+        slots = {bt.tray.hwnd: QRect(100, 200, 24, 24), pet.tray.hwnd: QRect(124, 200, 24, 24)}
+        assert None not in slots and len(slots) == 2 and bt.tray.isVisible()
         with patch('tray_readout._pointer') as pointer, patch('tray_readout._icon_rect', side_effect=slots.get), \
                 patch('resource_runner.uptime_minutes', return_value=1443), patch.object(service, 'runner_reading', return_value=47):
             def hover(tray):
@@ -139,16 +141,27 @@ def run(service, app, output, checks):
                             quotas=[dict(metric, percent=43)])
             # The shared runtime may already contain a newer sample for this plan.
             # Give this fixture its own daily history, including its midnight baseline.
-            with TemporaryDirectory() as directory, patch.object(service.deck, 'quota_history', QuotaDayHistory(directory)):
+            with TemporaryDirectory() as directory, patch.object(service.deck, 'quota_history', QuotaDayHistory(directory)), \
+                    patch.object(service.runtime.dock,'preview',False):
                 service.deck.accept(dict(type='ai', providers=[provider]))
+            assert ai.isVisible() and ai.hwnd
+            slots[ai.hwnd] = QRect(148, 200, 24, 24)
             hover(ai)
             wait_for(lambda: visible(ai))
             quota_lines = lines(ai)
             assert quota_lines[:3] == ['Codex Pro 100', '周额度剩余 57%', '6 天后恢复'] and '40%' in quota_lines[3], quota_lines
             screenshot(ai, 'quota')
-            ai.hide()
-            ai.show()
-            assert ai.hwnd and not ai.popup and ai.toolTip() == ai.readout
+            service.deck.accept(dict(type='ai',providers=[]))
+            assert not ai.isVisible() and not visible(ai)
+            with patch.object(service.runtime.dock,'preview',False):
+                recovered=dict(provider,quotas=[dict(metric,percent=47)])
+                service.deck.accept(dict(type='ai',providers=[recovered]))
+            assert ai.isVisible() and ai.hwnd and not visible(ai) and ai.toolTip() == ai.readout, (
+                ai.isVisible(),bool(ai.hwnd),visible(ai),bool(service.ai_tray.readings))
+            slots[ai.hwnd] = QRect(148, 200, 24, 24)
+            hover(ai)
+            wait_for(lambda:visible(ai))
+            assert lines(ai)[1]=='周额度剩余 53%'
         from taskbar_readout import TaskbarReadout
         from PyQt5.QtCore import QEvent
         from PyQt5.QtGui import QHelpEvent
@@ -168,6 +181,7 @@ def run(service, app, output, checks):
         finally:strip.dispose()
         checks.append('Stale tray moves and deferred taskbar help events outside their data target cannot show a popup; accepted events anchor the white readout at the validated point.')
         checks.append('Native mouse-only tray callbacks: Bluetooth device groups, zero/unknown/long names, animal metrics and uptime at 96 fps, click, data refresh, leaving and icon disposal on the isolated desktop.')
+        checks.append('Enabled AI and Bluetooth tray icons wait for readings. A Bluetooth device without a level leaves the icon hidden, and losing and regaining AI readings hides and restores its native icon.')
         checks.append('Window captures for peripheral battery, animal and AI quota have white backgrounds, black text, separate data lines, and white pixels along all four unframed edges.')
     finally:
         app.setPalette(palette)

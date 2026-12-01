@@ -10,7 +10,7 @@ import shutil
 import sys
 import time
 from PyQt5.QtCore import QObject, QProcess, QTimer, Qt, pyqtSignal
-from shell_appearance_model import KINDS, appearance, panel_ink, settings, encode_ini, shows_backdrop
+from shell_appearance_model import KINDS, appearance, panel_ink, settings, encode_ini, samples_backdrop, shows_backdrop
 
 PAYLOAD_FILES = ('BigFishShellAppearance.exe', 'BigFishStartStyle.dll', 'BigFishNotificationStyle.dll')
 BUILD_ID = re.compile(r'[0-9a-f]{16}')
@@ -230,7 +230,7 @@ def panel_visible(window, user=None):
     return not cloaked.value
 
 
-def foreground_surface(hosts, start_bounds, shown_windows=(), eligible=None):
+def foreground_surface(hosts, start_bounds, shown_windows=(), eligible=None, *, raw_background=()):
     target = foreground_target(hosts)
     if not hosts or (target is None and not shown_windows):
         return None
@@ -249,12 +249,28 @@ def foreground_surface(hosts, start_bounds, shown_windows=(), eligible=None):
     previous=set_dpi(ctypes.c_void_p(-4))
     try:
         return _sample_visible_surface(user, hosts, start_bounds, target, shown_windows,
-                                       eligible, composed_samples, majority_surface)
+                                       eligible, composed_samples, majority_surface, raw_background=raw_background)
     finally:
         if previous:set_dpi(previous)
 
 
-def _sample_visible_surface(user, hosts, start_bounds, target, shown_windows, eligible, colors, majority):
+def _underlay_colors(hwnd, rect, points):
+    from desktop_underlay import underlay_samples
+    frame=(rect.left,rect.top,rect.right,rect.bottom)
+    values=underlay_samples(hwnd,frame,points)
+    if values and None not in values:
+        return values
+    from background_contrast import native_wallpaper_samples
+    try:
+        wallpaper=native_wallpaper_samples(hwnd,points)
+    except (OSError,ValueError,RuntimeError):
+        wallpaper=()
+    if not values:return wallpaper
+    if not wallpaper:return tuple(value for value in values if value is not None)
+    return tuple(ground if value is None else value for value,ground in zip(values,wallpaper))
+
+
+def _sample_visible_surface(user, hosts, start_bounds, target, shown_windows, eligible, colors, majority, *, raw_background=()):
     from ctypes import wintypes as W
     candidates=dict.fromkeys(([target[1]] if target else [])+list(shown_windows))
     front_root=user.GetAncestor(target[1],2) if target else None
@@ -287,8 +303,9 @@ def _sample_visible_surface(user, hosts, start_bounds, target, shown_windows, el
         # describe the composed surface. Only use this fallback in foreground.
         if kind=='start' and root==front_root:
             points=grid
-        if len(points)>=5 and (samples:=colors(points)):
-            return kind,majority(samples),root
+        if len(points)>=5:
+            samples=_underlay_colors(root,rect,points) if kind in raw_background else colors(points)
+            if samples:return kind,majority(samples),root
     return None
 
 
@@ -577,7 +594,8 @@ class ShellAppearance(QObject):
         profiles=self.ink_profiles(light,transparent)
         hosts = {pid: kind for pid, kind in self.hosts.items() if pid in self.attached and
                  self.dock.cfg.get(f'shell_{kind}_enabled') and
-                 (kind == 'start' or profiles[kind]['text_mode'] == 'auto') and shows_backdrop(profiles[kind])}
+                 (samples_backdrop(profiles[kind]) or
+                  (kind=='start' and profiles[kind]['text_mode']!='auto' and shows_backdrop(profiles[kind])))}
         for key in tuple(self.ink_openings):
             if not panel_visible(key[1]):self.ink_openings.pop(key,None)
         now=time.monotonic()
@@ -589,7 +607,10 @@ class ShellAppearance(QObject):
             opening=self.ink_openings.setdefault((kind,window),OpeningInk(now))
             return not opening.fixed and now-opening.opened>=.25
         windows=tuple(self.shown_windows[pid] for pid in reversed(self.shown_windows) if pid in hosts)
-        sample=foreground_surface(hosts,self.start_panel_bounds,windows,eligible=eligible)
+        raw_background=()
+        if not self.dock.cfg.get('adaptive_text_material',True):
+            raw_background=tuple(kind for kind in profiles if samples_backdrop(profiles[kind]))
+        sample=foreground_surface(hosts,self.start_panel_bounds,windows,eligible=eligible,raw_background=raw_background)
         if not self.ink_timer.isActive():
             if sample or (hosts and now<self.ink_open_deadline) or any(
                     not entry.fixed and now-entry.opened<2 for entry in self.ink_openings.values()):

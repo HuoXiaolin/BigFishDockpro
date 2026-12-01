@@ -111,6 +111,9 @@ class ClickThroughPolicy(QObject):
                                                                      (probe.y-y)*window.height()//height))
             changed = passthrough != window.testAttribute(Qt.WA_TransparentForMouseEvents)
             click_through(window,passthrough)
+            if changed and passthrough:
+                cancel = getattr(window,'cancel_pointer_gesture',None)
+                if cancel:cancel()
             if changed and edge and edge.visible_ball is not None:edge.visible_ball.repaint()
             if visible and diagnostics is not None and self.app.activePopupWidget() is None:
                 diagnostics.record_policy(mode,conditional,unlocked,passthrough,trace,

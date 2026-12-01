@@ -16,11 +16,14 @@ LEGACY_LAYOUT_FIELDS = {
 }
 
 
-def load():
+def load(*, first_run=False):
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
     data = json.loads((root / 'assets' / 'default_settings.json').read_text(encoding='utf-8'))
     if not isinstance(data, dict):
         raise ValueError('默认设置格式无效。')
+    workspace = data.pop('first_run_workspace', {})
+    if first_run and isinstance(workspace, dict):
+        data.update(workspace)
     return {key: value for key, value in data.items() if key not in LOCAL_DATA}
 
 

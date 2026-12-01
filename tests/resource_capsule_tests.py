@@ -238,6 +238,14 @@ def run(api,runtime,root,app,output,checks):
         raw=[dict(id=f'{i:012X}',name=name,level=level) for i,(name,level) in enumerate(
             [('耳机',74),('旅行键盘',38),('无线鼠标',100),('触控笔',None),('演示器',0)],1)]
         data=devices(raw+[dict(raw[0],level=None)])
+        with patch.object(bt,'preview',False):
+            assert not bt.tray.isVisible()
+            bt.publish(devices([raw[3]]),'')
+            assert not bt.tray.isVisible()
+            bt.publish(devices([raw[4]]),'')
+            assert bt.tray.isVisible() and '0%' in bt.tray.toolTip()
+            bt.publish([],'未发现已连接的蓝牙设备。')
+            assert not bt.tray.isVisible() and cfg['resource_bt_tray']
         bt.publish(data,'');group,pages=bt.tray_group();first=[r['id'] for r in group]
         assert len(first)==3 and pages==2 and len({r['ink'] for r in group})==3
         before=dict(bt.assignments)
@@ -268,6 +276,7 @@ def run(api,runtime,root,app,output,checks):
                 assert service.peripherals is None and '天选 P310' not in bt.tray.toolTip()
         bt.publish(devices(raw),'')
         checks.append('Peripheral battery tray: one icon shows Bluetooth and 2.4G together, retains a 2.4G-only reading with capsule off, keeps paging independent and labels a stale sleeping value.')
+        checks.append('Enabled Bluetooth tray hides with no reported readings and reappears for a valid zero-percent battery.')
         cfg['resource_collapsed'] = False
         popup=DockQuickSettings(runtime.dock.extras);popup.refresh();popup.tiles['resources'].click();app.processEvents()
         assert cfg['resource_enabled'] and service.window is not None

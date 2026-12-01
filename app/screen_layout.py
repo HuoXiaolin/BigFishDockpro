@@ -159,7 +159,7 @@ class DisplayEvents(QAbstractNativeEventFilter):
             if msg.wParam in (1, 2, 3, 4, 8, 9, 15):
                 self.layout.session_changed()
         elif msg.message==0x02e0:  # WM_DPICHANGED: let Qt remain the DPI owner.
-            windows=[self.layout.dock,self.layout.runtime.clock,self.layout.runtime.calendar,*self.layout.runtime.panels.windows.values(),*self.layout.runtime.notes.windows.values()]
+            windows=[self.layout.dock,*self.layout.runtime.time_windows.values(),*self.layout.runtime.panels.windows.values(),*self.layout.runtime.notes.windows.values()]
             for window in windows:
                 try:handle=window.windowHandle()
                 except RuntimeError:continue
@@ -225,9 +225,8 @@ class DisplayLayout:
             window.resize_timer.stop();window.fit_timer.stop();window.expand_timer.stop();window.collapse_timer.stop();window.manual_resize=False
         for window in getattr(getattr(self.runtime,'notes',None),'windows',{}).values():
             window.geometry_timer.stop();window.refresh_timer.stop();window.collapse_timer.stop();window.expand_timer.stop()
-        for name in ('clock','calendar'):
-            clock=getattr(self.runtime,name,None)
-            if clock:clock.geometry_timer.stop();clock.refresh_timer.stop()
+        for clock in self.runtime.time_windows.values():
+            clock.geometry_timer.stop();clock.refresh_timer.stop()
         self.timer.start()
 
     def record(self,identity):
@@ -330,9 +329,8 @@ class DisplayLayout:
             self.update_dock(screens)
             self.runtime.panels.reposition()
             if getattr(self.runtime,'notes',None):self.runtime.notes.reposition()
-            for name in ('clock','calendar'):
-                component=getattr(self.runtime,name,None)
-                if component:component.reposition();component.refresh_timer.start()
+            for component in self.runtime.time_windows.values():
+                component.reposition();component.refresh_timer.start()
             flash=getattr(self.runtime,'flash',None)
             if flash:flash.reposition()
             resources=getattr(self.runtime,'resources',None)

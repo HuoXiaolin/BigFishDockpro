@@ -18,8 +18,15 @@ class DesktopClock(QWidget):
         self.runtime, self.dock = runtime, runtime.dock
         self.kind=kind;self.component_name="日历" if kind=="calendar" else "时钟"
         self.setProperty('clickThroughKey',kind)
+        from glass_feedback import attach
+        attach(self, self.dock.cfg)
         self.minimum=(260,230) if kind=="calendar" else (160,100)
         self.backdrop = None; self.drag = None; self.loading = True; self.closed = False
+        self.editing = False
+        self.release_disabled = QTimer(self)
+        self.release_disabled.setSingleShot(True)
+        self.release_disabled.setInterval(500)
+        self.release_disabled.timeout.connect(self.release_if_disabled)
         from almanac_transition import AlmanacTransition
         self.almanac_transition = AlmanacTransition(self)
         self.setAttribute(Qt.WA_ShowWithoutActivating);self.setAttribute(Qt.WA_TranslucentBackground); self.setWindowTitle('桌面'+self.component_name+' · 大肥鱼Dock')
@@ -82,7 +89,17 @@ class DesktopClock(QWidget):
 
     def set_enabled(self, enabled):
         if self.save(clock_enabled=bool(enabled)):
-            self.sync();self.runtime.resources.components_changed()
+            self.runtime.sync_time_windows(self.kind)
+            self.runtime.resources.components_changed()
+
+    def release_if_disabled(self):
+        if self.option('enabled') or self.editing or self.runtime.time_windows.get(self.kind) is not self:
+            return
+        if any(child.isVisible() for child in self.findChildren(QDialog)):
+            self.release_disabled.start()
+            return
+        del self.runtime.time_windows[self.kind]
+        self.dispose()
 
     def set_style(self, style):
         if self.save(clock_style=style,clock_flipped=False):
@@ -162,19 +179,23 @@ class DesktopClock(QWidget):
             return
         cfg=effective_appearance(self.option('appearance'), self.dock.cfg)
         blur_surface=cfg.get('blur_enabled', True) and cfg['material'] not in ('clear', 'solid')
+        reads_background=cfg['auto_contrast'] and cfg.get('content_mode','auto')=='auto' and (
+            cfg['material']=='clear' or not self.dock.cfg.get('adaptive_text_material',True))
         from glass_capture import backdrop_key
-        key=backdrop_key(self,cfg['blur'],cfg['material'],cfg['text_effect'],cfg['auto_contrast'],allow_fallback=True) if not self.dock.preview else None
+        key=backdrop_key(self,cfg['blur'],cfg['material'],cfg['text_effect'],reads_background,allow_fallback=True) if not self.dock.preview else None
         if key is not None and key==getattr(self,'_backdrop_key',None) and self.backdrop is not None:return
-        if self.isVisible() and not self.dock.preview and (blur_surface or cfg['text_effect']=='glass' or (cfg['material']=='clear' and cfg['auto_contrast'])):
+        if self.isVisible() and not self.dock.preview and (blur_surface or cfg['text_effect']=='glass' or reads_background):
             from glass_capture import capture_behind, surface_windows
             image=capture_behind(self,surface_windows(self.dock),allow_fallback=True)
             if image is not None:
                 from glass_capture import smooth_backdrop
-                if cfg['material']=='clear':
+                if not blur_surface:
                     # Clear text needs a luminance sample, not a full wallpaper copy.
                     self.backdrop=image if cfg['text_effect']=='glass' else image.scaled(96,64,Qt.IgnoreAspectRatio,Qt.SmoothTransformation)
                 else:self.backdrop=smooth_backdrop(image,material_blur(cfg['blur'],cfg['material']))
                 self._backdrop_key=key
+            else:
+                self.backdrop = None
         elif not blur_surface and cfg['text_effect']!='glass':self.backdrop=None
         self.update()
 
@@ -241,7 +262,12 @@ class DesktopClock(QWidget):
         record(self.dock,'clock_settings')
         dialog=ClockOptions(self)
         if type(page) is int:dialog.tabs.setCurrentIndex(page)
-        dialog.exec_();dialog.deleteLater()
+        self.editing=True
+        try:dialog.exec_()
+        finally:
+            dialog.deleteLater()
+            self.editing=False
+            if not self.option('enabled'):self.release_disabled.start()
     def open_progress(self):
         from clock_progress import ClockProgressDialog
         from settings_effects import save_changes
@@ -253,7 +279,11 @@ class DesktopClock(QWidget):
                 clock_appearance=appearance,clock_style='calendar' if self.option('style')=='calendar' else 'orbit',
                 clock_enabled=True,clock_flipped=False))
 
-        exec_dialog(ClockProgressDialog(self.dock,self.option('appearance')['progress'],apply))
+        self.editing=True
+        try:exec_dialog(ClockProgressDialog(self.dock,self.option('appearance')['progress'],apply))
+        finally:
+            self.editing=False
+            if not self.option('enabled'):self.release_disabled.start()
 
     def build_menu(self):
         from ui_style import AlignedMenu,menu_heading,menu_group
@@ -365,6 +395,7 @@ class DesktopClock(QWidget):
 
     def dispose(self,save_geometry=True):
         if self.closed:return
+        self.release_disabled.stop()
         self.almanac_transition.reset()
         if hasattr(self,'flip_animation'):self.flip_animation.stop()
         if self.geometry_timer.isActive():
@@ -437,10 +468,13 @@ def draw_clock(painter,rect,dock,options,style,backdrop=None):
         surface=SimpleNamespace(cfg={'glass':options.get('blur_enabled',True) and material!='solid','live_backdrop':options.get('_dynamic_glass',False),
                                      'dock_material':material},backdrop=backdrop,spec_x=0,spec_alpha=0)
 
-        def paint_surface(target):
-            paint_liquid_glass(surface,target,shape,rect,rect,colors,int(options['opacity']*2.55),stops)
+        def paint_surface(target, *, with_texture=True):
+            paint_source=surface if with_texture else SimpleNamespace(cfg=dict(surface.cfg,glass=False),
+                                                                      backdrop=None,spec_x=0,spec_alpha=0)
+            paint_liquid_glass(paint_source,target,shape,rect,rect,colors,int(options['opacity']*2.55),stops)
             if decorate:
-                paint_design(target,rect,style_cfg,design,corner_radius=radius,body_top=rect.bottom(),header_separator=False)
+                paint_design(target,rect,style_cfg,design,corner_radius=radius,body_top=rect.bottom(),header_separator=False,
+                             material=material)
 
         paint_surface(painter)
     painter.setClipPath(shape)
@@ -456,11 +490,23 @@ def draw_clock(painter,rect,dock,options,style,backdrop=None):
             ink,muted=QColor(host['ink']),QColor(host['muted'])
             samples=[QColor(host['surface'])]
         else:
+            from background_contrast import follows_backdrop
+            from liquid_glass import surface_alpha
             surface_keys=('material','color','opacity','highlight','corner_radius')
             ground=options.get('_underlay') or backdrop
-            key=(w,h,ground.cacheKey() if ground is not None else 0,light,design,tuple(options[k] for k in surface_keys))
+            prefer_material=dock.cfg.get('adaptive_text_material',True)
+            alpha=surface_alpha(round(options['opacity']*2.55),material,wallpaper=backdrop is not None,
+                                dynamic=options.get('_dynamic_glass',False))/255
+            analysis_paint=paint_surface
+            if not prefer_material and ground is not None:
+                analysis_paint=None
+            elif not follows_backdrop(alpha,prefer_material):
+                ground=None
+                if paint_surface:analysis_paint=lambda target:paint_surface(target,with_texture=False)
+            key=(w,h,ground.cacheKey() if ground is not None else 0,light,design,prefer_material,
+                 tuple(options[k] for k in surface_keys))
             fallback=QColor(colors['tint'])
-            analysis=surface_map(key,w,h,ground,fallback,paint_surface)
+            analysis=surface_map(key,w,h,ground,fallback,analysis_paint)
             samples=background_at(analysis,rect,w,h)
             ink,muted=neutral_text(samples)
         light=ink.lightness()<128

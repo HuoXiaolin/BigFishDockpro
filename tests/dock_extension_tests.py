@@ -7,6 +7,7 @@ from PyQt5.QtCore import Qt,QPointF,QEvent,QPoint
 from PyQt5.QtGui import QPixmap,QPainter,QColor,QFont,QMouseEvent,QWheelEvent,QImage,QRegion
 from PyQt5.QtWidgets import QApplication,QWidget,QStyle,QStyleOptionButton
 from dock_extras import REFLECTION_BUDGET,DockQuickSettings
+from glass_motion_tests import wait_ms
 from quick_actions import GLOBAL_CYCLES, PAGE_STARTS, QUICK_PAGES, page_for
 
 
@@ -134,6 +135,8 @@ def run(api,runtime,root,output,checks):
             dock.mouse_x=-99999;dock.stretch=0;dock._recalc(uniform=True)
             before=list(dock.tgt);rect=dock.rects[1];point=QPointF(rect[0],rect[3]-rect[2]/2)
             QApplication.sendEvent(dock,QMouseEvent(QEvent.MouseMove,point,Qt.NoButton,Qt.NoButton,Qt.NoModifier))
+            assert dock.tgt == before and dock.timer.isActive()
+            wait_ms(dock.timer.interval()*2+15)
             assert max(abs(a-b) for a,b in zip(before,dock.tgt))>1,'magnify unavailable'
             for _ in range(14):dock._tick()
             dock.grab().save(str(output/'dock-hover-normal.png'))
@@ -163,6 +166,8 @@ def run(api,runtime,root,output,checks):
         probe = MagicMock()
         inks = []
         probe.drawText.side_effect = lambda *args: inks.append(probe.setPen.call_args.args[0].name())
+        saved_surface=dict(cfg)
+        cfg.update(DOCK_PRESETS[PRESET_IDS.index('crystal')][1])
         with patch.object(dock, 'preview', False), patch.object(dock, 'update') as repaint, \
                 patch('dock_extras.wallpaper_color', side_effect=[(49,18,80),(49,18,80),None,(250,250,250)]) as sample:
             for _ in range(4):
@@ -184,7 +189,17 @@ def run(api,runtime,root,output,checks):
             wallpaper.return_value=bright
             dock.extras.refresh_clock_ink();dock.extras.paint(probe,dock.theme_colors())
             assert inks[-2:]==['#000000','#000000']
-        checks.append('Dock time and date keep the same wallpaper-based foreground on window activation and deactivation; changing the wallpaper updates both.')
+        with patch.object(dock,'preview',False),patch('dock_extras.wallpaper_color',return_value=(44,26,93)) as sample:
+            cfg.update(DOCK_PRESETS[PRESET_IDS.index('paper_glass')][1])
+            dock.extras.refresh_clock_ink();dock.extras.paint(probe,dock.theme_colors())
+            assert inks[-2:]==['#000000','#000000']
+            sample.assert_not_called()
+            cfg['adaptive_text_material']=False
+            dock.extras.refresh_clock_ink();dock.extras.paint(probe,dock.theme_colors())
+            assert inks[-2:]==['#ffffff','#ffffff']
+            sample.assert_called_once()
+        cfg.update(saved_surface)
+        checks.append('Dock time and date follow the wallpaper on clear crystal, use dark ink on opaque pale glass, and return to white ink over dark wallpaper when material priority is switched off.')
         for i,first in enumerate(rectangles.values()):
             for second in list(rectangles.values())[i+1:]:assert not first.intersects(second)
         apps_right=max(r[0]+r[1]/2 for r in dock.rects);assert apps_right<=min(rect.left() for rect in rectangles.values())

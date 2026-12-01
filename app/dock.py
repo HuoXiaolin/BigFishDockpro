@@ -110,12 +110,6 @@ BLUR_INTERVAL = {"smart": 8000, "fast": 1000, "normal": 3000, "slow": 10000, "of
 # 毛玻璃模糊程度（数值 = 缩小的倍数，越大越模糊）
 BLUR_LEVELS = [("低（更清晰）", 3), ("中（默认）", 6), ("高（更朦胧）", 11)]
 
-# 拉伸鼓包程度：key, 显示名, 幅度系数（1.0 是默认，约等于图标高度的 24%）
-BUMP_LEVELS = [("low", "低（轻微）", 0.62),
-               ("mid", "中（默认）", 1.00),
-               ("high", "高（明显）", 1.45)]
-BUMP_SCALE = {k: v for k, _, v in BUMP_LEVELS}
-
 # ----------------------------------------------------------------------------
 # 语言：托盘里可以中英切换。英文直接查表，查不到就原样返回中文。
 # ----------------------------------------------------------------------------
@@ -306,10 +300,10 @@ def recover_config_defaults(cfg=None):
     return _configuration_store().save(candidate, explicit_recovery=True)
 
 
-def initial_defaults():
+def initial_defaults(*, first_run=False):
     from default_settings import load
     try:
-        return load()
+        return load(first_run=first_run)
     except (OSError, ValueError) as error:
         log('读取默认设置失败：'+str(error))
         return {}
@@ -321,7 +315,7 @@ def load_config():
     from resource_options import migrate_docked
     preset = initial_defaults()
     cfg = _configuration_store().load(DEFAULT_CONFIG, upgrade_defaults(preset),
-                                      migrate=migrate_docked, first_run=lambda: preset)
+                                      migrate=migrate_docked, first_run=lambda: initial_defaults(first_run=True))
     if not isinstance(cfg.get("items"), list):
         cfg["items"] = []
     if str(cfg.get("theme")) == "fog":
@@ -682,6 +676,8 @@ from PyQt5.QtGui import (QColor, QIcon, QImage, QPainter, QPainterPath, QPixmap,
 from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu,
                              QAction, QActionGroup, QMessageBox,
                              QFileIconProvider, QToolTip, QInputDialog)
+from dock_icon_motion import IconFeedback, paint_contact
+from dock_contour import BUMP_LEVELS, bump_height, segment_path
 
 
 class IconProvider(object):
@@ -694,18 +690,18 @@ class IconProvider(object):
         self.max_cache_bytes = 6*1024*1024
         self.max_cache_entries = 128
 
-    def for_entry(self, entry, px):
+    def for_entry(self, entry, px, *, cache_result=True):
         from app_catalog import is_file_entry
         path = entry['path']
         icon = entry.get('icon')
         if icon and (icon.lower().startswith('shell:') or os.path.isfile(icon)):
-            return self.get(icon, px, True, icon_index=entry.get('icon_index', 0))
+            return self.get(icon, px, True, icon_index=entry.get('icon_index', 0),cache_result=cache_result)
         if is_file_entry(path):
             from card_file_ui import file_item_pixmap
             return file_item_pixmap(self, path, px)
-        return self.get(path, px)
+        return self.get(path, px,cache_result=cache_result)
 
-    def get(self, path, px, custom=False, shell_state=False, hide_shortcut=False, icon_index=0):
+    def get(self, path, px, custom=False, shell_state=False, hide_shortcut=False, icon_index=0, *, cache_result=True):
         state=None
         if shell_state:
             import time
@@ -783,7 +779,7 @@ class IconProvider(object):
                 img = img.scaled(cap, cap, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             pm = QPixmap.fromImage(img)
         cost = pm.width()*pm.height()*pm.depth()//8
-        if cost <= self.max_cache_bytes:
+        if cache_result and cost <= self.max_cache_bytes:
             while self.cache and (len(self.cache)>=self.max_cache_entries or self.cache_bytes+cost>self.max_cache_bytes):
                 _, discarded = self.cache.popitem(last=False)
                 self.cache_bytes -= discarded.width()*discarded.height()*discarded.depth()//8
@@ -799,7 +795,10 @@ class IconProvider(object):
 from ui_style import AlignedMenu as QMenu
 
 WM_OPEN_SETTINGS = 0x8000 + 804
-EMPTY_DOCK_HINT = "拖入应用、文件或文件夹创建快捷入口\n仅保存路径映射，不复制或保存原文件\n右键：应用批量管理 · 设置"
+EMPTY_DOCK_HINT = "拖入应用、文件或文件夹创建快捷入口（不复制原文件）\n桌面中键：切换图标　按住 Alt：临时解除鼠标穿透\n右键：应用批量管理 · 设置"
+EMPTY_DOCK_HINT_EN = ("Drop apps, files or folders to create shortcuts\n"
+                      "Desktop middle-click: toggle icons · Hold Alt: bypass click-through\n"
+                      "Right-click: Manage Apps · Settings")
 
 
 class Dock(QWidget):
@@ -836,6 +835,7 @@ class Dock(QWidget):
         self.corner_n = 4.0            # 超椭圆圆角指数（越大越"方"，2=正圆）
         self.mouse_x = -99999.0
         self.mouse_smooth = -99999.0   # 平滑后的鼠标位置，用于顶边拉伸
+        self.wave_width = float(self.icon_size)
         self.stretch = 0.0             # 顶边拉伸程度 0~1（带过渡动画）
         self.stretch_target = 0.0
         self.label_alpha = 0.0         # 名称气泡的淡入淡出
@@ -843,6 +843,7 @@ class Dock(QWidget):
         self.spec_alpha = 0.0
         self.spec_target = 0.0
         self.hover_index = -1
+        self.selected_item = None
         self.pressed = -1
         self.drag_idx = -1
         self.drag_moved = False
@@ -859,19 +860,19 @@ class Dock(QWidget):
         self.page_offset = 0
         self.cur = []
         self.tgt = []
-        self.pops = []
         self.rects = []
         self.running = set()
         self.backdrop = None          # 模糊后的背景画面
         self.backdrop_ok = None       # 是否支持屏幕捕获排除
         self._sys_light = system_is_light()   # 缓存的系统深浅色状态
         self.label_below = False      # 名称是否画在玻璃条下方（贴屏幕顶部时为 True）
-        self._last_move_calc = 0.0    # 上次重算目标尺寸的时间（鼠标事件节流用）
+        self._hover_layout_pending = False
         self._split_flags = []
         self._logged_once = False
 
         self.timer = QTimer(self)
-        self.timer.setInterval(16)     # ~60fps
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.setInterval(16)
         self.timer.timeout.connect(self._tick)
 
         self.proc_timer = QTimer(self)
@@ -948,7 +949,7 @@ class Dock(QWidget):
                 if runtime.resources.window:runtime.resources.window.sync_window()
                 for card in runtime.resources.desktop_cards.values():card.sync_window()
                 if runtime.resources.ai_tray:runtime.resources.ai_tray.refresh()
-                for component in (runtime.clock,runtime.calendar):
+                for component in runtime.time_windows.values():
                     style=effective_appearance(component.option('appearance'),self.cfg)
                     if component.isVisible() and component.isWindow() and style['theme']=='auto':
                         component.sync()
@@ -1037,7 +1038,7 @@ class Dock(QWidget):
         return bool(self.label_below)
 
     def bump_max(self):
-        return self.icon_size * 0.36 * self.bump_scale()
+        return bump_height(self.icon_size, self.cfg.get('bump_level', 'mid'))
 
     def foot_room(self):
         """玻璃条【下方】留出的透明空间。
@@ -1084,10 +1085,18 @@ class Dock(QWidget):
         return QRectF(left, float(self.head_room()),
                       float(self.width()) - 2.0 * left, float(self.bar_h()))
 
+    def empty_hint(self):
+        return EMPTY_DOCK_HINT_EN if LANG['cur']=='en' else EMPTY_DOCK_HINT
+
+    def empty_hint_rect(self):
+        return self.bar_rect_f().adjusted(0,0,-self.extras.width(),0)
+
     def total_size(self):
         n = len(self.items)
         if n == 0:
-            w = max(330, int(self.icon_size * 5.1))
+            font = QFontMetrics(QFont("Microsoft YaHei UI", self.font_pt))
+            label = max(font.horizontalAdvance(line) for line in self.empty_hint().splitlines())
+            w = max(330, int(self.icon_size * 5.1), label + 2*self.pad_x)
         else:
             gap = self.icon_size * self.gap_ratio
             body = sum(self.item_slot_width(i) for i in range(n))
@@ -1135,7 +1144,9 @@ class Dock(QWidget):
         n = len(self.items)
         self.cur = []
         self.tgt = []
-        self.pops = [0.0] * n
+        self.icon_feedback = {i:IconFeedback() for i,item in enumerate(self.items) if not item.get('sep')}
+        self.icon_feedback.update({key:IconFeedback() for key in ('quick','app_search','add')})
+        self.wave_width = float(self.icon_size)
         self._compute_split_flags()
         if n == 0:
             self.stretch_target = 0.0
@@ -1217,7 +1228,9 @@ class Dock(QWidget):
         淡出的最后一帧就不会被擦掉，屏幕上的旧名称会一直残留。
         """
         bar = self.bar_rect_f()
-        r = QRectF(bar).adjusted(-3, -self.icon_size * 0.55, 3, 4)
+        reach = max(self.bump_max(), self.icon_size * .75) + 5
+        r = QRectF(0, bar.top(), self.width(), bar.height()).adjusted(
+            0, -4 if self.bump_down() else -reach, 0, reach if self.bump_down() else 4)
         if self.cfg.get("show_name", True):
             th = self.label_height()
             ly = self.label_top_y(bar)
@@ -1225,55 +1238,6 @@ class Dock(QWidget):
         return r.toAlignedRect()
 
     # ---------------- 外形 ----------------
-    def bump_scale(self):
-        """鼓包（拉伸）幅度系数，对应托盘里的低/中/高三档。"""
-        return BUMP_SCALE.get(str(self.cfg.get("bump_level", "mid")), 1.0)
-
-    def bump_at(self, x, R=None):
-        """顶边在横坐标 x 处被"拉起来"的高度。
-
-        以鼠标位置为中心做一条平滑的钟形曲线，越靠鼠标越高；
-        影响半径 R 由调用方按段宽给（见 _one_shape），所以离开口两端很远的地方
-        就已经开始慢慢抬起来了，而不是只在鼠标旁边鼓一小块。
-        """
-        A = self.icon_size * 0.36 * self.bump_scale() * self.stretch
-        if A <= 0.25 or self.mouse_smooth < -9000:
-            return 0.0
-        d = abs(x - self.mouse_smooth)
-        if R is None:
-            R = self.icon_size * 2.2
-        if d >= R:
-            return 0.0
-        prof = 0.5 * (1.0 + math.cos(math.pi * d / R))
-        return A * prof
-
-    def _corner_sets_for(self, r):
-        """缓存的超椭圆（苹果式连续曲率）圆角采样点。
-
-        普通圆角用的是正圆，圆弧和直边的接缝处曲率会突变，看着有一点"折"；
-        超椭圆的曲率在接缝处正好为 0，所以过渡是连续的 —— 这就是苹果圆角更顺滑的原因。
-        每段的圆角完全一样，所以只算一次缓存起来（性能关键）。
-        """
-        key = (round(r, 2), round(self.corner_n, 2))
-        if getattr(self, "_corn_key", None) != key:
-            e = 2.0 / max(2.01, self.corner_n)
-            sets = {}
-            for name, t0, t1 in (("tr", -math.pi / 2.0, 0.0), ("br", 0.0, math.pi / 2.0),
-                                 ("bl", math.pi / 2.0, math.pi), ("tl", math.pi, math.pi * 1.5)):
-                lst = []
-                for i in range(1, 17):
-                    t = t0 + (t1 - t0) * (i / 16.0)
-                    cc, ss = math.cos(t), math.sin(t)
-                    lst.append((math.copysign(abs(cc) ** e, cc),
-                                math.copysign(abs(ss) ** e, ss)))
-                sets[name] = lst
-            self._corn_key = key
-            self._corn_sets = sets
-        return self._corn_sets
-
-    def _add_corner_cached(self, path, cx, cy, r, name):
-        for dx, dy in self._corn_sets[name]:
-            path.lineTo(cx + dx * r, cy + dy * r)
 
     def corner_ratio(self):
         """与材质预览共用圆角比例，保留旧光感模式的圆角。"""
@@ -1312,62 +1276,12 @@ class Dock(QWidget):
         return [(a, b) for (a, b) in segs if b - a > 12.0]
 
     def _one_shape(self, x_l, x_r, top0, bot):
-        """画一段玻璃：苹果式连续曲率圆角矩形 + 拉伸鼓起。
-
-        鼓起的边跟着 Dock 的位置走：
-          · 平时（贴屏幕底部）→ 顶边向上鼓
-          · 贴屏幕顶部时      → 底边向下鼓，否则顶边会鼓出屏幕被切掉
-        """
-        w = x_r - x_l
-        if w <= 2.0:
+        if x_r-x_l <= 2:
             return None
-        r = min(self.corner_radius(), w / 2.0 - 0.5, (bot - top0) / 2.0)
-        self._corner_sets_for(r)
-        span = max(1.0, w - 2.0 * r)
-
-        # 影响半径：至少 2.2 个图标宽，并且不小于这一段的 60%
-        # —— 这样从很靠近两端的地方就已经开始慢慢抬起了，不是只在鼠标旁边鼓一小块
-        R = max(self.icon_size * 2.2, span * 0.60)
-        bump_here = (self.stretch > 0.02 and self.mouse_smooth > -9000
-                     and (x_l - R) <= self.mouse_smooth <= (x_r + R))
-        down = self.bump_down()
-
-        def edge_y(x, base):
-            b = self.bump_at(x, R)
-            if b <= 0.0:
-                return base
-            t = (x - (x_l + r)) / span
-            # 收口宽度：0.16 → 0.30，让凸起一直延伸到很靠近圆角的地方才回落
-            k = min(1.0, t / 0.30, (1.0 - t) / 0.30)
-            if k <= 0.0:
-                return base
-            k = k * k * (3.0 - 2.0 * k)     # smoothstep，收口更自然
-            return base - b * k if not down else base + b * k
-
-        n_steps = max(4, int(span / 8.0))
-        path = QPainterPath()
-        path.moveTo(x_l + r, top0)
-        if bump_here and not down:
-            for i in range(1, n_steps + 1):
-                x = x_l + r + span * i / n_steps
-                path.lineTo(x, edge_y(x, top0))
-        else:
-            path.lineTo(x_r - r, top0)
-        self._add_corner_cached(path, x_r - r, top0 + r, r, "tr")
-        path.lineTo(x_r, bot - r)
-        self._add_corner_cached(path, x_r - r, bot - r, r, "br")
-        if bump_here and down:
-            # 底边是从右往左走的
-            for i in range(1, n_steps + 1):
-                x = x_r - r - span * i / n_steps
-                path.lineTo(x, edge_y(x, bot))
-        else:
-            path.lineTo(x_l + r, bot)
-        self._add_corner_cached(path, x_l + r, bot - r, r, "bl")
-        path.lineTo(x_l, top0 + r)
-        self._add_corner_cached(path, x_l + r, top0 + r, r, "tl")
-        path.closeSubpath()
-        return path
+        height = self.bump_max() * self.stretch if self.cfg.get('motion_enabled', True) else 0.
+        return segment_path(QRectF(x_l, top0, x_r-x_l, bot-top0), self.corner_radius(),
+                            self.mouse_smooth, self.wave_width, self.icon_size, height,
+                            self.bump_down(), self.corner_n)
 
     def shape_paths(self):
         """整条玻璃的全部形状（隔断模式下会是好几段）。"""
@@ -1552,17 +1466,33 @@ class Dock(QWidget):
     # ---------------- 动画 ----------------
     def _tick(self):
         moving = False
+        now = time.perf_counter()
+        elapsed = min(.08, max(.001, now - getattr(self, '_motion_tick', now-.016)))
+        self._motion_tick = now
+        animate = self.cfg.get('motion_enabled', True)
+        # Resolve the latest pointer and the changing bar width together.
+        delta = self.stretch_target - self.stretch
+        if delta or self._hover_layout_pending:
+            if abs(delta) > .004:
+                self.stretch += delta * (1. - math.exp(-elapsed / .092))
+            else:
+                self.stretch = self.stretch_target
+            self._recalc(light=True)
+            self._hover_layout_pending = False
+            moving = True
+        icon_step = 1. - math.exp(-elapsed / .045)
         for i in range(len(self.cur)):
             d = self.tgt[i] - self.cur[i]
             if abs(d) > 0.4:
-                self.cur[i] += d * 0.30
+                self.cur[i] += d * icon_step
                 moving = True
             elif self.cur[i] != self.tgt[i]:
                 self.cur[i] = self.tgt[i]
                 moving = True
-        for i in range(len(self.pops)):
-            if self.pops[i] > 0.0:
-                self.pops[i] = max(0.0, self.pops[i] - 0.075)
+        hovered = self.extras.hover or self.hover_index
+        pressed = self.extras.pressed or self.pressed
+        for key, feedback in self.icon_feedback.items():
+            if feedback.advance(elapsed, key==hovered, key==pressed and not self.drag_moved, animate):
                 moving = True
         d = self.spec_target - self.spec_alpha
         if abs(d) > 0.02:
@@ -1570,26 +1500,31 @@ class Dock(QWidget):
             moving = True
         else:
             self.spec_alpha = self.spec_target
-        # 顶边拉伸的渐变 + 鼠标位置平滑（让鼓起的地方跟着鼠标滑过去，而不是瞬间跳）
-        d = self.stretch_target - self.stretch
-        if abs(d) > 0.004:
-            self.stretch += d * 0.16
-            moving = True
-            # 拉伸会改变玻璃条宽度，图标能分到的空间也跟着变，
-            # 所以要顺带把目标尺寸重算一遍；否则动画过程中尺寸和条宽对不上，
-            # 图标会跑到条子外面去（这也是"滑动时露出背景范围"的原因）。
-            self._recalc(light=True)
-        else:
-            if self.stretch != self.stretch_target:
-                self.stretch = self.stretch_target
-                self._recalc(light=True)
         if self.mouse_x > -9000:
-            d = self.mouse_x - self.mouse_smooth
-            if abs(d) > 0.5:
-                self.mouse_smooth = self.mouse_x if self.mouse_smooth < -9000 else self.mouse_smooth + d * 0.35
+            focus = self.mouse_x
+            width = float(self.icon_size)
+            if self.extras.hover:
+                rect = self.extras.rects().get(self.extras.hover)
+                if rect is not None:
+                    focus, width = rect.center().x(), rect.width()
+            elif 0 <= self.hover_index < len(self.rects):
+                index = self.hover_index
+                cx, w, h, by, sep = self.rects[index]
+                if not sep:
+                    pose = self.icon_feedback[index].rect(cx,w,h,by,self.bump_down())
+                    focus, width = pose.center().x(), pose.width()
+            focus += max(-width*.05,min(width*.05,(self.mouse_x-focus)*.16))
+            if abs(width-self.wave_width) > .12:
+                self.wave_width = width - (width-self.wave_width)*math.exp(-elapsed/.045)
                 moving = True
             else:
-                self.mouse_smooth = self.mouse_x
+                self.wave_width = width
+            d = focus - self.mouse_smooth
+            if abs(d) > 0.25:
+                self.mouse_smooth = focus if self.mouse_smooth < -9000 else focus - d * math.exp(-elapsed / .053)
+                moving = True
+            else:
+                self.mouse_smooth = focus
         # 名称气泡淡入淡出
         lt = 1.0 if (0 <= self.hover_index < len(self.items)) else 0.0
         d = lt - self.label_alpha
@@ -1606,13 +1541,18 @@ class Dock(QWidget):
 
     def _kick(self):
         if self.isVisible() and not self.timer.isActive():
-            self.timer.start()
+            self._motion_tick = time.perf_counter()
+            screen = self.screen()
+            hz = screen.refreshRate() if screen else 0.
+            self.timer.start(max(7, round(1000 / (hz if hz >= 24. else 60.))))
+
+    request_glass_frame = _kick
 
     # ---------------- 鼠标 ----------------
     def enterEvent(self, e):
         self.spec_target = 1.0
         try:
-            if self.items and e.pos().y() >= (self.bar_rect_f().top() - 12):
+            if self.items and self.cfg.get('motion_enabled', True) and self.bar_rect_f().adjusted(0,-12,0,12).contains(QPointF(e.pos())):
                 self.stretch_target = 1.0
         except Exception:
             pass
@@ -1636,6 +1576,12 @@ class Dock(QWidget):
         self._kick()
         super(Dock, self).leaveEvent(e)
 
+    def event(self, event):
+        if event.type()==QEvent.ToolTip and hasattr(self,'extras') and self.extras.hit(event.pos())=='app_search':
+            QToolTip.showText(event.globalPos(),'应用快搜',self,self.extras.rects()['app_search'].toAlignedRect())
+            return True
+        return super().event(event)
+
     def mouseMoveEvent(self, e):
         pos = e.pos()
         utility=self.extras.move(pos)
@@ -1654,22 +1600,16 @@ class Dock(QWidget):
                 return
         # 只有鼠标进到玻璃条附近才触发拉伸；上方留白（放名称的地方）不触发，
         # 免得鼠标从上面路过时整条乱动。
-        near = pos.y() >= (self.bar_rect_f().top() - 12)
-        self.stretch_target = 1.0 if (self.items and near) else 0.0
+        reach = max(12., self.bump_max() * self.stretch + 6)
+        near = self.bar_rect_f().adjusted(0, -reach, 0, reach).contains(QPointF(pos))
+        self.stretch_target = float(bool((self.items or utility) and near and self.cfg.get('motion_enabled', True)))
         idx = self._hit(pos)
         if idx != self.hover_index:
             self.hover_index = idx
             QToolTip.hideText()
             # 只有悬停目标变了才设置鼠标形状（SetCursor 是系统调用，别每次都调）
             self.setCursor(Qt.PointingHandCursor if idx >= 0 else Qt.ArrowCursor)
-            self._recalc(light=True)
-        else:
-            # 高刷新率鼠标每秒能上报上千次移动，没必要每次运动都全量重算；
-            # 限制到约 120Hz，剩下的交给 60fps 的动画帧去插值，肉眼看不出差别。
-            now = time.perf_counter()
-            if now - self._last_move_calc >= 0.008:
-                self._last_move_calc = now
-                self._recalc(light=True)
+        self._hover_layout_pending = True
         self._kick()
         super(Dock, self).mouseMoveEvent(e)
 
@@ -1697,8 +1637,14 @@ class Dock(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             key=self.extras.hit(e.pos())
-            if key:self.extras.pressed=key;e.accept();return
+            if key:
+                self.extras.pressed = key
+                self.drag_moved = False
+                self._kick()
+                e.accept()
+                return
             self.pressed = self._hit(e.pos())
+            self._kick()
             self.drag_idx = -1
             self.drag_moved = False
             self._cancel_folder_hover()
@@ -1777,7 +1723,13 @@ class Dock(QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton and self.extras.pressed:
             key=self.extras.pressed;self.extras.pressed=None
-            if key==self.extras.hit(e.pos()):self.extras.activate(key)
+            if key==self.extras.hit(e.pos()):
+                self.icon_feedback[key].release = float(self.cfg.get('motion_enabled',True))
+                self.selected_item = ('utility',key)
+                self._kick()
+                self.extras.activate(key)
+            elif key=='app_search' and self.extras.app_search:
+                self.extras.app_search.check_focus()
             e.accept();return
         if e.button() == Qt.LeftButton:
             if self.drag_idx >= 0:
@@ -1810,7 +1762,8 @@ class Dock(QWidget):
                 self.drag_idx = -1
             idx = self._hit(e.pos())
             if idx >= 0 and idx == self.pressed:
-                self.pops[idx] = 1.0
+                self.icon_feedback[idx].release = float(self.cfg.get('motion_enabled', True))
+                self.selected_item = ('entry',self.items[idx]['path'])
                 self._kick()
                 self.launch(self.items[idx])
             self.pressed = -1
@@ -1833,7 +1786,7 @@ class Dock(QWidget):
                 from window_activation import activate_existing
                 if activate_existing(entry):
                     from usage_stats import record
-                    record(self,source);return
+                    record(self,source);return True
             except (OSError,ValueError,RuntimeError):log('现有窗口检测失败，沿用正常启动。')
         options={key:entry[key] for key in ('arguments','working_directory','verb','show_command') if entry.get(key)}
         try:
@@ -1846,9 +1799,10 @@ class Dock(QWidget):
                 startfile(path,**options)
             except Exception:
                 log("启动彻底失败: " + traceback.format_exc())
-                return
+                return False
         from usage_stats import record
         record(self,source)
+        return True
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
@@ -1991,16 +1945,14 @@ class Dock(QWidget):
         from liquid_glass import paint_liquid_glass
         paint_liquid_glass(self, p, path, path_rect, bar, c, tint_a, stops)
 
-    def paint_dock_surface(self, surface, painter, paths, bar, colors):
+    def paint_dock_surface(self, surface, painter, paths, bar, colors, *, preview_rim=False):
         from liquid_glass import dock_tint_layers, paint_liquid_glass
 
         tint, opacity = dock_tint_layers(colors, surface.cfg.get('transparency', 40))
         stops = self.merged_grad_stops(colors)
-        painter.save()
-        painter.setOpacity(opacity)
         for path in paths:
-            paint_liquid_glass(surface, painter, path, path.boundingRect(), bar, colors, tint, stops)
-        painter.restore()
+            paint_liquid_glass(surface, painter, path, path.boundingRect(), bar, colors, tint, stops,
+                               backing_opacity=opacity, dock_rim=surface is self or preview_rim)
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -2009,7 +1961,9 @@ class Dock(QWidget):
         p.setRenderHint(QPainter.TextAntialiasing, True)
 
         bar = self.bar_rect_f()
-        paths = self.shape_paths()
+        damage = QRectF(e.rect())
+        paths = (path for path in self.shape_paths()
+                 if damage.intersects(path.boundingRect().adjusted(-1,-1,1,1)))
         c = self.theme_colors()
         self.paint_dock_surface(self, p, paths, bar, c)
 
@@ -2061,17 +2015,21 @@ class Dock(QWidget):
 
         self.extras.paint(p,c)
         if not self.items:
-            hint = EMPTY_DOCK_HINT if LANG["cur"]!="en" else "Drop apps, files or folders to create shortcuts\nReferences only; original files are not copied\nRight-click: Manage Apps · Settings"
             f = QFont("Microsoft YaHei UI", self.font_pt)
             p.setFont(f)
-            p.setPen(c["fg"])
-            p.drawText(bar.adjusted(0,0,-self.extras.width(),0), Qt.AlignCenter, hint)
+            p.setPen(self.extras.empty_hint_ink(c))
+            p.drawText(self.empty_hint_rect(), Qt.AlignCenter, self.empty_hint())
             return
 
         # 图标 / 分隔符（点击时弹一下：平时以底边为支点往上弹，贴屏幕顶部时反过来）
         down = self.bump_down()
         for i, it in enumerate(self.items):
             cx, w, h, by = self.rects[i][0], self.rects[i][1], self.rects[i][2], self.rects[i][3]
+            # A clock tick invalidates only the clock. Include the breathing
+            # icon, marker and folder target before skipping a disjoint column.
+            reach = .55*w + 5
+            if cx + reach < damage.left() or cx - reach > damage.right():
+                continue
             if self.rects[i][4] or it.get("sep"):
                 # 分隔符：一根居中的圆头细竖条，长度约为图标区的 44%
                 sh = max(9.0, self.icon_size * 0.44)
@@ -2086,12 +2044,10 @@ class Dock(QWidget):
                 continue
             if it['path'] == getattr(self, '_folder_landing_path', None):
                 continue
-            pop = self.pops[i]
-            extra = 1.0 + 0.20 * math.sin(math.pi * pop) if pop > 0.0 else 1.0
-            dw = w * extra
-            dh = h * extra
-            top_y = by if down else (by - dh)
-            rect = QRectF(cx - dw / 2.0, top_y, dw, dh)
+            feedback = self.icon_feedback[i]
+            rect = feedback.rect(cx,w,h,by,down)
+            dw, dh = rect.width(), rect.height()
+            paint_contact(p, rect, by, down, c, feedback, self.selected_item == ('entry',it['path']))
             if i == self.folder_candidate and i != self.folder_hover:
                 p.setPen(QPen(QColor(90, 160, 215, 160), 1, Qt.DashLine))
                 p.setBrush(Qt.NoBrush)
@@ -2148,13 +2104,7 @@ class Dock(QWidget):
 
     # ---------------- 背景模糊（自己实现的真毛玻璃） ----------------
     def _capture_behind(self):
-        """抓取 Dock 背后真实的桌面画面。
-
-        关键一步：抓图之前先把本窗口标记成"不参与屏幕捕获"
-        (WDA_EXCLUDEFROMCAPTURE)，否则会把 Dock 自己拍进去，形成无限套娃。
-        抓完立刻恢复原状，所以你自己截图时 Dock 依然会正常出现。
-        返回 (截图, 是否成功)。
-        """
+        """Read the wallpaper region currently under the Dock."""
         from glass_capture import capture_behind,surface_windows
         pixmap=capture_behind(self,surface_windows(self))
         return pixmap,pixmap is not None
@@ -2185,7 +2135,7 @@ class Dock(QWidget):
         if not ok:
             if self.backdrop_ok is not False:
                 self.backdrop_ok = False
-                log("本机不支持屏幕捕获排除，毛玻璃降级为普通半透明（不影响使用）")
+                log("无法读取当前位置的壁纸，玻璃材质使用半透明底色和边缘反光")
             self.backdrop = None
             self.update()
             return
@@ -2281,6 +2231,7 @@ class Dock(QWidget):
         self.blur_timer.stop()
         self.extras.clock.stop()
         self.extras.clock_sample.stop()
+        if self.extras.app_search:self.extras.app_search.close()
         self.backdrop=None
         for item in self.items:
             for key in ('_scaled','_reflected','_reflection_key','_reflection_ratio'):item.pop(key,None)
@@ -2419,6 +2370,7 @@ class DockTray(QSystemTrayIcon):
             self.settings_dialog = SettingsDialog(self, sys.modules[__name__])
         if hasattr(self, 'runtime') and not getattr(self.settings_dialog, '_runtime_bound', False):
             self.settings_dialog.finished.connect(lambda _: self.runtime.settings_closed())
+            self.settings_dialog.finished.connect(self.settings_dialog.release_idle_resources)
             self.settings_dialog._runtime_bound = True
         if self.settings_dialog.isVisible() and not self.settings_dialog.isMinimized():
             self.settings_dialog.raise_()
@@ -2484,9 +2436,8 @@ class DockTray(QSystemTrayIcon):
         self.dock.reload()
 
     def set_bump(self, key):
-        self.cfg["bump_level"] = str(key)
-        save_config(self.cfg)
-        self.dock.update()
+        from settings_effects import save_changes
+        return save_changes(self, sys.modules[__name__], {'bump_level': str(key)})
 
     def set_language(self, val):
         self.cfg["lang"] = "en" if str(val) == "en" else "zh"

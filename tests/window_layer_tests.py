@@ -134,6 +134,7 @@ def run(api,runtime,app,output,checks):
         assert restack(shell_id,TOPMOST)
         bar=dict(hwnd=shell_id,screen=screen.name(),rect=bar_rect,map=(0,0,0,0,1,1))
         cfg.update(resource_enabled=True,resource_collapsed=True,resource_auto_hide=False,resource_layer='top',
+                   resource_app_fold='off',resource_edge_hide=False,card_edge_hide=False,
                    resource_taskbar=True,resource_taskbar_layer='top',resource_task_metrics=['cpu'],resource_task_music=False,
                    resource_cpu=True,resource_memory=True,resource_compact_metrics=['cpu','memory'],
                    resource_network=False,resource_traffic=False,resource_system_status=False,resource_alert_battery=False,
@@ -239,7 +240,7 @@ def run(api,runtime,app,output,checks):
                 for window in (panel,w):
                     assert_transparent_corners(window)
                     assert_no_window_accent(window)
-                    assert window.mask().isEmpty()
+                    assert window.mask().isEmpty(), type(window).__name__
                 assert not w.glass.uses_wallpaper and not w.wallpaper_timer.isActive()
                 # Use the real stacking and hit test with a synthetic other-app PID.
                 panel_key=panel.property('clickThroughKey')

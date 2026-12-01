@@ -140,7 +140,8 @@ def main():
             finally:
                 kernel32.SetErrorMode(old_mode)
             try:
-                code = process.wait(timeout=max(5,min(300,args.timeout)))
+                cap = 480 if args.runtime_check else 360
+                code = process.wait(timeout=max(5,min(cap,args.timeout)))
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)

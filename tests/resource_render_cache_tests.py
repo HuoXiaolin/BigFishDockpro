@@ -140,6 +140,7 @@ def check_colorful_spectrum(runtime):
         runtime.dock.cfg['spectrum_style'] = 'peak_bars'
         widget = DesktopSpectrum(runtime)
         try:
+            widget.show()
             with patch('desktop_spectrum.monotonic', side_effect=(1., 100., 100.5, 100.55, 100.65, 103.)):
                 widget.set_levels([.8] * BANDS)
                 widget.set_levels([.2] * BANDS)
@@ -168,6 +169,11 @@ def check_colorful_spectrum(runtime):
                         break
                     widget.advance_animation()
                 assert not widget.sphere_strength and not widget.animation_timer.isActive()
+            widget.hide()
+            widget.set_levels([.85] * BANDS)
+            assert not widget.animation_timer.isActive()
+            widget.show()
+            assert widget.animation_timer.isActive()
         finally:
             widget.close()
             widget.deleteLater()

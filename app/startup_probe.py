@@ -82,37 +82,43 @@ class StartupProbe:
             assert awareness()==2 and awareness(int(dock.winId()))==2 and dock.ui_mult==1.0
             if self.fresh:
                 from default_settings import load
-                preset = load()
+                preset = load(first_run=True)
                 for key in ('icon_size','dock_material','panel_enabled','panel_opacity','card_scale','autostart','flash_enabled',
                             'resource_enabled','resource_weather','resource_ai','resource_music',
                             'resource_taskbar','resource_ai_tray','resource_face','resource_open_page','screen_corners','corner_radius',
-                            'resource_compact_width','resource_compact_height','resource_expanded_width','resource_expanded_height','resource_compact_density'):
+                            'resource_compact_width','resource_compact_height','resource_expanded_width','resource_expanded_height',
+                            'resource_compact_density','resource_bt_tray','dock_app_search','clock_enabled','calendar_enabled',
+                            'daily_picture_enabled','spectrum_enabled','watermark_enabled','resource_layout','clock_layout',
+                            'daily_picture_layout','spectrum_layout','taskbar_text_mode','desktop_layer_mode','passthrough_mode',
+                            'panel_face','panel_face_interactive'):
                     assert dock.cfg[key] == preset[key], key
-                assert dock.cfg['taskbar_text_mode']=='system'
+                assert dock.cfg['adaptive_text_material']
                 from quick_actions import DEFAULT_ORDER
                 assert dock.cfg['dock_quick_order'] == DEFAULT_ORDER
                 assert dock.cfg['dock_quick_order'][:3] == ['settings','global_layer','global_passthrough']
                 from idle_fade_options import SINGLE_FIELDS
                 assert dock.cfg['desktop_idle_fade_mode']=='custom' and dock.cfg['desktop_idle_fade_amount']==50
-                assert not any(dock.cfg[k] for k in SINGLE_FIELDS.values()) and not dock.cfg['component_idle_fade']
-                assert not runtime.idle_fade.states
-                assert dock.cfg['desktop_layer_mode']==dock.cfg['passthrough_mode']=='custom'
+                assert all(dock.cfg[k]==preset.get(k,False) for k in SINGLE_FIELDS.values())
+                assert not dock.cfg['component_idle_fade']
                 assert dock.isVisible() == preset['dock_visible'] and tray.isVisible() != preset['hide_tray']
                 assert not dock.cfg['items'] and not dock.cfg['desktop_entries']
                 assert not dock.cfg['sticky_notes'] and not dock.cfg['flash_entries']
-                assert not any(card.isVisible() for card in runtime.panels.windows.values())
-                assert runtime.resources.strip is None and runtime.resources.ai_tray is None
+                assert runtime.panels.shown == preset['panels_visible']
+                ai = runtime.resources.ai_tray
+                assert (ai is not None) == preset['resource_ai_tray']
+                if ai:assert not ai.tray.isVisible()
+                bt = runtime.resources.bluetooth
+                if preset['resource_bt_tray']:assert bt and bt.tray and not bt.tray.isVisible()
                 assert runtime.flash.edge is None and runtime.flash.panel is None
                 assert runtime.resources.window.isVisible() and runtime.resources.job is None
                 capsule = runtime.resources.window
                 assert dock.cfg['resource_face'] and dock.cfg['resource_face_interactive']
-                assert dock.cfg['panel_face'] and dock.cfg['panel_face_interactive']
                 assert capsule.liquid.face is not None and capsule.liquid.watch.isActive()
                 capsule.liquid.face_bounds = None
                 assert capsule.grab().save(str(self.output/'fresh-resource.png'))
                 assert capsule.liquid.face_bounds and not capsule.liquid.face_bounds.isEmpty()
                 assert runtime.resources.deck.process.state() == 0 and runtime.resources.extras.weather_job is None
-                assert '托盘' not in __import__('sys').modules[dock.__module__].EMPTY_DOCK_HINT
+                assert all(label in dock.empty_hint() for label in ('中键','Alt'))
                 dock.grab().save(str(self.output/'fresh-dock.png'))
             else:
                 assert dock.isVisible() is self.autostart
@@ -144,7 +150,7 @@ class StartupProbe:
             dialog.reject()
             assert not runtime.settings_open and runtime.memory_budget.timer.isActive()
             result = {'passed':True, 'checks':['actual application initialization on '+self.desktop,
-                      'fresh profile: bundled default settings load for Dock, cards, tray and resource capsule; personal lists start empty; account and weather probes remain idle in isolated preview' if self.fresh else 'login start restores visible Dock, hidden tray and merged panel geometry/page/collapse after delay' if self.autostart else 'manual start restores hidden Dock and panels without delay',
+                      'fresh profile: bundled feature switches and layouts load; personal lists start empty, shortcut help appears on Dock, and empty AI and Bluetooth tray icons stay hidden' if self.fresh else 'login start restores visible Dock, hidden tray and merged panel geometry/page/collapse after delay' if self.autostart else 'manual start restores hidden Dock and panels without delay',
                       animation_check,
                       'legacy lite settings are ignored; normal idle cleanup remains scheduled across opening and closing settings'],
                       'elapsed_seconds':round(elapsed,2)}
@@ -240,8 +246,10 @@ class StartupProbe:
             api=self.api;dock=state['dock'];runtime=state['runtime'];cfg=dock.cfg
             expected=self.expected;phase=int((self.output/'visibility-phase.json').read_text(encoding='utf-8'))
             assert dock.isVisible()==expected['dock_visible']
-            assert runtime.panels.windows['images'].isVisible()==expected['panels_visible']
-            assert runtime.clock.isVisible()==expected['clock_enabled']
+            panel=runtime.panels.windows.get('images')
+            clock=runtime.time_windows.get('clock')
+            assert bool(panel and panel.isVisible())==expected['panels_visible']
+            assert bool(clock and clock.isVisible())==expected['clock_enabled']
             if runtime.notes.windows:assert all(w.isVisible()==expected['notes_visible'] for w in runtime.notes.windows.values())
             if phase==0:
                 assert runtime.notes.new()
@@ -253,7 +261,7 @@ class StartupProbe:
             dock.hide()
             for window in runtime.panels.windows.values():window.hide()
             for window in runtime.notes.windows.values():window.hide()
-            runtime.clock.hide()
+            if 'clock' in runtime.time_windows:runtime.time_windows['clock'].hide()
             result={'passed':True,'scope':'actual-process-visibility-restart','phase':phase,'checks':['actual app entry restores saved Dock/card/note/clock visibility','explicit toggles persisted before native shutdown hides','aboutToQuit persistence checked by the next cold process'],
                     'expected_on_entry':{key:expected[key] for key in ('dock_visible','panels_visible','notes_visible','clock_enabled')}}
             (self.output/'visibility-phase.json').write_text(str(phase+1),encoding='utf-8')

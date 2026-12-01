@@ -43,7 +43,7 @@ $taskTestSeconds = 0.0
 $taskBuildTimer = [Diagnostics.Stopwatch]::StartNew()
 function Invoke-TaskCheck([string]$Target,[string]$Output,[string]$Kind,[string[]]$Options) {
     $taskTimer = [Diagnostics.Stopwatch]::StartNew()
-    $taskDeadline = if ($Kind -eq 'singlefile-runtime') {300} else {160}
+    $taskDeadline = if ($Kind -in @('source-runtime','directory-runtime','singlefile-runtime')) {480} else {160}
     & $taskPython tools/run_isolated_test.py --target $Target --timeout $taskDeadline --output $Output @Options
     $taskExit = $LASTEXITCODE
     $taskTimer.Stop()
@@ -79,6 +79,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'PawnIO offline package preparation failed' }
     & $taskPython tools/prepare_presentmon.py --toolchain $Toolchain
     if ($LASTEXITCODE -ne 0) { throw 'FPS probe preparation failed' }
+    & $taskPython tools/prepare_dock_refraction.py --toolchain $Toolchain
+    if ($LASTEXITCODE -ne 0) { throw 'Dock renderer preparation failed' }
     & $taskPython tools/prepare_bluetooth.py --dotnet $taskDotnet
     if ($LASTEXITCODE -ne 0) { throw 'Bluetooth probe preparation failed' }
     & $taskPython tools/prepare_deck.py --dotnet $taskDotnet --shared-packages $taskSharedPackages

@@ -126,7 +126,6 @@ class AiTray(QObject):
         self.tray.activated.connect(lambda reason:self.open('stats') if reason==QSystemTrayIcon.Trigger else None)
         service.ai_data_changed.connect(self.refresh)
         self.refresh()
-        if not service.runtime.dock.preview:self.tray.show()
 
     def refresh(self):
         bridge = self.service.deck
@@ -141,9 +140,9 @@ class AiTray(QObject):
             rows = bridge.providers if bridge else []
             self.readings = tray_readings(rows, *prefs)
             self.balance = tray_balance_text(self.readings[0].amount) if self.readings else None
-            self.tray.set_readout(self.tooltip(rows, mode, provider, target))
         self.data_key, self.dock_light = data_key, light
         self.update_icon()
+        self.tray.set_readout(self.tooltip(bridge.providers if bridge else [], mode, provider, target))
         if self.popup and self.popup.isVisible():
             self.popup.refresh()
 
@@ -164,10 +163,15 @@ class AiTray(QObject):
             levels = tuple((row.remaining, row.stale) for row in self.readings if row.remaining is not None)
             portions=tuple(row.daily.in_window if row.daily else None for row in self.readings if row.remaining is not None)
             key = (light, levels, portions)
+        if not self.balance and not levels:
+            if self.tray.isVisible():self.tray.hide()
+            return
         if key != self.key:
             icon = amount_icon(self.balance, self.taskbar_ink) if self.balance else quota_icon(levels, light, portions)
             self.tray.setIcon(icon)
             self.key = key
+        if not self.service.runtime.dock.preview and not self.tray.isVisible():
+            self.tray.show()
 
     def tooltip(self, rows, mode, provider, target):
         if self.readings:

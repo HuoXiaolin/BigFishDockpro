@@ -3,11 +3,13 @@ import ctypes,os,time,math
 from contextlib import contextmanager
 from ctypes import wintypes
 from functools import lru_cache
-from PyQt5.QtCore import Qt,QRect,QRectF,QSize
+from PyQt5.QtCore import Qt,QCoreApplication,QRect,QRectF,QSize,QTimer
 from PyQt5.QtGui import QImage,QImageReader,QPainter,QColor,QPixmap
 
 _metadata={}
-MAX_WALLPAPER_PIXELS=256*1024  # Shared blurred texture, at most 1 MiB; retain original screen coordinates.
+MAX_WALLPAPER_PIXELS=256*1024  # Contrast and source checks use a small shared thumbnail.
+MAX_GLASS_WALLPAPER_PIXELS=4*1024*1024  # One shared glass source, up to 16 MiB.
+GLASS_SOURCE_IDLE_MS=1500
 
 
 class WallpaperServiceError(OSError):
@@ -112,16 +114,42 @@ def desktop_wallpaper(window):
         return selected[0],position.value,QColor(color.value&255,(color.value>>8)&255,(color.value>>16)&255),selected[1],bounds
 
 
-@lru_cache(maxsize=1)
-def image_file(path,stamp):
+def _decode_image(path, pixel_limit):
     reader=QImageReader(path);reader.setAutoTransform(True);size=reader.size()
     pixels=size.width()*size.height()
-    if pixels>MAX_WALLPAPER_PIXELS:
-        factor=math.sqrt(MAX_WALLPAPER_PIXELS/pixels)
+    if pixels>pixel_limit:
+        factor=math.sqrt(pixel_limit/pixels)
         reader.setScaledSize(QSize(max(1,int(size.width()*factor)),max(1,int(size.height()*factor))))
     image=reader.read()
     if image.depth()>32:image=image.convertToFormat(QImage.Format_ARGB32_Premultiplied)
     image.setText('source_width',str(size.width()));image.setText('source_height',str(size.height()));return image
+
+
+@lru_cache(maxsize=1)
+def image_file(path,stamp):
+    return _decode_image(path, MAX_WALLPAPER_PIXELS)
+
+
+@lru_cache(maxsize=1)
+def _glass_image_file(path,stamp,pixel_limit):
+    return _decode_image(path, pixel_limit)
+
+
+def _glass_source(path, stamp, limit):
+    image = _glass_image_file(path, stamp, limit)
+    if image.sizeInBytes() > MAX_WALLPAPER_PIXELS * 4:
+        # Widgets retain their own positioned crop. Share the full decode during
+        # a drag or a burst of captures, then release it even if audio is playing.
+        app = QCoreApplication.instance()
+        if app is not None:
+            timer = getattr(app, '_glass_source_idle', None)
+            if timer is None:
+                timer = app._glass_source_idle = QTimer(app)
+                timer.setSingleShot(True)
+                timer.setInterval(GLASS_SOURCE_IDLE_MS)
+                timer.timeout.connect(_glass_image_file.cache_clear)
+            timer.start()
+    return image
 
 
 def render(image,position,color,monitor,bounds,region,size):
@@ -142,9 +170,14 @@ def render(image,position,color,monitor,bounds,region,size):
     painter.end();return result
 
 
+def clear_image_caches():
+    image_file.cache_clear()
+    _glass_image_file.cache_clear()
+
+
 def invalidate_source():
     _metadata.clear()
-    image_file.cache_clear()
+    clear_image_caches()
 
 
 def _readable_image(path):
@@ -182,7 +215,8 @@ def _source_for_monitor(window,allow_fallback):
 
 
 def source_info(window,screen,allow_fallback=False):
-    key=screen.name(),allow_fallback;now=time.monotonic();cached=_metadata.get(key)
+    key=screen if isinstance(screen,tuple) else screen.name()
+    key=(key,allow_fallback);now=time.monotonic();cached=_metadata.get(key)
     if cached is None or now-cached[0]>=2:
         info=_source_for_monitor(window,allow_fallback)
         cached=(now,info);_metadata[key]=cached
@@ -204,7 +238,9 @@ def wallpaper_key(window,screen,*,allow_fallback=False):
 def capture(window,screen,*,allow_fallback=False):
     info=source_info(window,screen,allow_fallback)
     path,position,color,monitor,bounds=info
-    try:source=image_file(path,os.stat(path).st_mtime_ns) if path else QImage()
+    target=bounds if position==5 else monitor
+    detail=max(MAX_WALLPAPER_PIXELS, min(MAX_GLASS_WALLPAPER_PIXELS, target.width()*target.height()))
+    try:source=_glass_source(path,os.stat(path).st_mtime_ns,detail) if path else QImage()
     except OSError:source=QImage()
     # A missing file falls back to the configured desktop color, never a screenshot.
     logical=screen.geometry();rect=window.frameGeometry();sx=monitor.width()/logical.width();sy=monitor.height()/logical.height()

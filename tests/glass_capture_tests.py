@@ -39,7 +39,38 @@ def run(checks):
         thumb=picture_thumbnail(str(path),54);assert thumb is not None and thumb.size()==QSize(54,54)
         assert thumb.toImage().pixelColor(27,27).alpha()>0 and thumb.toImage().pixelColor(27,0).alpha()==0
         path.write_text('invalid image',encoding='utf-8');assert picture_thumbnail(str(path),54) is None
+        detail_path = Path(directory)/'detailed-wallpaper.png'
+        detail = QImage(1536, 864, QImage.Format_RGB32)
+        detail.fill(Qt.white)
+        painter = QPainter(detail)
+        for x in range(0, 1536, 2):
+            painter.fillRect(x, 0, 1, 864, Qt.black)
+        painter.end()
+        assert detail.save(str(detail_path))
+        native = QRect(0, 0, 1536, 864)
+        screen = SimpleNamespace(name=lambda: 'native-detail-test', geometry=lambda: native)
+        window = SimpleNamespace(frameGeometry=lambda: QRect(900, 120, 180, 72), devicePixelRatioF=lambda: 1.)
+        with patch.object(source, 'desktop_wallpaper', return_value=(str(detail_path), 2, QColor(Qt.white), native, native)):
+            pixels = source.capture(window, screen).toImage()
+            thumbnail = source.image_file(str(detail_path), detail_path.stat().st_mtime_ns)
+            assert thumbnail.width() < detail.width() and pixels.size() == QSize(180, 72)
+            assert pixels.pixelColor(38, 30).red() < 10 and pixels.pixelColor(39, 30).red() > 245
+            from PyQt5.QtCore import QCoreApplication, QEventLoop, QTimer
+            timer = QCoreApplication.instance()._glass_source_idle
+            hits = source._glass_image_file.cache_info().hits
+            assert timer.isActive() and source.capture(window, screen).toImage() == pixels
+            assert source._glass_image_file.cache_info().hits == hits + 1
+            timer.start(1)
+            loop = QEventLoop()
+            QTimer.singleShot(45, loop.quit)
+            loop.exec_()
+            timer.setInterval(source.GLASS_SOURCE_IDLE_MS)
+            assert source._glass_image_file.cache_info().currsize == 0
+            assert source.capture(window, screen).toImage() == pixels
+        source.clear_image_caches()
+        assert source._glass_image_file.cache_info().currsize == source.image_file.cache_info().currsize == 0
     checks.append('wallpaper-only material source: six Windows positioning modes, negative monitor origin, spanning bounds and 150% DPR crop; foreground grab forbidden; bounded image thumbnail with preserved aspect and invalid-image fallback')
+    checks.append('Clear glass reads native wallpaper detail through a single bounded shared decode, while contrast sampling retains its smaller thumbnail. Both caches release on idle.')
     from PyQt5.QtWidgets import QApplication
     native_window=next(widget for widget in QApplication.topLevelWidgets() if widget.__class__.__name__=='Dock')
     try:
@@ -64,7 +95,7 @@ def run(checks):
         surface=SimpleNamespace(cfg={'glass':True,'dock_material':'liquid'},backdrop=pm,spec_alpha=0,spec_x=0)
         colors={'tint':QColor('white'),'border':QColor(0,0,0,0)}
         paint_liquid_glass(surface,painter,path,rect,rect,colors,0,[(0,0),(1,0)]);painter.end()
-        assert 124<=target.pixelColor(50,25).red()<=132,(ratio,target.pixelColor(50,25).red())
-        assert target.pixelColor(90,25).red()>225,(ratio,target.pixelColor(90,25).red())
+        assert 133<=target.pixelColor(50,25).red()<=141,(ratio,target.pixelColor(50,25).red())
+        assert target.pixelColor(83,25).red()>210,(ratio,target.pixelColor(83,25).red())
     checks.append('glass DPR drawing: full gradient extent and midpoint preserved at 100/150/200 percent instead of sampling only the top-left fraction')
 

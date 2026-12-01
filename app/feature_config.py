@@ -27,6 +27,7 @@ DEFAULTS = {
     'appearance_mode':'custom','appearance_custom':{},'appearance_applied':{},'note_appearance':{},
     'dock_quick_order':list(DEFAULT_ORDER),'dock_quick_custom':{},
     'dock_icon_shape':'default','dock_reflections':True,'dock_clock':True,'dock_quick_settings':True,'dock_add_button':True,
+    'dock_app_search':False,
     'dock_clock_seconds':False, 'dock_clock_weekday':True, 'dock_clock_lunar':False, 'dock_clock_festival':True,
     'card_sizing': {}, 'display_layout': {}, 'card_scale':70, 'settings_size':'medium', 'settings_manual_size':[], 'settings_custom_density':100,
     'calendar_enabled':False,'calendar_locked':False,'calendar_style':'calendar_card','calendar_layout':{},'calendar_appearance':{},
@@ -60,6 +61,7 @@ DEFAULTS = {
     'panel_fold_height': CARD_FOLD_SIZE, 'desktop_auto_sort': True,
     'panel_theme': 'auto', 'panel_color': '', 'theme_color': '', 'dock_highlight': 45,
     'dock_material': 'liquid',
+    'adaptive_text_material': True,
     'clear_background': False,
     'desktop_panels': [], 'desktop_entries': [], 'desktop_excluded': [],
     'groups': ['未分类', '办公', '开发', '网络', '影音', '游戏', '文件夹'],
@@ -106,6 +108,7 @@ def normalize(cfg):
         if result.get(theme) == 'follow': result[theme] = 'auto'
     for key, value in DEFAULTS.items():
         result.setdefault(key, value.copy() if isinstance(value,(list,dict)) else value)
+    if type(result['dock_app_search']) is not bool:result['dock_app_search'] = False
     if type(result['taskbar_text_auto']) is not bool:result['taskbar_text_auto'] = False
     if type(result['card_edge_hide']) is not bool:result['card_edge_hide'] = False
     text = result['watermark_text']

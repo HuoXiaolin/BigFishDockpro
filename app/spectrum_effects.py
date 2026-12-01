@@ -3,7 +3,7 @@ from functools import lru_cache
 from math import cos, pi, sin, tau
 
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QBrush, QColor, QConicalGradient, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
+from PyQt5.QtGui import QBrush, QColor, QConicalGradient, QIcon, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF, QRadialGradient
 from spectrum_palettes import SPECTRUM_PALETTES
 
 
@@ -145,28 +145,27 @@ def draw_peak_bars(painter, area, levels, peaks, palette=SPECTRUM_COLORS):
     bottom = area.bottom() - 2
     travel = area.height() * .85
     width = max(.8, min(4, step * .56))
-    base = QPainterPath()
-    caps = QPainterPath()
-    cap_glow = QPainterPath()
-    cap_glow.setFillRule(Qt.WindingFill)
+    base, caps, cap_glow = [], [], []
     cap_width = step * .91
     cap_height = min(1.3, cap_width * .24)
     for index, (level, peak) in enumerate(zip(levels, peaks)):
         x = area.left() + (index + .5) * step
         length = 1 + level * travel
         top = bottom - length
-        base.addRect(QRectF(x - width / 2, top, width, length))
+        base.append(QRectF(x - width / 2, top, width, length))
         if peak > .025:
             cap = QRectF(x - cap_width / 2, bottom - 3 - cap_height - peak * travel, cap_width, cap_height)
-            caps.addRect(cap)
-            cap_glow.addRect(cap.adjusted(-.35, -.45, .35, .45))
+            caps.append(cap)
+            cap_glow.append(cap.adjusted(-.35, -.45, .35, .45))
     brush = _palette(QLinearGradient(area.left(), 0, area.right(), 0), palette)
-    painter.setOpacity(.96)
-    painter.fillPath(base, brush)
-    painter.setOpacity(.19)
-    painter.fillPath(cap_glow, brush)
-    painter.setOpacity(1)
-    painter.fillPath(caps, brush)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(brush)
+    # Independent axis-aligned bars can use the raster engine's rectangle span
+    # path, even with fractional coordinates and the full horizontal gradient.
+    for opacity, rectangles in ((.96, base), (.19, cap_glow), (1., caps)):
+        painter.setOpacity(opacity)
+        if rectangles:
+            painter.drawRects(rectangles)
 
 
 @lru_cache(maxsize=2)

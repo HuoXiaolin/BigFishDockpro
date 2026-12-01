@@ -1,8 +1,8 @@
 """Apply only the settings that actually changed; keep unrelated widgets/caches."""
 from PyQt5.QtWidgets import QApplication
 
-DOCK_LAYOUT={'icon_size','items','position','custom_bottom','bottom_margin','show_name','sep_split',
-             'dock_clock','dock_quick_settings','dock_add_button','dock_reflections'}
+DOCK_LAYOUT={'icon_size','items','position','custom_bottom','bottom_margin','show_name','sep_split','bump_level',
+              'dock_clock','dock_quick_settings','dock_app_search','dock_add_button','dock_reflections'}
 DOCK_GLASS={'theme','dock_material','theme_color','transparency','glass','clear_background','blur_px','blur_mode','dock_highlight'}
 
 
@@ -17,12 +17,12 @@ def apply_changes(tray,api,previous):
         apply_theme(QApplication.instance(),dock.is_light())
     if changed&{'dock_icon_shape','dock_reflections'}:
         dock.extras.prepare(dock.items)
-    if changed&{'icon_size','items','dock_clock','dock_quick_settings','dock_add_button',
+    if changed&{'icon_size','items','dock_clock','dock_quick_settings','dock_app_search','dock_add_button',
                 'dock_clock_seconds','dock_clock_weekday','dock_clock_lunar','dock_clock_festival'}:dock.reload()
     elif changed&DOCK_LAYOUT:
         dock.refresh_geometry()
     elif changed&DOCK_GLASS:dock.start_backdrop();dock.update()
-    elif 'magnify' in changed:dock._recalc();dock._kick()
+    elif changed & {'magnify','motion_enabled'}:dock._recalc();dock._kick()
     else:dock.update()
     if 'layer' in changed:dock.apply_layer()
     if 'running_dots' in changed:

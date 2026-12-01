@@ -20,7 +20,7 @@ def run(api,runtime,output,checks):
     for index,(name,material) in enumerate(MATERIALS):
         image=QImage(wallpaper);p=QPainter(image);p.setRenderHint(QPainter.Antialiasing)
         rect=QRectF(8,8,284,96);path=QPainterPath();path.addRoundedRect(rect,18,18)
-        divisor=material_blur(6,material)
+        divisor=max(1,material_blur(6,material))
         blurred=QPixmap.fromImage(wallpaper.scaled(max(1,300//divisor),max(1,112//divisor),Qt.IgnoreAspectRatio,Qt.SmoothTransformation).scaled(wallpaper.size(),Qt.IgnoreAspectRatio,Qt.SmoothTransformation))
         palette=material_palette(dock.base_theme_colors('light'),material)
         surface=SimpleNamespace(cfg={'glass':material not in ('clear','solid'),'dock_material':material,'clear_background':False},backdrop=blurred,spec_x=140,spec_alpha=.7)
@@ -52,6 +52,130 @@ def run(api,runtime,output,checks):
     check_widgets(api,runtime,output,checks)
     badge_settings(api,runtime,output,checks)
     check_zero_crystal(api,runtime,output,checks)
+
+
+def check_edge_optics(checks):
+    from unittest.mock import patch
+    from liquid_glass import GLASS_OPTICS, base_theme_colors
+    material = 'liquid'
+    colors = material_palette(base_theme_colors('dark', False), material)
+    colors.pop('wash', None)
+    rect = QRectF(20, 16, 152, 76)
+    path = QPainterPath()
+    path.addRoundedRect(rect, 15, 15)
+    stops = [(0., 0), (1., 0)]
+
+    for dpr in (1., 1.25, 1.5, 2.):
+        texture = QPixmap(round(192*dpr), round(108*dpr))
+        texture.setDevicePixelRatio(dpr)
+        texture.fill(QColor('#25536c'))
+        painter = QPainter(texture)
+        for y in range(0, 108, 5):
+            painter.fillRect(0, y, 192, 2, QColor('#acc5b3'))
+        for x in range(2, 192, 7):
+            painter.fillRect(x, 0, 3, 108, QColor('#5680a0'))
+        painter.end()
+        surface = SimpleNamespace(cfg={'glass': True, 'dock_material': material}, backdrop=texture,
+                                  spec_x=0., spec_alpha=0.)
+
+        def draw(clip=None, lighting=stops, backing=1., dock_rim=False):
+            frame = QImage(texture.size(), QImage.Format_ARGB32_Premultiplied)
+            frame.setDevicePixelRatio(dpr)
+            frame.fill(Qt.transparent)
+            painter = QPainter(frame)
+            painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            if clip is not None:
+                painter.setClipRect(clip)
+            paint_liquid_glass(surface, painter, path, rect, rect, colors, 22, lighting,
+                               backing_opacity=backing, dock_rim=dock_rim)
+            painter.end()
+            return frame
+
+        lens = draw()
+        _, sheen, rim = GLASS_OPTICS[material]
+        with patch.dict(GLASS_OPTICS, liquid=(0., sheen, rim)):
+            flat = draw()
+        def pixel(frame, x, y):
+            return frame.pixelColor(round(x*dpr), round(y*dpr))
+        assert all(pixel(lens, x, y) == pixel(flat, x, y) for x in (49, 96, 134) for y in (38, 54, 71))
+        assert any(pixel(lens, x, y) != pixel(flat, x, y) for x in range(48, 145) for y in range(16, 22))
+        assert all(pixel(lens, x, 25) == pixel(flat, x, 25) for x in range(48,145))
+        assert all(pixel(lens, x, y).alpha() == 0 for x, y in ((19, 15), (21, 17), (176, 70)))
+        clipped = draw(QRectF(0, 0, 90, 108))
+        assert pixel(clipped, 48, 28).alpha() == 255 and pixel(clipped, 98, 42).alpha() == 0
+        surface.cfg.update(glass=False, live_backdrop=True)
+        dynamic = draw()
+        assert pixel(dynamic, 96, 54).alpha() == 22
+        brighter = draw(lighting=[(0., 255), (1., 255)])
+        dock_light = draw(lighting=[(0., 255), (1., 255)], dock_rim=True)
+        lit = [(64,16), (132,91), (20,54), (171,54)]
+        assert all(abs(pixel(brighter,x,y).alpha()-pixel(dock_light,x,y).alpha()) <= 2
+                   for x,y in lit + [(96,54),(64,18),(169,54)])
+        assert all(pixel(brighter,x,y).alpha() > pixel(dynamic,x,y).alpha() for x,y in lit)
+        assert all(pixel(brighter,x,y) == pixel(dynamic,96,54) for x,y in
+                   ((64,18),(132,89),(22,54),(169,54),(96,54)))
+        for ground in ('#244566', '#c4d4d7'):
+            composed=QImage(brighter.size(),QImage.Format_RGB32)
+            composed.setDevicePixelRatio(dpr); composed.fill(QColor(ground))
+            painter=QPainter(composed);painter.drawImage(QPointF(),brighter);painter.end()
+            body=pixel(composed,96,54).lightness()
+            assert all(pixel(composed,x,y).lightness()>body+8 for x,y in lit[:2])
+            assert all(pixel(composed,x,y).lightness()<body-3 for x,y in lit[2:])
+        texture.fill(QColor('#4377ab'))  # same object, new pixel content
+        surface.cfg.update(glass=True,live_backdrop=False)
+        faded = draw(backing=.42)
+        assert all(pixel(faded,x,y) == pixel(faded,96,54) for x,y in
+                   ((64,18),(64,20),(64,23),(22,54),(26,54),(132,89)))
+        surface.cfg['clear_background'] = True
+        cleared = draw()
+        assert all(pixel(cleared, x, y).alpha() == 0 for x, y in ((48, 17), (96, 54), (120, 91)))
+    check_lens_coordinates()
+    check_lens_coordinates(dock_rim=True)
+    import sys
+    from dock_refraction import rasterizer
+    if getattr(sys, 'frozen', False):
+        assert rasterizer() is not None, 'Packaged Dock renderer did not load'
+    with patch('dock_refraction.rasterizer',return_value=None):
+        check_lens_coordinates(dock_rim=True)
+    checks.append('Liquid glass: upper/lower light, darker flanks, clear centre on bright/dark backgrounds, one uniform alpha over flat wallpaper and curve-normal refraction at 100/125/150/200% DPI.')
+
+
+def check_lens_coordinates(dock_rim=False):
+    """Encode wallpaper coordinates in RGB and read the actual displaced samples."""
+    from liquid_lens import draw_backdrop
+    for dpr in (.75, 1., 1.25, 1.5, 2.):
+        original=QImage(round(192*dpr),round(108*dpr),QImage.Format_RGB32)
+        for y in range(original.height()):
+            for x in range(original.width()):
+                original.setPixelColor(x,y,QColor(round(x/dpr),round(2*y/dpr),82))
+        original.setDevicePixelRatio(dpr)
+        texture=QPixmap.fromImage(original)
+        area=QRectF(20,16,152,76)
+        path=QPainterPath();path.addRoundedRect(area,15,15)
+        def render():
+            frame=QImage(original)
+            # Qt 5 clamps the paint-device scale to 1 for subunit DPR. Reduced
+            # glass caches explicitly scale a physical-pixel painter in production.
+            frame.setDevicePixelRatio(1.)
+            painter=QPainter(frame);painter.scale(dpr,dpr);painter.setClipPath(path)
+            draw_backdrop(painter,path,area,texture,1.,dock_rim=dock_rim);painter.end()
+            return frame
+        warped=render()
+        assert render()==warped
+        def delta(x,y):
+            point=int(x*dpr),int(y*dpr)
+            a,b=warped.pixelColor(*point),original.pixelColor(*point)
+            return a.red()-b.red(),a.green()-b.green()
+        upper=[delta(92,y) for y in (16.9,18.5,20.5,24.5)]
+        assert all(abs(dx)<=1 for dx,_ in upper), (dpr,upper)
+        shifts=[dy for _,dy in upper]
+        assert shifts==sorted(shifts,reverse=True) and 4<=shifts[0]<=10 and shifts[-1]==0, (dpr,shifts)
+        assert delta(21.4,52)[0]>=2 and abs(delta(21.4,52)[1])<=1
+        assert delta(170.4,52)[0]<=-2 and abs(delta(170.4,52)[1])<=1
+        assert delta(95,90.8)[1]<=-4 and abs(delta(95,90.8)[0])<=1
+        dx,dy=delta(25.4,21.5)
+        assert dx>=1 and dy>=2, (dpr,dx,dy)
+        assert delta(95,54)==(0,0)
 
 
 def check_zero_crystal(api,runtime,output,checks):
@@ -88,14 +212,20 @@ def check_zero_crystal(api,runtime,output,checks):
         assert palette['tint_floor']==runtime.dock.base_theme_colors()['tint_floor']*.5
         assert palette['spec']==palette['border'].alpha()==0
         canvas=QImage(40,40,QImage.Format_ARGB32_Premultiplied);canvas.fill(Qt.transparent)
-        painter=QPainter(canvas);rect=QRectF(0,0,40,40);path=QPainterPath();path.addRect(rect)
+        painter=QPainter(canvas);painter.setRenderHint(QPainter.Antialiasing);rect=QRectF(0,0,40,40);path=QPainterPath();path.addRect(rect)
         surface=SimpleNamespace(cfg={'glass':False,'dock_material':'crystal'},backdrop=None,spec_x=20,spec_alpha=1)
         paint_liquid_glass(surface,painter,path,rect,rect,palette,0,runtime.dock.merged_grad_stops(palette));painter.end()
-        assert all(canvas.pixelColor(x,y).alpha()==30 for x in range(40) for y in range(40))
+        assert all(canvas.pixelColor(x,y).alpha()==30 for x in range(8,32) for y in range(8,32))
+        assert canvas.pixelColor(20,0).alpha()==30
     finally:runtime.dock.cfg.clear();runtime.dock.cfg.update(old)
     dialog=SettingsDialog(runtime.tray,api)
     try:
         dialog.reveal()
+        option=dialog.fields['adaptive_text_material']
+        assert option.isChecked() and '关闭后' in option.toolTip()
+        option.setChecked(False)
+        assert not dialog.draft_values()['adaptive_text_material']
+        option.setChecked(True)
         dialog.dock_preset.setCurrentIndex(PRESET_IDS.index('crystal')+1)
         assert all(dialog.fields[key].value()==0 for key in ('transparency','dock_highlight','blur_px'))
         assert dialog.fields['blur_px'].minimum()==dialog.fields['panel_blur'].minimum()==0
@@ -122,7 +252,7 @@ def check_zero_crystal(api,runtime,output,checks):
         dialog.custom_fields['blur'].setValue(0)
         assert dialog.custom_fields['blur'].value()==0
     finally:dialog.reject();dialog.deleteLater()
-    checks.append('crystal zero opacity/highlight/blur: controls, JSON roundtrip, component/native inheritance, zero-radius pixels, half material tint floor and no sheen')
+    checks.append('crystal zero opacity/highlight/blur: controls, JSON roundtrip, component/native inheritance and an even clear surface through the edge')
 
 
 def check_appearance_sources(api,runtime,output,checks):

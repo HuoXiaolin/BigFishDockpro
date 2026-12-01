@@ -8,7 +8,7 @@ def save_state(runtime):
         for window in notes.windows.values():window.title.finish_edit();window.save_geometry()
         notes.timer.stop()
         runtime.panels.save_visible_geometry(persist=False)
-        runtime.clock.save_geometry(persist=False);runtime.calendar.save_geometry(persist=False)
+        for window in runtime.time_windows.values():window.save_geometry(persist=False)
         flash=getattr(runtime,'flash',None)
         if flash and flash.panel is not None and flash.panel.editing:
             from flash_data import normalize_draft

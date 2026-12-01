@@ -566,6 +566,8 @@ class NoteWindow(QWidget):
             from glass_capture import smooth_backdrop
             self.backdrop=smooth_backdrop(image,blur)
             self._backdrop_key=key
+        else:
+            self.backdrop = None
         self.update()
     def paintEvent(self,event):
         if self.embedded:
@@ -599,7 +601,8 @@ class NoteWindow(QWidget):
         following=row.get('appearance_source')=='app'
         design=material_design(appearance['material'],'aurora') if following else None
         design_cfg={'theme_color':appearance['color']} if following else self.dock.cfg
-        paint_design(p,rect,design_cfg,design,clear=clear,corner_radius=self.height()/2 if row['collapsed'] and __import__('fold_options').settings(self)['style']!='bar' else 14*self.ui_factor,body_top=rect.bottom() if row['collapsed'] else None,header_separator=not row['collapsed'])
+        paint_design(p,rect,design_cfg,design,clear=clear,corner_radius=self.height()/2 if row['collapsed'] and __import__('fold_options').settings(self)['style']!='bar' else 14*self.ui_factor,body_top=rect.bottom() if row['collapsed'] else None,header_separator=not row['collapsed'],
+                     material=appearance['material'] if appearance['style']=='glass' else None)
     def closeEvent(self,event):
         if self.disposed or QApplication.instance().isSavingSession() or getattr(self.runtime,'session_ending',False):event.accept()
         else:event.ignore();self.manager.update_and_save(self.identity,visible=False)

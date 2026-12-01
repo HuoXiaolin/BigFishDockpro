@@ -27,15 +27,24 @@ def foreground_ink(mode):
     return '#ffffff' if mode == 0 else '#000000'
 
 
+def reads_wallpaper(cfg):
+    from background_contrast import follows_backdrop
+    opacity=0 if cfg.get('taskbar_mode')=='clear' else cfg.get('taskbar_opacity',32)/100
+    return follows_backdrop(opacity,cfg.get('adaptive_text_material',True))
+
+
 def background_mode(cfg, wallpaper, *, previous=None):
     if not cfg.get('taskbar_text_auto'):
         return cfg.get('taskbar_text_mode', 'system')
     if cfg.get('taskbar_mode', 'system') == 'system':
         return 'system'
-    if wallpaper is None:
+    use_wallpaper=reads_wallpaper(cfg)
+    if use_wallpaper and wallpaper is None:
         return previous if previous in ('light', 'dark') else 'system'
-    from background_contrast import foreground
-    return 'dark' if foreground(wallpaper) == '#000000' else 'light'
+    from background_contrast import foreground, text_surface
+    opacity=0 if cfg.get('taskbar_mode')=='clear' else cfg.get('taskbar_opacity',32)/100
+    surface=text_surface(cfg.get('taskbar_color','#85c6ed'),wallpaper,opacity,cfg.get('adaptive_text_material',True))
+    return 'dark' if foreground(surface) == '#000000' else 'light'
 
 
 def write_mode(value):

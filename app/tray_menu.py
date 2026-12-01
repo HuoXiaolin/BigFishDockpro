@@ -146,6 +146,13 @@ def common_actions(menu,tray,dock_context=False,insert_at=None):
 
     layout=dock_actions.addMenu('Dock 布局');separator_actions(layout,tray,insert_at)
     if runtime:
+        search=layout.addAction('显示应用快搜按钮')
+        search.setCheckable(True);search.setChecked(tray.cfg.get('dock_app_search',False))
+        def toggle_app_search(checked):
+            from settings_effects import save_changes
+            if not save_changes(tray,runtime.api,{'dock_app_search':checked}):
+                search.setChecked(tray.cfg.get('dock_app_search',False))
+        search.triggered.connect(toggle_app_search)
         from desktop_idle_fade import add_action
         add_action(layout,runtime,'dock')
     if getattr(tray.dock,'page_count',1)>1:
@@ -260,7 +267,7 @@ def help_actions(menu,tray,runtime):
     def refresh():
         tray.refresh_now()
         if runtime:
-            runtime.clock.refresh_timer.start(50);runtime.calendar.refresh_timer.start(50)
+            for window in runtime.time_windows.values():window.refresh_timer.start(50)
             for manager in (runtime.panels,runtime.notes):
                 for window in manager.windows.values():window.refresh_timer.start(50)
     help_menu.addAction('刷新玻璃背景').triggered.connect(refresh)

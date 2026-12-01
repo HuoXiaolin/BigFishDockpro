@@ -60,6 +60,8 @@ def run(api, runtime, root, app, output, checks):
         assert rules(legacy, 'start') == rules(migrated, 'start')
     from background_contrast import contrast
     from appearance_presets import MATERIALS
+    from liquid_glass import GLASS_MATERIALS
+    from shell_appearance_model import samples_backdrop, search_content_styles
     for scheme, ink in (('light', '#000000'), ('dark', '#ffffff')):
         for _, material in MATERIALS:
             cfg = {'theme': scheme, 'dock_material': material, 'theme_color': '#b8d9ef',
@@ -71,9 +73,17 @@ def run(api, runtime, root, app, output, checks):
             assert appearance(cfg, 'start', transparent=False) == appearance(cfg, 'notifications', transparent=False)
             assert style['opacity'] == 0
             for window_color in ((0, 0, 0), (255, 255, 255)):
-                assert contrast(window_color, panel_ink(style, window_color)) >= 4.5
+                assert contrast(window_color, panel_ink(dict(style,adaptive_text_material=False), window_color)) >= 4.5
+                if not samples_backdrop(style):
+                    assert panel_ink(style, window_color)==panel_ink(style)
             surface = dict(rules(cfg, 'start'))['Border#AcrylicBorder']
             notified = dict(rules(cfg, 'notifications'))
+            if material in GLASS_MATERIALS:
+                assert 'BorderThickness=1' in surface and any('LinearGradientBrush' in rule for rule in surface)
+                flyout = dict(rules(cfg, 'start'))['FlyoutPresenter']
+                assert 'BorderThickness=0' in flyout and 'BorderBrush=Transparent' in flyout
+                menu = dict(search_content_styles(ink, style))['#menuContainer, .contextMenu']
+                assert 'outline: 1px solid transparent !important' in menu
             for target in ('Grid#NotificationCenterGrid', 'Grid#CalendarCenterGrid', 'Grid#ControlCenterRegion',
                            'Grid#MediaTransportControlsRegion', 'Border#ToastBackgroundBorder, Border#ToastBackgroundBorder2'):
                 assert notified[target] == surface

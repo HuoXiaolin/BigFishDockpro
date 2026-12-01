@@ -45,15 +45,24 @@ def run(api,runtime,main,app,output,checks):
                 manager.scanned(copy.deepcopy(rows),[])
                 assert sync.call_count==1,sync.call_count
             assert panel.list.count()==3 and panel.list.currentItem() is focused and focused.isSelected()
-            old_icon=focused.icon().cacheKey()
+            delegate=panel.list.itemDelegate();index=panel.list.indexFromItem(focused)
+            def request_row_icons():
+                for i in range(panel.list.count()):
+                    delegate.visible_icon(panel.list.model().index(i,0))
+            request_row_icons()
+            old_icon=delegate.visible_icon(index).cacheKey()
             paths[0].write_text('modified sample',encoding='utf-8')
             with patch.object(runtime.dock.icons,'get',wraps=runtime.dock.icons.get) as icons:
                 manager.worker=SimpleNamespace(metadata={path_key(str(path)):file_state(str(path)) for path in paths})
                 manager.scanned(copy.deepcopy(rows),[])
+                assert icons.call_count==0
+                request_row_icons()
                 assert icons.call_count==1,icons.call_count
-            assert focused.icon().cacheKey()==old_icon and panel.list.currentItem() is focused
+            assert delegate.visible_icon(index).cacheKey()==old_icon and panel.list.currentItem() is focused
             with patch.object(runtime.dock.icons,'get',wraps=runtime.dock.icons.get) as icons:
                 panel.render(force=True)
+                assert icons.call_count==0
+                request_row_icons()
                 assert icons.call_count==3 and panel.list.currentItem() is focused
             manager.file_metadata={path_key(str(path)):file_state(str(path)) for path in paths}
             cfg['desktop_panels'][0]['sort']='modified_desc'

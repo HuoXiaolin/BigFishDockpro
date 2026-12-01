@@ -113,7 +113,8 @@ class LayoutDialog(QDialog):
         # is visible; the collapsed widget rectangle must never be the snapshot.
         self.runtime.panels.save_visible_geometry()
         for window in self.runtime.notes.windows.values():window.title.finish_edit();window.save_geometry()
-        self.runtime.clock.save_geometry();self.runtime.calendar.save_geometry();self.runtime.layout.ensure_profiles()
+        for window in self.runtime.time_windows.values():window.save_geometry()
+        self.runtime.layout.ensure_profiles()
         for card in self.runtime.resources.desktop_cards.values():
             if card.save_timer.isActive():
                 card.save_timer.stop();card.save_geometry()

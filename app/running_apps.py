@@ -26,7 +26,7 @@ def collect_apps(windows,lookup,cancelled=lambda:False,exclude_pid=None):
     return sorted(rows.values(),key=lambda app:(app['name'].casefold(),app['path'].casefold()))
 
 
-def _description(path):
+def program_description(path):
     fallback=Path(path).stem
     if path.startswith('\\\\'):return fallback
     version=ctypes.windll.version
@@ -79,7 +79,7 @@ def discover_running_apps(cancelled=lambda:False,exclude_pid=None):
                     if kernel.GetApplicationUserModelId(handle,ctypes.byref(length),None)==122 and 0<length.value<4096:
                         identity=ctypes.create_unicode_buffer(length.value)
                         if kernel.GetApplicationUserModelId(handle,ctypes.byref(length),identity)==0:target='shell:AppsFolder\\'+identity.value
-                    result={'path':target,'name':_description(executable)}
+                    result={'path':target,'name':program_description(executable)}
             finally:kernel.CloseHandle(handle)
         process_cache[pid]=result
         return result

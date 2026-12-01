@@ -146,6 +146,7 @@ class DesktopSpectrum(QWidget):
         if placement != self.placement:
             if self.placement is None or placement[0] != self.placement[0]:
                 self.animation_timer.stop()
+                self.animation_timer.setInterval(34)
                 self.bar_peak_time = None
                 self.crown_started = None
                 self.sphere_time = None
@@ -209,6 +210,9 @@ class DesktopSpectrum(QWidget):
         samples=tuple(values[:BANDS])
         levels=samples or SILENCE
         style=self.cfg['spectrum_style']
+        if self.isHidden() and style in ('peak_bars', 'particle_sphere', 'crown'):
+            self.levels = self.peaks = levels
+            return
         if style == 'peak_bars' and samples:
             self.advance_bar_peaks(samples)
             return
@@ -243,6 +247,7 @@ class DesktopSpectrum(QWidget):
             self.update()
 
     def advance_bar_peaks(self, levels=None):
+        audio_frame = levels is not None
         if levels is None:
             levels = self.levels
         now = monotonic()
@@ -257,8 +262,12 @@ class DesktopSpectrum(QWidget):
             self.update()
         if peaks == levels:
             self.animation_timer.stop()
-        elif not self.animation_timer.isActive():
-            self.animation_timer.start()
+        elif audio_frame:
+            # Incoming audio already advanced and repainted the peaks. Allow
+            # a normal 30 Hz sample to arrive before scheduling a decay frame.
+            self.animation_timer.start(42)
+        elif self.animation_timer.interval() != 34 or not self.animation_timer.isActive():
+            self.animation_timer.start(34)
 
     def advance_animation(self):
         if self.cfg['spectrum_style'] == 'peak_bars':
@@ -289,6 +298,14 @@ class DesktopSpectrum(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.apply_layer()
+        style = self.cfg['spectrum_style']
+        if style == 'crown' or (style == 'particle_sphere' and sphere_power(self.levels)):
+            now = monotonic()
+            if style == 'crown':
+                self.crown_started = now
+            else:
+                self.sphere_time = now
+            self.animation_timer.start(34)
 
     def apply_layer(self):
         from window_layers import place_desktop
@@ -298,9 +315,10 @@ class DesktopSpectrum(QWidget):
     def hideEvent(self, event):
         self.cancel_drag()
         self.material.clear()
-        if self.crown_started is not None:
-            self.animation_timer.stop()
-            self.crown_started = None
+        self.animation_timer.stop()
+        self.crown_started = self.sphere_time = self.bar_peak_time = None
+        self.sphere_strength = 0.
+        self.peaks = self.levels
         super().hideEvent(event)
 
     def event(self, event):

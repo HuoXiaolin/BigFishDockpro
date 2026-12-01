@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import QStyle, QWidget
 from calendar_almanac import ASSETS
 from appearance_presets import MATERIALS
 from dock_icon_shape import circular_icon
+from dock_contour import bump_height, segment_path
 from glass_capture import smooth_backdrop
 from liquid_glass import dock_theme_colors, material_blur
 from ui_style import widget_px
@@ -17,7 +18,7 @@ from ui_style import widget_px
 
 class DockPreview(QWidget):
     keys=('theme','dock_material','theme_color','dock_highlight','transparency','blur_px','glass',
-          'clear_background','icon_size','dock_icon_shape','position')
+          'clear_background','icon_size','dock_icon_shape','position','bump_level','magnify','motion_enabled')
 
     def __init__(self, dialog):
         super().__init__()
@@ -26,6 +27,8 @@ class DockPreview(QWidget):
         self.setObjectName('SettingsPreview')
         self.setAccessibleName('Dock 外观实时预览')
         self.setFixedHeight(138)
+        self.setMouseTracking(True)
+        self._pointer_x = None
         self._scene_key=self._blur_key=None
         self._scene=self._blurred=QPixmap()
         self._icons=[item['pixmap'] for item in self.dock.items if item.get('pixmap') and not item['pixmap'].isNull()][:5]
@@ -45,6 +48,15 @@ class DockPreview(QWidget):
 
     def sizeHint(self):
         return QSize(widget_px(self,420),widget_px(self,138))
+
+    def mouseMoveEvent(self, event):
+        self._pointer_x = event.pos().x()
+        self.update()
+
+    def leaveEvent(self, event):
+        self._pointer_x = None
+        self.update()
+        super().leaveEvent(event)
 
     def scene(self, blur):
         dpr=self.devicePixelRatioF()
@@ -88,15 +100,22 @@ class DockPreview(QWidget):
         y=h*.12 if top else h-h*.12-bar_h
         bar=QRectF((w-length)/2,y,length,bar_h)
         radius=min(bar_h*.5,max(8,bar_h*colors['corner']))
-        path=QPainterPath();path.addRoundedRect(bar,radius,radius)
+        centers = [bar.left()+gap+i*(size+gap)+size/2 for i in range(len(self._icons))]
+        focus = (len(centers)-1)//2 if self._pointer_x is None else min(range(len(centers)), key=lambda i:abs(centers[i]-self._pointer_x))
+        width = size * (1.28 if cfg['magnify'] else 1.)
+        peak = bump_height(size, cfg['bump_level']) if cfg['motion_enabled'] else 0.
+        path = segment_path(bar, radius, centers[focus], width, size, peak, top)
         surface=SimpleNamespace(cfg=cfg,backdrop=self._blurred if samples_wallpaper else None,spec_alpha=0.)
-        self.dock.paint_dock_surface(surface,p,[path],bar,colors)
+        self.dock.paint_dock_surface(surface,p,[path],bar,colors,preview_rim=True)
         icons=self._icons
         if cfg['dock_icon_shape']=='circle':
             if self._round_icons is None:self._round_icons=[circular_icon(pm,72) for pm in icons]
             icons=self._round_icons
         for i,icon in enumerate(icons):
-            rect=QRectF(bar.left()+gap+i*(size+gap),bar.center().y()-size/2,size,size)
+            side = width if i == focus else size
+            y = bar.center().y() - size/2
+            if not top:y -= side-size
+            rect=QRectF(centers[i]-side/2,y,side,side)
             p.drawPixmap(rect,icon,QRectF(icon.rect()))
         material_label=self.dialog.fields['dock_material'].currentText()
         if material_label=='自定义材质':

@@ -249,7 +249,7 @@ def store_apps_output(command,cancelled):
             if release:release(process)
 
 
-def discover_apps(roots=None, include_store=True, cancelled=lambda: False):
+def discover_apps(roots=None, include_store=True, cancelled=lambda: False, *, all_windows=False, deduplicate=True):
     apps = {}
     for root in discovery_roots() if roots is None else roots:
         for directory, dirs, files in os.walk(root, followlinks=False):
@@ -293,9 +293,10 @@ def discover_apps(roots=None, include_store=True, cancelled=lambda: False):
     # Curated Windows tools win over duplicate Start-menu aliases; remaining
     # system components are hidden rather than flooding the ordinary app list.
     tools = {launch_identity(row['path']) for row in common_windows_tools()}
-    rows = [row for row in rows if row['column'] != 'windows' or launch_identity(row['path']) in tools or windows_tool_id(row['path'])]
+    if not all_windows:
+        rows = [row for row in rows if row['column'] != 'windows' or launch_identity(row['path']) in tools or windows_tool_id(row['path'])]
     rows = [row for row in rows if not is_uninstall_entry(row)]
-    return sorted(unique_apps(rows), key=lambda a: (a['name'].casefold(), a['path'].casefold()))
+    return sorted(unique_apps(rows) if deduplicate else rows, key=lambda a: (a['name'].casefold(), a['path'].casefold()))
 
 
 def clear_discovery_cache():

@@ -7,10 +7,28 @@ from PyQt5.QtWidgets import QDialog,QPushButton,QVBoxLayout,QHBoxLayout,QGridLay
 from quick_actions import ACTIONS,DEFAULT_ORDER,GLOBAL_CYCLES,MIME,PAGE_STARTS,QUICK_PAGES,SHELL_ACTIONS,TILE_TINTS,WIDGET_SWITCHES,normalize_order,page_for
 from quick_cycles import SHELL_CYCLES, WIDGET_STYLES, next_cycle, shell_cycle_index, widget_style_choices, widget_style_state
 from dock_icon_shape import circular_icon
-from background_contrast import blend, foreground, wallpaper_color
+from dock_icon_motion import paint_contact
+from background_contrast import blend, follows_backdrop, light_surface, text_surface, wallpaper_color
+from liquid_glass import dock_text_tint
 from compact_clock import ROTATE_SECONDS, clock_width, draw_clock, headers, lines_at
 
 REFLECTION_BUDGET=2*1024*1024
+
+
+def dock_text_background(window, colors, rect, *, sample, previous=None):
+    """Resolve automatic ink against a Dock surface or a popup using its material."""
+    cfg=window.cfg
+    backdrop=window.backdrop
+    alpha=dock_text_tint(colors,cfg,backdrop is not None and not backdrop.isNull())
+    prefer_material=cfg.get('adaptive_text_material',True)
+    ground=previous
+    if sample and follows_backdrop(alpha,prefer_material):
+        try:
+            measured=wallpaper_color(window,rect,allow_fallback=True)
+        except (OSError,ValueError,RuntimeError,AttributeError):
+            measured=None
+        if measured is not None:ground=measured
+    return text_surface(colors['tint'].getRgb()[:3],ground,alpha,prefer_material),ground
 
 
 def compose_reflection(source,limit):
@@ -371,7 +389,6 @@ class DockQuickSettings(QDialog):
 
     def refresh_surface(self):
         from glass_capture import backdrop_key, capture_behind, smooth_backdrop
-        from liquid_glass import dock_tint_layers, material_alpha
         cfg=self.cfg
         colors=self.dock.theme_colors()
         material=cfg.get('dock_material','liquid')
@@ -384,10 +401,8 @@ class DockQuickSettings(QDialog):
             sample=capture_behind(self)
             self.backdrop=smooth_backdrop(sample,radius) if sample is not None and not sample.isNull() else None
         self._backdrop_key=key
-        wallpaper=wallpaper_color(self,QRectF(self.rect())) if key is not None else None
-        tint,opacity=dock_tint_layers(colors,cfg.get('transparency',40))
-        alpha=0 if cfg.get('clear_background') else material_alpha(tint,material)*opacity/255
-        self._light_ink=foreground(colors['tint'].getRgb()[:3],wallpaper,alpha)=='#ffffff' if wallpaper is not None else not self.dock.is_light()
+        surface,_=dock_text_background(self,colors,QRectF(self.rect()),sample=not self.dock.preview)
+        self._light_ink=not light_surface(surface)
         self.style_controls(colors['tint'])
         self.update()
 
@@ -731,10 +746,11 @@ class DockQuickSettings(QDialog):
 
 class DockExtras(QObject):
     def __init__(self,dock):
-        super().__init__(dock);self.dock=dock;self.popup=None;self.pressed=None;self.hover=None
+        super().__init__(dock);self.dock=dock;self.popup=None;self.app_search=None;self.pressed=None;self.hover=None
         self.clock=QTimer(self);self.clock.setSingleShot(True);self.clock.timeout.connect(self.minute)
         self.clock_day = None
-        self.clock_ink = None
+        self.utility_background = None
+        self.hint_background = None
         self.clock_sample = QTimer(self)
         self.clock_sample.setSingleShot(True)
         self.clock_sample.timeout.connect(self.refresh_clock_ink)
@@ -777,8 +793,8 @@ class DockExtras(QObject):
             upper, lower = self.clock_content(datetime.datetime.now())
             sizes.append(('clock',clock_width(upper,lower,side,True),4))
         gap = max(7,round(d.icon_size*.22))
-        for key, option in (('quick','dock_quick_settings'),('add','dock_add_button')):
-            if d.cfg.get(option,True):
+        for key, option in (('quick','dock_quick_settings'),('app_search','dock_app_search'),('add','dock_add_button')):
+            if d.cfg.get(option,key!='app_search'):
                 sizes.append((key,side,4 if sizes and sizes[-1][0]=='clock' else gap))
         return side, sizes
 
@@ -795,22 +811,41 @@ class DockExtras(QObject):
     def hit(self,pos):return next((key for key,rect in self.rects().items() if key!='clock' and rect.contains(QPointF(pos))),None)
     def move(self,pos):
         hover=self.hit(pos)
-        if hover!=self.hover:self.hover=hover;self.dock.update()
+        if hover!=self.hover:self.hover=hover;self.dock._kick()
         return hover
+    def empty_hint_ink(self,colors):
+        surface,_=dock_text_background(self.dock,colors,self.dock.empty_hint_rect(),sample=False,previous=self.hint_background)
+        return QColor('#101b25' if light_surface(surface) else '#ffffff')
+
     def paint(self,p,colors):
-        d=self.dock;now=datetime.datetime.now();ink=colors['fg'];rects=self.rects()
+        now=datetime.datetime.now();rects=self.rects()
+        if not rects:return
+        region=rects.get('clock',next(iter(rects.values())))
+        surface,_=dock_text_background(self.dock,colors,region,sample=False,previous=self.utility_background)
+        light=light_surface(surface)
         for key,rect in rects.items():
             if key=='clock':
-                ink = self.clock_ink or QColor(foreground(colors['tint'].getRgb()[:3]))
+                ink = QColor('#000000' if light else '#ffffff')
                 caption = QColor(ink)
                 caption.setAlpha(226)
                 upper, lower = self.clock_content(now)
                 draw_clock(p,rect,lines_at(now,upper,lower),caption,ink,dock=True)
             else:
-                p.save();tint=QColor(255,255,255,85 if colors['light'] else 28);p.setPen(QPen(QColor(128,150,175,25),1));p.setBrush(tint)
-                if self.hover==key:p.setBrush(QColor(255,255,255,145 if colors['light'] else 55))
+                feedback = self.dock.icon_feedback[key]
+                down = self.dock.bump_down()
+                anchor = rect.top() if down else rect.bottom()
+                rect = feedback.rect(rect.center().x(),rect.width(),rect.height(),anchor,down)
+                paint_contact(p,rect,anchor,down,colors,feedback,self.dock.selected_item==('utility',key))
+                hover = feedback.hover if self.dock.cfg.get('motion_enabled',True) else float(self.hover==key)
+                alpha = round(85+60*hover) if light else round(28+27*hover)
+                tint=QColor(255,255,255,alpha)
+                button_surface=blend('#ffffff',surface,alpha/255)
+                ink=QColor('#101b25' if light_surface(button_surface) else '#ffffff')
+                p.save();p.setPen(QPen(QColor(128,150,175,25),1));p.setBrush(tint)
                 p.drawRoundedRect(rect,rect.height()*.27,rect.height()*.27)
-                size=rect.height()*.60;symbol(p,QRectF(rect.center().x()-size/2,rect.center().y()-size/2,size,size),'grid' if key=='quick' else 'plus',ink);p.restore()
+                size=rect.height()*.60
+                glyph={'quick':'grid','app_search':'search','add':'plus'}[key]
+                symbol(p,QRectF(rect.center().x()-size/2,rect.center().y()-size/2,size,size),glyph,ink);p.restore()
     def activate(self,key):
         if not self.dock.tray:return
         if key=='add':self.dock.tray.add_icons()
@@ -818,27 +853,34 @@ class DockExtras(QObject):
             if self.popup is None:self.popup=DockQuickSettings(self)
             if self.popup.isVisible():self.popup.close();return
             self.popup.refresh();self.popup.reanchor();self.popup.show()
+        elif key=='app_search':
+            if self.app_search is None:
+                from app_quick_search import AppSearchPopup
+                self.app_search=AppSearchPopup(self)
+            if self.app_search.isVisible():self.app_search.close()
+            else:self.app_search.reveal()
     def refresh_clock_ink(self):
-        if self.dock.preview or not self.dock.isVisible() or not self.dock.cfg.get('dock_clock', True):
-            return
-        rect = self.rects()['clock']
-        try:
-            surface = wallpaper_color(self.dock, rect)
-        except (OSError, ValueError, RuntimeError):
-            return
-        if surface is not None:
-            ink = QColor(foreground(surface))
-            if ink != self.clock_ink:
-                self.clock_ink = ink
-                self.dock.update(rect.adjusted(0,-2,0,3).toAlignedRect())
+        if self.dock.preview or not self.dock.isVisible():return
+        rects=self.rects()
+        colors=self.dock.theme_colors()
+        changed=False
+        if rects:
+            region=rects.get('clock',next(iter(rects.values())))
+            previous=self.utility_background
+            _,self.utility_background=dock_text_background(self.dock,colors,region,sample=True,previous=previous)
+            changed=self.utility_background!=previous
+        if not self.dock.items:
+            previous=self.hint_background
+            _,self.hint_background=dock_text_background(self.dock,colors,self.dock.empty_hint_rect(),sample=True,previous=previous)
+            changed=changed or self.hint_background!=previous
+        if changed:self.dock.update()
 
     def sync_clock(self):
         self.clock.stop()
         self.clock_sample.stop()
-        if self.dock.cfg.get('dock_clock',True) and self.dock.isVisible():
-            self.schedule_clock()
-            if not self.dock.preview:
-                self.clock_sample.start(80)
+        if self.dock.isVisible():
+            if self.dock.cfg.get('dock_clock',True):self.schedule_clock()
+            if not self.dock.preview and (self.rects() or not self.dock.items):self.clock_sample.start(80)
     def schedule_clock(self):
         now = datetime.datetime.now()
         self.clock_day = now.date()
@@ -859,3 +901,4 @@ class DockExtras(QObject):
         self.clock.stop()
         self.clock_sample.stop()
         if self.popup:self.popup.close();self.popup.deleteLater();self.popup=None
+        if self.app_search:self.app_search.dispose();self.app_search=None

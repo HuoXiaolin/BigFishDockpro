@@ -155,6 +155,9 @@ class CapsuleTab(QToolButton):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self,event):
+        if self.drag_start is not None and not (event.buttons() & Qt.LeftButton):
+            self.cancel_drag()
+            return
         if self.drag_start is not None and (self.dragging or (event.globalPos()-self.drag_start).manhattanLength()>=QApplication.startDragDistance()):
             if not self.dragging:
                 self.dragging=True
@@ -168,19 +171,19 @@ class CapsuleTab(QToolButton):
     def mouseReleaseEvent(self,event):
         if event.button()==Qt.LeftButton and self.drag_start is not None:
             moved=self.dragging or (event.globalPos()-self.drag_start).manhattanLength()>=QApplication.startDragDistance()
-            self.cancel_drag()
             if moved:
-                self.setDown(False)
+                self.cancel_drag()
                 self.owner.finish_tab_drop(self.key,event.globalPos())
                 event.accept()
                 return
+            self.drag_start=None
         super().mouseReleaseEvent(event)
 
     def cancel_drag(self):
         self.drag_start=None
+        self.setDown(False)
         if self.dragging:
             self.dragging=False
-            self.setDown(False)
             self.setCursor(Qt.PointingHandCursor)
             self.owner.clear_tab_drop()
 
@@ -493,7 +496,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.setProperty('clickThroughKey','resource')
         self.runner_hovered=False
         self.setMouseTracking(True)
-        self.press=None;self.press_locked=False;self.page_turns=PageTurns();self.last_layer=None
+        self.press=None;self.press_locked=False;self.origin=QPoint();self.moved=False
+        self.page_turns=PageTurns();self.last_layer=None
         self.component_pages = {'resources':0, 'alert_almanac':0}
         self.taskbar_placement=None
         self.taskbar_size=None
@@ -520,6 +524,10 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.page_pager = PagePager(self.detail, self.shift_expanded_page)
         self.page_pager.hide()
         self._saved_view_state = {}
+        self.view_release_timer = QTimer(self)
+        self.view_release_timer.setSingleShot(True)
+        self.view_release_timer.setInterval(1250)
+        self.view_release_timer.timeout.connect(self.release_inactive_views)
         self.nav=QScrollArea(self);self.nav.setFrameShape(QFrame.NoFrame)
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.nav_content=QWidget();self.nav.setWidget(self.nav_content)
@@ -579,6 +587,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
             elif self.page_key=='ai':scroll=self.ai_view.statistics.scroll
             else:scroll=self.view(self.page_key)
             scroll.verticalScrollBar().setValue(0)
+            self.view_release_timer.start()
         if self.page_key:self.nav.ensureWidgetVisible(self.page_buttons[self.page_key],0,0)
         if before!=self.service.needs():self.service.sync()
         else:
@@ -709,17 +718,33 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 view.content.remarks.setChecked(True)
             elif state and key == 'agenda':
                 view.content.calendar.setSelectedDate(state)
+            elif state and key == 'pomodoro':
+                tab, alarm_time, daily, saved_time, saved_daily = state
+                content = view.content
+                content.tools.setCurrentIndex(tab)
+                content.tab_buttons[tab].setChecked(True)
+                if content.model.state['alarm_time'] == saved_time:
+                    content.alarm_time.setTime(alarm_time)
+                if content.model.state['alarm_daily'] == saved_daily:
+                    content.repeat.setChecked(daily)
             elif state and key == 'custom':
                 view.selected = state
         return view
 
     def release_inactive_views(self):
+        if self.service.compact and self.scaled_detail is not None:
+            self.scaled_detail.release(self)
+            self.scaled_detail=None
+            self.detail.hide()
         if not self.scroll.isVisible():
             self.release_dashboard()
         for key in tuple(self.page_buttons)[1:]:
             name = '_' + key + '_view'
             view = getattr(self, name)
             if view is None or view.isVisible():
+                continue
+            modal = QApplication.activeModalWidget() or QApplication.activePopupWidget()
+            if modal is not None and view.isAncestorOf(modal):
                 continue
             if key == 'ai':
                 if view._detail_dialog is not None and view._detail_dialog.isVisible():
@@ -734,6 +759,10 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 self._saved_view_state[key] = view.content.remarks.isChecked()
             elif key == 'agenda':
                 self._saved_view_state[key] = view.content.calendar.selectedDate()
+            elif key == 'pomodoro':
+                content = view.content
+                self._saved_view_state[key] = (content.tools.currentIndex(), content.alarm_time.time(),
+                    content.repeat.isChecked(), content.model.state['alarm_time'], content.model.state['alarm_daily'])
             elif key == 'custom':
                 self._saved_view_state[key] = view.selected
             self.detail.layout().removeWidget(view)
@@ -1042,9 +1071,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self._compact_cache=None
         cfg=self.service.cfg
         if cfg['resource_geometry_locked'] and self.press is not None and not self.press_locked:
-            self.resize_edges.sync()
-            self.press=None
-            self.liquid.released()
+            self.cancel_pointer_gesture()
         previous=getattr(self,'background',None)
         palette_changed=self.sync_palette()
         compact = self.service.compact
@@ -1052,6 +1079,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
         if not compact or cfg['resource_fold']=='ball':
             self._compact_surface=None
         opening = not compact and self._displayed_compact is not False
+        if compact and self._displayed_compact is False:
+            self.view_release_timer.start()
         self._displayed_compact = compact
         preferred = cfg['resource_open_page']
         if opening and preferred != 'last':
@@ -1503,7 +1532,9 @@ class ResourceWindow(Foldable,ResourceContentHost):
         return None
 
     def event(self,event):
-        if event.type()==QEvent.ToolTip:
+        if event.type()==QEvent.UngrabMouse and getattr(self,'press',None) is not None:
+            self.cancel_pointer_gesture()
+        elif event.type()==QEvent.ToolTip:
             runner=self.runner_at(event.pos())
             if runner:
                 runner.show_reading(event.globalPos())
@@ -1592,7 +1623,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
         elif now - self.outside_since >= self.service.cfg['resource_delay']:
             self.service.fold(True, automatic=True)
     def mousePressEvent(self,event):
-        if event.button()==Qt.LeftButton and (event.y()<38 or self.service.compact):
+        if (event.button()==Qt.LeftButton and (event.y()<38 or self.service.compact)
+                and not self.testAttribute(Qt.WA_TransparentForMouseEvents)):
             self.enter_timer.stop();self.outside_since=None;self.press=event.globalPos();self.origin=self.pos()
             self.moved=False;event.accept()
             self.press_locked=self.service.cfg['resource_geometry_locked']
@@ -1600,6 +1632,9 @@ class ResourceWindow(Foldable,ResourceContentHost):
             else:self.liquid.begin()
         else:super().mousePressEvent(event)
     def mouseMoveEvent(self,event):
+        if self.press is not None and not (event.buttons() & Qt.LeftButton):
+            self.cancel_pointer_gesture()
+            return
         if self.press is None:
             runner=self.runner_at(event.pos())
             if bool(runner)!=self.runner_hovered:
@@ -1610,15 +1645,42 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 elif self.service.compact and self.service.cfg['resource_expand_mode']=='hover' and not self.testAttribute(Qt.WA_TransparentForMouseEvents):
                     self.enter_timer.start()
             return
-        delta=event.globalPos()-self.press
+        if self.resize_edges.active_handle() is None:
+            self.move_pressed(event.globalPos())
+            if self.moved and not self.press_locked:event.accept()
+
+    def move_pressed(self,point):
+        delta=point-self.press
         if delta.manhattanLength()>=QApplication.startDragDistance():self.moved=True
         if self.moved and not self.press_locked:
             target=self.origin+delta
             if self.pos()!=target:self.move(target);self.liquid.moved()
-            event.accept()
+
+    def cancel_pointer_gesture(self):
+        for tab in getattr(self,'page_buttons',{}).values():
+            if tab.drag_start is not None:tab.cancel_drag()
+        if self.press is None:return
+        handle=self.resize_edges.active_handle()
+        self.press=None
+        self.liquid.released()
+        if handle:
+            handle.cancel()
+        elif self.moved and not self.press_locked:
+            self.move(self.origin)
+        self.moved=False
+        if self.isVisible() and self.taskbar_placement:self.taskbar_placement.resume()
+        self.update()
+
     def mouseReleaseEvent(self,event):
         if event.button()!=Qt.LeftButton or self.press is None:return
-        self.mouseMoveEvent(event)
+        if self.resize_edges.active_handle() is not None or self.testAttribute(Qt.WA_TransparentForMouseEvents):
+            self.cancel_pointer_gesture()
+            return
+        if self.moved:
+            self.move_pressed(event.globalPos())
+        elif (event.globalPos()-self.press).manhattanLength()>=QApplication.startDragDistance():
+            self.cancel_pointer_gesture()
+            return
         self.press=None
         self.liquid.released()
         try:self.finish_move(event)
@@ -1688,6 +1750,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
     def closeEvent(self,event):
         event.ignore();self.service.set_options(resource_enabled=False)
     def hideEvent(self,event):
+        self.cancel_pointer_gesture()
+        self.view_release_timer.start()
         self.clear_notice()
         self._compact_surface=None
         self.clear_tab_drop()

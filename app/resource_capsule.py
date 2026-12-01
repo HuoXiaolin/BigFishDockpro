@@ -362,7 +362,7 @@ class ResourceCapsule(QObject):
 
     def agenda_changed(self):
         self.reminders_changed()
-        calendar=getattr(self.runtime,'calendar',None)
+        calendar=self.runtime.time_windows.get('calendar')
         if calendar and calendar.isVisible():calendar.update()
 
     def countdowns_changed(self):
@@ -371,7 +371,7 @@ class ResourceCapsule(QObject):
             self.window._compact_cache=self.window._compact_surface=None
             self.window.sync_rotation()
             self.window.update()
-        clock=getattr(self.runtime,'clock',None)
+        clock=self.runtime.time_windows.get('clock')
         if clock and clock.isVisible():clock.update()
 
     def reminders_changed(self):

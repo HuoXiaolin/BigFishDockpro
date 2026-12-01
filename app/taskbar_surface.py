@@ -38,12 +38,19 @@ def _sample_screen_dc(gdi, dc, points):
     left, top = map(min, zip(*points))
     right, bottom = map(max, zip(*points))
     width, height = right - left + 1, bottom - top + 1
+    # A desktop-sized watermark or a mixed foreground can span millions of
+    # pixels but only needs a handful of sample rows. Pack those scanlines in
+    # the destination DIB, leaving the source locations and sampling grid exact.
+    rows = sorted({y for x, y in points})
+    packed = width * height > 65536 and len(rows) <= 32 and len(rows) * 4 < height
+    if packed:
+        height = len(rows)
+        row_index = {y: index for index, y in enumerate(rows)}
     if width * height > 4_194_304:
         return [gdi.GetPixel(dc, x, y) for x, y in points]
 
-    # A screen GetPixel waits for composition. Copy only the sampling dots in
-    # one BitBlt, then read the same COLORREF values from a temporary memory DC.
-    dots = [(x - left, y - top) for x, y in points]
+    # Clip every blit to the sampling dots; read COLORREFs from memory.
+    dots = [(x - left, row_index[y] if packed else y - top) for x, y in points]
     distinct = sorted(set(dots), key=lambda point: (point[1], point[0]))
     rects = b''.join(struct.pack('<4i', x, y, x + 1, y + 1) for x, y in distinct)
     region_data = struct.pack('<8I', 32, 1, len(distinct), len(rects), 0, 0, width, height) + rects
@@ -57,9 +64,14 @@ def _sample_screen_dc(gdi, dc, points):
             region = gdi.ExtCreateRegion(None, len(region_data), region_data)
         if bitmap and region:
             previous = gdi.SelectObject(memory, bitmap)
-            if (previous and gdi.SelectClipRgn(memory, region) > 0 and
-                    gdi.BitBlt(memory, 0, 0, width, height, dc, left, top, 0x00CC0020)):
-                return [gdi.GetPixel(memory, x, y) for x, y in dots]
+            if previous and gdi.SelectClipRgn(memory, region) > 0:
+                if packed:
+                    copied = all(gdi.BitBlt(memory, 0, index, width, 1, dc, left, y, 0x00CC0020)
+                                 for index, y in enumerate(rows))
+                else:
+                    copied = gdi.BitBlt(memory, 0, 0, width, height, dc, left, top, 0x00CC0020)
+                if copied:
+                    return [gdi.GetPixel(memory, x, y) for x, y in dots]
     finally:
         if previous:
             gdi.SelectObject(memory, previous)

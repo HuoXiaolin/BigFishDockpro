@@ -53,12 +53,12 @@ def component_links(runtime, catalog):
                          ('配色 字号 玻璃','分组 图标对齐 锁定 穿透 置顶 淡化','形状 圆球 胶囊 自动收起','小表情 鼠标跟随'),PANEL_ORDER)
 
     group='时间与记录'
-    for name, key, widget in (('桌面时钟','clock',runtime.clock),('桌面日历','calendar',runtime.calendar)):
+    for name, key in (('桌面时钟','clock'),('桌面日历','calendar')):
         parent=((key,name),)
-        yield from pages(key,parent,clock_tabs(key=='calendar'),widget.open_settings,
+        yield from pages(key,parent,clock_tabs(key=='calendar'),lambda index,key=key:runtime.time_window(key).open_settings(index),
                          ('样式布局 格式 宽高','文字配色 字号 字体','透明度 材质 配色','日历工作周 班次 节日'),CLOCK_ORDER)
         if key=='clock':
-            yield link(key,parent,'progress','时光进度与倒计时…',widget.open_progress,'生日 发薪日 纪念日')
+            yield link(key,parent,'progress','时光进度与倒计时…',lambda:runtime.clock.open_progress(),'生日 发薪日 纪念日')
     notes=(('notes','便签'),)
     yield link('notes',notes,'manage','管理与搜索…',runtime.notes.manage)
     yield link('notes',notes,'default','新便签默认外观…',partial(open_preferences,runtime,'note'))

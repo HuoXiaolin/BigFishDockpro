@@ -63,7 +63,11 @@ def run(output):
         check_underlay(runtime,output,checks)
         from watermark_tests import run as check_watermark
         check_watermark(api,runtime,app,checks)
-        from material_tests import check_zero_crystal
+        from material_tests import check_edge_optics, check_zero_crystal
+        check_edge_optics(checks)
+        from glass_motion_tests import check_dock_motion, check_glass_feedback
+        check_dock_motion(api, checks)
+        check_glass_feedback(checks)
         check_zero_crystal(api,runtime,output,checks)
         from component_navigation_tests import run as check_component_navigation
         check_component_navigation(runtime,app,output,checks)
@@ -498,6 +502,8 @@ def run(output):
         check_popups(app,output,checks)
         from desktop_idle_fade_tests import run as check_idle_fade
         check_idle_fade(api,runtime,output,checks)
+        from quick_access_tests import run as check_quick_access
+        check_quick_access(api,runtime,app,root.name,output,checks)
         # The temporary Dock extension fixture requests app.quit on close.
         # Keep it last so later tests retain a working native event loop.
         from dock_extension_tests import run as run_dock_extensions

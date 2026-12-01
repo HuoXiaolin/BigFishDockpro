@@ -24,6 +24,10 @@ def run(api,runtime,root,output,checks):
     panel.hide();assert panel.list.count()==0 and panel.backdrop is None
     panel.render();assert panel.list.count()==0
     panel.show();assert panel.list.count()==36 and panel.page_state()==state,(state,panel.page_state())
+    panel.set_collapsed_geometry(True)
+    assert panel.list.count()==0 and not panel.list.itemDelegate().icons and panel.page_state()==state
+    panel.set_collapsed_geometry(False)
+    assert panel.list.count()==36 and panel.page_state()==state
     runtime.panels.sync_windows()
     assert all(w.list.count()==0 for w in runtime.panels.windows.values() if not w.isVisible())
     checks.append('hidden cards release icon/thumbnail lists; query/selection/scroll restored on reopen; inactive merged pages do not rebuild lists')
@@ -60,7 +64,8 @@ def run(api,runtime,root,output,checks):
     runtime.notes.dialog.reject()
     runtime.show_settings();dialog=runtime.tray.settings_dialog
     assert not dialog._idle_release.timer.isActive()
-    dialog.reject();expire(dialog)
+    dialog.reject()
+    QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
     assert not hasattr(runtime.tray,'settings_dialog') and sip.isdeleted(dialog)
     runtime.show_settings();assert runtime.tray.settings_dialog is not dialog
     runtime.tray.settings_dialog.reject()
@@ -85,3 +90,12 @@ def run(api,runtime,root,output,checks):
         window.hide();assert window.backdrop is None and not window.tick.isActive()
         window.sync();assert window.isVisible()
     checks.append('clock/calendar hidden backdrop and tick release; reopen remains usable')
+    with patch.dict(cfg, clock_enabled=False, calendar_enabled=False):
+        runtime.sync_time_windows()
+        wait_for(app,lambda:not runtime.time_windows)
+        QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+        runtime.wallpaper_targets();list(runtime.visible_layers())
+        assert not runtime.time_windows
+    runtime.sync_time_windows()
+    assert all(w.isVisible() for w in (runtime.clock,runtime.calendar))
+    checks.append('disabled time widgets are destroyed, stay absent during background refresh, and reopen on demand')

@@ -15,3 +15,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Resource probe compilation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'PawnIO preparation failed' }
 & (Join-Path $taskRoot '.venv\Scripts\python.exe') (Join-Path $PSScriptRoot 'prepare_presentmon.py')
 if ($LASTEXITCODE -ne 0) { throw 'FPS probe preparation failed' }
+& (Join-Path $taskRoot '.venv\Scripts\python.exe') (Join-Path $PSScriptRoot 'prepare_dock_refraction.py') --toolchain $Toolchain
+if ($LASTEXITCODE -ne 0) { throw 'Dock renderer preparation failed' }

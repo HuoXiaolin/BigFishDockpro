@@ -30,7 +30,8 @@ if single_file:
     taskbar_data += [(str(payload / 'backend'), 'taskbar-payload/backend'),
                      (str(root / 'tools/install_taskbar_frameworks.ps1'), 'taskbar-payload')]
 a = Analysis([str(root / 'app/dock.py')], pathex=[str(root/name) for name in ('app','tests','tools')] + [str(pawnio_dir)],
-    binaries=[], datas=[(str(root / 'artifacts/generated/DesktopResourceProbe.exe'), 'resource-probe'), (str(root / 'artifacts/presentmon/PresentMon.exe'), 'resource-probe'), (str(root / 'artifacts/presentmon/DesktopFrameProbe.exe'), 'resource-probe'), (str(root / 'licenses/PresentMon-LICENSE.txt'),'licenses'), (str(root / 'assets/dock.ico'), 'assets'), (str(root / 'assets/holidays'), 'assets/holidays'), (str(root / '使用说明.md'), '.'), (str(root / 'LICENSE'), '.'),
+    binaries=[(str(root / 'artifacts/dock-render/DockRefraction.dll'), 'dock-render')],
+    datas=[(str(root / 'artifacts/generated/DesktopResourceProbe.exe'), 'resource-probe'), (str(root / 'artifacts/presentmon/PresentMon.exe'), 'resource-probe'), (str(root / 'artifacts/presentmon/DesktopFrameProbe.exe'), 'resource-probe'), (str(root / 'licenses/PresentMon-LICENSE.txt'),'licenses'), (str(root / 'assets/dock.ico'), 'assets'), (str(root / 'assets/holidays'), 'assets/holidays'), (str(root / '使用说明.md'), '.'), (str(root / 'LICENSE'), '.'),
                         (str(root / 'licenses'), 'licenses'),
                         (str(root / 'artifacts/shell-appearance'), 'shell-appearance'),
                         (str(root / 'docs/2.4G外设适配.md'), 'docs'),

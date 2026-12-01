@@ -68,8 +68,8 @@ class MemoryBudget:
         if importer and (not importer.dialog or not importer.dialog.isVisible()):importer.release_memory()
         if not trim_caches:return True
         from app_catalog import clear_discovery_cache
-        from wallpaper_source import image_file
-        clear_discovery_cache();image_file.cache_clear();QPixmapCache.clear();runtime.dock.icons.clear()
+        from wallpaper_source import clear_image_caches
+        clear_discovery_cache();clear_image_caches();QPixmapCache.clear();runtime.dock.icons.clear()
         for item in runtime.dock.items:
             scaled=item.get('_scaled')
             if scaled:

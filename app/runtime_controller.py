@@ -8,6 +8,39 @@ from update_service import UpdateService
 
 
 class RuntimeController:
+    @property
+    def clock(self):
+        return self.time_window('clock')
+
+    @property
+    def calendar(self):
+        return self.time_window('calendar')
+
+    def time_window(self, kind):
+        if kind not in self.time_windows:
+            if kind == 'clock':
+                from desktop_clock import DesktopClock as Window
+            else:
+                from desktop_calendar import DesktopCalendar as Window
+            window = self.time_windows[kind] = Window(self)
+            from interaction_motion import attach
+            attach(window,lambda:self.dock.cfg)
+        return self.time_windows[kind]
+
+    def sync_time_windows(self, *kinds):
+        from resource_options import component_location
+        for kind in kinds or ('clock','calendar'):
+            window = self.time_windows.get(kind)
+            if self.dock.cfg[kind+'_enabled']:
+                if window is None and not self.game_active:
+                    if component_location(self.dock.cfg,kind) != 'capsule' or self.resources.hosted_component(kind) is not None:
+                        window = self.time_window(kind)
+                if window is not None:
+                    window.sync()
+            elif window is not None:
+                window.sync()
+                window.release_disabled.start()
+
     @cached_property
     def face_roles(self):
         from face_roles import RoleLibrary
@@ -31,6 +64,7 @@ class RuntimeController:
 
     def __init__(self, dock, tray, api, from_logon=False):
         self.dock, self.tray, self.api = dock, tray, api
+        self.time_windows = {}
         from component_passthrough import ClickThroughPolicy
         dock.setProperty('clickThroughKey','dock');self.click_policy=ClickThroughPolicy(self)
         from usage_stats import UsageStore
@@ -75,10 +109,6 @@ class RuntimeController:
         from screen_layout import DisplayLayout
         from sticky_notes import NotesManager
         self.notes=NotesManager(self)
-        from desktop_clock import DesktopClock
-        self.clock=DesktopClock(self)
-        from desktop_calendar import DesktopCalendar
-        self.calendar=DesktopCalendar(self)
         from desktop_watermark import DesktopWatermarks
         self.watermarks=DesktopWatermarks(self)
         from flash_capsule import FlashCapsule
@@ -94,7 +124,7 @@ class RuntimeController:
         self.productivity=Productivity(self)
         self._update_source_key=self.updater.source_key()
         from interaction_motion import attach
-        for window in (self.dock,self.clock,self.calendar):attach(window,lambda:self.dock.cfg)
+        attach(self.dock,lambda:self.dock.cfg)
         from desktop_idle_fade import DesktopIdleFade
         self.idle_fade=DesktopIdleFade(self)
         self.apply_settings()
@@ -122,8 +152,7 @@ class RuntimeController:
                            self.dock.cfg['corner_radius'])
 
     def ui_busy(self):
-        from glass_panel import DesktopPanel
-        return any(isinstance(widget,QDialog) and not isinstance(widget,DesktopPanel) and widget.isVisible()
+        return any(isinstance(widget,QDialog) and widget.isVisible() and widget not in self.panels.windows.values()
                    for widget in QApplication.topLevelWidgets()) or bool(QApplication.activePopupWidget())
 
     def show_settings(self):
@@ -197,7 +226,7 @@ class RuntimeController:
         elif not wanted and self.dock.isVisible():self.dock.hide()
         if changed:
             self.dock.sync_background_polling(refresh=not active)
-            self.panels.set_blocked(active);self.notes.sync();self.clock.sync();self.calendar.sync();self.flash.sync()
+            self.panels.set_blocked(active);self.notes.sync();self.sync_time_windows();self.flash.sync()
             self.watermarks.sync()
             self.sync_spectrum()
             self.sync_daily_picture()
@@ -219,7 +248,7 @@ class RuntimeController:
             yield w, w.row()['pinned'], True
         for w in self.resources.desktop_cards.values():
             yield w, False, True
-        for w in (self.clock,self.calendar):
+        for w in self.time_windows.values():
             yield w, False, True
         for w in (self.flash.edge,self.flash.panel,self.flash.toast):
             yield w, True, False
@@ -274,7 +303,8 @@ class RuntimeController:
             self.click_policy.refresh()
         from settings_effects import DOCK_GLASS
         dock_appearance_changed = changed is None or bool(changed & DOCK_GLASS)
-        if dock_appearance_changed or any(key.startswith('shell_') for key in changed):
+        text_basis_changed = changed is not None and 'adaptive_text_material' in changed
+        if dock_appearance_changed or text_basis_changed or any(key.startswith('shell_') for key in changed):
             self.shell_appearance.sync()
         placement_changed=changed is None or 'resource_component_locations' in changed
         policy_keys={'passthrough_mode','component_passthrough','resource_click_through','resource_taskbar_click_through'}
@@ -284,15 +314,19 @@ class RuntimeController:
         if self.updater.source_key()!=getattr(self,'_update_source_key',None):
             self.updater.settings_changed();self._update_source_key=self.updater.source_key()
         if changed is not None and 'motion_enabled' in changed and not self.dock.cfg.get('motion_enabled',True):
-            for window in [self.dock,self.clock,self.calendar,*self.panels.windows.values(),*self.notes.windows.values()]:
+            for window in [self.dock,*self.time_windows.values(),*self.panels.windows.values(),*self.notes.windows.values()]:
                 controller=getattr(window,'_interaction_motion',None)
                 if controller:controller.stop()
-        capsule_style=DOCK_GLASS | {'panel_appearance_source','panel_color','panel_theme','panel_material','panel_highlight','panel_opacity','panel_blur','card_design'}
+        capsule_style=DOCK_GLASS | {'panel_appearance_source','panel_color','panel_theme','panel_material','panel_highlight','panel_opacity','panel_blur','card_design','adaptive_text_material'}
         if changed is None or any(key.startswith('watermark_') for key in changed):
             self.watermarks.sync()
         quick = self.dock.extras.popup
         if quick and quick.isVisible():
             quick.refresh()
+        app_search = self.dock.extras.app_search
+        if app_search and app_search.isVisible():
+            if not self.dock.cfg['dock_app_search']:app_search.close()
+            elif dock_appearance_changed or text_basis_changed:app_search.refresh_surface()
         if changed is None or any(key.startswith('spectrum_') for key in changed) or changed & {'theme','theme_color','card_scale'}:
             self.sync_spectrum()
         if placement_changed or any(key.startswith('daily_picture_') for key in changed) or changed & (capsule_style|{'card_scale'}):
@@ -304,7 +338,7 @@ class RuntimeController:
         if changed is None or any(key.startswith('flash_') for key in changed) or changed & capsule_style:
             self.flash.sync()
         from taskbar_xaml import taskbar_surfaces_requested
-        if (changed is None or any(key.startswith(('taskbar_', 'shell_notifications_')) for key in changed)
+        if (changed is None or text_basis_changed or any(key.startswith(('taskbar_', 'shell_notifications_')) for key in changed)
                 or (dock_appearance_changed and taskbar_surfaces_requested(self.dock.cfg))):
             self.taskbar.sync()
             if self.resources.ai_tray:
@@ -314,20 +348,22 @@ class RuntimeController:
             if 'hide_tray' in changed or policy_changed:self.sync_tray_visibility()
             panel_keys={key for key in changed if key.startswith(('panel_','desktop_','merged_','merge_')) and key not in {'desktop_middle_toggle','desktop_layer_mode'}}
             cfg=self.dock.cfg
-            if panel_keys or changed&{'card_scale','card_sizing','display_layout','card_design'} or (dock_appearance_changed and (cfg['panel_appearance_source']=='app' or cfg['panel_content_mode']=='app')):
+            if panel_keys or text_basis_changed or changed&{'card_scale','card_sizing','display_layout','card_design'} or (dock_appearance_changed and (cfg['panel_appearance_source']=='app' or cfg['panel_content_mode']=='app')):
                 self.panels.apply_settings()
-            if placement_changed or changed&{'note_content_mode','note_style','note_appearance_source','note_appearance','notes_enabled','notes_visible','sticky_notes','card_scale','card_sizing','card_design'} or (dock_appearance_changed and (cfg['note_content_mode']=='app' or any(row.get('appearance_source')=='app' for row in cfg['sticky_notes']))):
+            if placement_changed or text_basis_changed or changed&{'note_content_mode','note_style','note_appearance_source','note_appearance','notes_enabled','notes_visible','sticky_notes','card_scale','card_sizing','card_design'} or (dock_appearance_changed and (cfg['note_content_mode']=='app' or any(row.get('appearance_source')=='app' for row in cfg['sticky_notes']))):
                 self.notes.sync()
-            if placement_changed or any(key.startswith('clock_') for key in changed) or changed&{'card_scale','card_design'} or (dock_appearance_changed and ('app' in (cfg['clock_appearance'].get('source'),cfg['clock_appearance'].get('content_mode')))):
-                self.clock.sync()
-            if placement_changed or any(key.startswith('calendar_') for key in changed) or changed&{'card_scale','card_design'} or (dock_appearance_changed and ('app' in (cfg['calendar_appearance'].get('source'),cfg['calendar_appearance'].get('content_mode')))):
-                self.calendar.sync()
+            if placement_changed or text_basis_changed or any(key.startswith('clock_') for key in changed) or changed&{'card_scale','card_design'} or (dock_appearance_changed and ('app' in (cfg['clock_appearance'].get('source'),cfg['clock_appearance'].get('content_mode')))):
+                self.sync_time_windows('clock')
+            if placement_changed or text_basis_changed or any(key.startswith('calendar_') for key in changed) or changed&{'card_scale','card_design'} or (dock_appearance_changed and ('app' in (cfg['calendar_appearance'].get('source'),cfg['calendar_appearance'].get('content_mode')))):
+                self.sync_time_windows('calendar')
             if changed&{'clock_enabled','calendar_enabled','daily_picture_enabled','notes_enabled','notes_visible','sticky_notes','custom_cards'}:
                 self.resources.components_changed()
             if changed&{'clock_appearance','calendar_appearance'}:
                 self.resources.countdowns_changed()
             if 'card_scale' in changed:
-                self.panels.reposition();self.notes.reposition();self.clock.reposition();self.calendar.reposition();self._card_density=self.dock.cfg['card_scale']
+                self.panels.reposition();self.notes.reposition()
+                for window in self.time_windows.values():window.reposition()
+                self._card_density=self.dock.cfg['card_scale']
             if changed&{'screen_corners','corner_radius'}:self.refresh_corners()
             if 'fullscreen_detection' in changed:self.configure_fullscreen_timer()
             elif 'game_mode' in changed:self.apply_visibility()
@@ -338,10 +374,12 @@ class RuntimeController:
         self.sync_tray_visibility()
         self.panels.apply_settings()
         self.notes.sync()
-        self.clock.sync();self.calendar.sync()
+        self.sync_time_windows()
         density=self.dock.cfg.get('card_scale',70)
         if getattr(self,'_card_density',None)!=density:
-            self.panels.reposition();self.notes.reposition();self.clock.reposition();self.calendar.reposition();self._card_density=density
+            self.panels.reposition();self.notes.reposition()
+            for window in self.time_windows.values():window.reposition()
+            self._card_density=density
         self.configure_fullscreen_timer()
         self.apply_visibility()
         if policy_changed:self.click_policy.refresh()
@@ -388,7 +426,7 @@ class RuntimeController:
         if key=='notes':self.notes.sync()
         elif key=='picture':self.sync_daily_picture()
         elif key=='custom':self.sync_custom_cards()
-        else:getattr(self,key).sync()
+        else:self.sync_time_windows(key)
 
     def wallpaper_targets(self):
         from window_backdrop import component_backdrop
@@ -404,7 +442,7 @@ class RuntimeController:
         if component_backdrop(cfg,'spectrum')=='wallpaper' and self.spectrum is not None and self.spectrum.isVisible():
             glass.append((self.spectrum,self.spectrum.material))
         panels=self.panels.windows.values() if component_backdrop(cfg,'panel')=='wallpaper' else ()
-        windows=(self.clock,self.calendar,*panels,*self.notes.windows.values())
+        windows=(*self.time_windows.values(),*panels,*self.notes.windows.values())
         captures=[window for window in windows if window.isWindow() and window.isVisible()]
         return glass,captures
 
@@ -567,8 +605,8 @@ class RuntimeController:
         self.layout.close()
         for timer in (self.dock.proc_timer,self.dock.geo_timer,self.dock.blur_timer,self.dock.timer,self.dock.folder_timer):timer.stop()
         if hasattr(self,'productivity'):self.productivity.close()
-        from wallpaper_source import image_file
-        image_file.cache_clear()
+        from wallpaper_source import clear_image_caches
+        clear_image_caches()
         self.dock.extras.close()
         self.desktop_shortcut.close()
         self.usage.close()
@@ -577,7 +615,8 @@ class RuntimeController:
             except (TypeError,RuntimeError):pass
         self._session_signals.clear()
         self.notes.close(save=False)
-        self.clock.dispose(save_geometry=False);self.calendar.dispose(save_geometry=False)
+        for window in tuple(self.time_windows.values()):window.dispose(save_geometry=False)
+        self.time_windows.clear()
         self.fullscreen_timer.stop()
         if self.foreground_layers:self.foreground_layers.close()
         self.corners.close()

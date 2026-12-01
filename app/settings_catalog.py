@@ -43,6 +43,7 @@ def field_catalog(api, cfg):
         'dock_material': (0, '材质', 'combo', material_choices(cfg['dock_material'])),
         'theme': (0, '明暗模式', 'combo', COLOR_MODES),
         'theme_color': (0, '主题色', 'color', None),
+        'adaptive_text_material': (0, '自动配色优先考虑材质', 'check', None),
         'dock_highlight': (0, '高光（%）', 'number', (0, 100)),
         'transparency': (0, '不透明度（%）', 'number', (0, 100)),
         'blur_px': (0, '模糊强度', 'number', (0, 30)),
@@ -187,6 +188,7 @@ def field_catalog(api, cfg):
         'dock_clock_festival': (0, 'Dock 时钟 · 节日', 'check', None),
         'dock_quick_settings': (0, '九宫格', 'check', None),
         'dock_add_button': (0, '＋ 添加', 'check', None),
+        'dock_app_search': (0, '应用快搜', 'check', None),
         'card_scale': (1, '卡片整体缩放（%）', 'number', (50,150)),
         'settings_size': (-1, '设置窗口大小', 'combo', SIZE_MODES),
     }

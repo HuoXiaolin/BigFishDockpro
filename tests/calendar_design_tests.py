@@ -13,7 +13,7 @@ def run(api,runtime,root,output,checks):
     from card_design import DESIGNS
     from desktop_panel_tests import wait_for
     cfg=runtime.dock.cfg;original=copy.deepcopy(cfg);app=QApplication.instance();dialog=None
-    calendar=runtime.calendar;clock=runtime.clock
+    calendar=runtime.calendar;clock=None
     try:
         cfg.update(game_mode=False,fullscreen_detection=False,theme_color='#83b9cd')
         runtime.apply_settings();assert not calendar.isVisible()
@@ -71,7 +71,8 @@ def run(api,runtime,root,output,checks):
         exported=normalize_import(dict(cfg),api);assert exported['calendar_appearance']==cfg['calendar_appearance']
         checks.append('independent calendar: own display/layout/appearance and lock, year-boundary month navigation, today reset, game hide/restore, save failure preserves enabled state, excluded from glass captures, daily timer and configuration reload/import; all four light designs rendered using current accent')
         # Explicit click starts a finite flip; hover never starts animations.
-        cfg['card_design']='aurora';clock.set_enabled(True);clock.set_style('digital');clock.resize(300,190)
+        cfg['card_design']='aurora';clock=runtime.clock
+        clock.set_enabled(True);clock.set_style('digital');clock.resize(300,190)
         clock.flip_button.click();wait_for(app,lambda:clock.flip_progress is None and clock.flipped)
         assert cfg['clock_flipped'] and clock.flip_animation.state()==clock.flip_animation.Stopped
         assert '翻到时钟' in [action.text() for action in clock.build_menu().actions()]
@@ -96,4 +97,6 @@ def run(api,runtime,root,output,checks):
     finally:
         if dialog:dialog.reject();dialog.deleteLater()
         if getattr(clock,'flip_progress',None) is not None:clock.flip_animation.stop();clock.flip_progress=None
-        cfg.clear();cfg.update(original);clock.flipped=cfg.get('clock_flipped',False);api.save_config(cfg);runtime.notes.reload();runtime.apply_settings()
+        cfg.clear();cfg.update(original)
+        if clock:clock.flipped=cfg.get('clock_flipped',False)
+        api.save_config(cfg);runtime.notes.reload();runtime.apply_settings()

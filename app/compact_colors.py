@@ -3,7 +3,7 @@ from functools import lru_cache
 
 from PyQt5.QtGui import QColor
 
-from background_contrast import blend, contrast
+from background_contrast import light_surface, text_surface
 from clock_legibility import readable
 from resource_options import DEFAULT_BADGE_STRENGTH
 
@@ -17,7 +17,7 @@ def area_colors(window, rect, colors):
     state=getattr(window,'_content_contrast',None)
     background=state.background_at(rect) if state is not None else None
     if background is None:return colors
-    light=contrast(background,'#000000')>=contrast(background,'#ffffff')
+    light=light_surface(background)
     return dict(colors,light=light,background_rgb=background,
                 ink=_legible('#101b25' if light else '#ffffff',background,light),
                 muted=_legible('#34485a' if light else '#e1ebf3',background,light),
@@ -59,7 +59,7 @@ def badge_fill(accent,colors,active=True):
 def on_badge(colors,fill):
     background=colors.get('background_rgb')
     if background is None:return colors
-    rgb=tuple(round(v) for v in blend(fill.getRgb()[:3],background,fill.alphaF()))
-    light=contrast(rgb,'#000000')>=contrast(rgb,'#ffffff')
+    rgb=tuple(round(v) for v in text_surface(fill.getRgb()[:3],background,fill.alphaF()))
+    light=light_surface(rgb)
     return dict(colors,light=light,background_rgb=rgb,ink=_legible(colors['ink'],rgb,light),
                 muted=_legible(colors['muted'],rgb,light))

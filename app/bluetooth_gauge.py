@@ -130,13 +130,12 @@ class BluetoothGauge(QObject):
         self.rows=rows;self.owner.batteries_changed()
         if not self.preview:self.next.start()
 
-    def set_tray(self,visible):
-        if visible and self.tray is None:
+    def set_tray(self,enabled):
+        if enabled and self.tray is None:
             self.tray=ReadoutTrayIcon(self);self.menu=AlignedMenu()
             self.menu.aboutToShow.connect(self.build_menu);self.tray.setContextMenu(self.menu)
             self.tray.activated.connect(self.activated);self.paint_tray()
-            if not self.preview:self.tray.show()
-        elif not visible and self.tray is not None:
+        elif not enabled and self.tray is not None:
             self.tray.hide();self.tray.setContextMenu(None);self.tray.deleteLater();self.tray=None
             self.menu.close();self.menu.deleteLater();self.menu=None
 
@@ -173,12 +172,19 @@ class BluetoothGauge(QObject):
 
     def paint_tray(self):
         if self.tray is None:return
+        if not any(row['level'] is not None for row in self.owner.battery_rows(tray=True)):
+            self.tray_page=0
+            if self.tray.isVisible():self.tray.hide()
+            if self.menu.isVisible():self.menu.close()
+            self.tray.set_readout('')
+            return
         rows,pages=self.tray_group()
         self.tray.setIcon(tray_icon(rows,not self.owner.runtime.dock.is_light()))
         lines=['外设电量']+[tray_line(row) for row in rows]
         if not rows:lines.append(self.owner.battery_status(tray=True, separator='\n'))
         if pages>1:lines.append(f'第 {self.tray_page+1}/{pages} 组')
         self.tray.set_readout('\n'.join(lines))
+        if not self.preview and not self.tray.isVisible():self.tray.show()
 
     def close(self):
         self.closed=True;self.next.stop();self.deadline.stop();self.set_tray(False)

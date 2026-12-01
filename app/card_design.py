@@ -2,6 +2,7 @@
 from PyQt5.QtCore import Qt,QPointF,QRectF
 from PyQt5.QtGui import QBrush,QColor,QGradient,QLinearGradient,QPen,QPainterPath
 from appearance_presets import THEME_GRADIENTS
+from liquid_glass import GLASS_MATERIALS
 DESIGNS=[('液态玻璃','aurora'),('浅色渐变','gradient'),('经典纸张','paper'),('极简纯色','minimal'),('清透水晶','crystal'),('柔光流彩','flowing'),('活力原色','vivid'),('浅色纸玻璃','paper_glass'),('曜石铜边','obsidian'),('青瓷釉面','celadon'),('落霞丝绒','velvet')]
 
 # Card surfaces, in light and dark order.
@@ -91,9 +92,12 @@ def paint_capsule_card(painter,rect,colors,tone,appearance,*,radius=8,base=None,
     painter.drawRoundedRect(rect.adjusted(.5,.5,-.5,-.5),radius,radius)
 
 
-def paint_design(painter,rect,cfg,design=None,clear=False,body_top=None,body_inset=4,corner_radius=None,header_separator=True):
+def paint_design(painter,rect,cfg,design=None,clear=False,body_top=None,body_inset=4,corner_radius=None,header_separator=True,*,material=None):
     if clear:return
     design=design if design and design!='follow' else cfg.get('card_design','aurora')
+    shared_edge = material in GLASS_MATERIALS
+    if shared_edge and design == 'aurora':
+        return
     accent=accent_color(cfg);white=QColor('#ffffff');painter.save();painter.setRenderHint(painter.Antialiasing)
     radius=min(20,rect.height()*.12) if corner_radius is None else corner_radius
     path=QPainterPath();path.addRoundedRect(rect,radius,radius)
@@ -112,7 +116,7 @@ def paint_design(painter,rect,cfg,design=None,clear=False,body_top=None,body_ins
         # content still; only the header receives a small readable tone step.
         boundary = body_top if body_top is not None else rect.top()+min(40,rect.height()*.22)
         if header_separator and boundary < rect.bottom()-2:
-            header=QColor('#ffffff');header.setAlpha(22 if design!='paper_glass' else 46)
+            header=QColor(accent);header.setAlpha(13 if design!='paper_glass' else 24)
             painter.fillRect(QRectF(rect.left(),rect.top(),rect.width(),max(0,boundary-rect.top())),header)
         painter.restore();painter.restore();return
     if design=='vivid':
@@ -139,5 +143,7 @@ def paint_design(painter,rect,cfg,design=None,clear=False,body_top=None,body_ins
     else:
         color=blend(white,accent,.035);color.setAlpha(242);painter.fillPath(path,color)
     painter.restore()  # Stroke outside the fill clip, preserving antialiased edge coverage.
-    edge=QLinearGradient(rect.topLeft(),rect.bottomRight());edge.setColorAt(0,blend(white,accent,.55));edge.setColorAt(.48,blend(white,accent,.18));edge.setColorAt(1,blend(white,accent,.65))
-    painter.setBrush(Qt.NoBrush);painter.setPen(QPen(edge,1.4 if design=='aurora' else 1));painter.drawPath(path);painter.restore()
+    if not shared_edge:
+        edge=QLinearGradient(rect.topLeft(),rect.bottomRight());edge.setColorAt(0,blend(white,accent,.55));edge.setColorAt(.48,blend(white,accent,.18));edge.setColorAt(1,blend(white,accent,.65))
+        painter.setBrush(Qt.NoBrush);painter.setPen(QPen(edge,1.4 if design=='aurora' else 1));painter.drawPath(path)
+    painter.restore()

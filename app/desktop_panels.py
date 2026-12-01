@@ -4,7 +4,7 @@ import os
 import uuid
 from pathlib import Path
 from PyQt5.QtCore import QObject, QFileSystemWatcher, QTimer, pyqtSignal
-from PyQt5.QtWidgets import QApplication, QInputDialog, QMessageBox
+from PyQt5.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 from app_catalog import path_key
 from desktop_catalog import CATEGORIES, DesktopScan, desktop_roots, reconcile
 
@@ -343,14 +343,14 @@ class DesktopPanels(QObject):
     def release_hidden_windows(self):
         self.release_hidden_cards = True
         for identity, window in tuple(self.windows.items()):
-            if not window.isVisible():
+            if (not window.isVisible() and not getattr(window,'editing_options',False)
+                    and not any(dialog.isVisible() for dialog in window.findChildren(QDialog))):
                 self.dormant_pages[identity] = window.page_state()
                 self.windows.pop(identity)
                 window.dispose()
 
     def sync_windows(self):
         if self.closed: return
-        from glass_panel import DesktopPanel
         models = {model['id']: model for model in self.cfg['desktop_panels']}
         self.dormant_pages = {key: state for key, state in self.dormant_pages.items() if key in models}
         self.default_geometries.clear()
@@ -386,6 +386,7 @@ class DesktopPanels(QObject):
             if identity not in self.windows:
                 if not visible:
                     continue
+                from glass_panel import DesktopPanel
                 window = self.windows[identity] = DesktopPanel(self, identity, default)
                 state = self.dormant_pages.pop(identity, None)
                 if state is not None:
@@ -403,7 +404,7 @@ class DesktopPanels(QObject):
             if visible:window.render(prepare=True)
             window.setVisible(visible)
             if not visible:window.release_hidden_resources()
-        if self.release_hidden_cards:
+        if self.release_hidden_cards or (self.windows and not self.cfg['panel_enabled']):
             self.release_hidden_windows()
         self.active_windows=active_by_group
         self.active_window = active_by_group.get('default') or next(iter(active_by_group.values()),None)

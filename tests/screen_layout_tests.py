@@ -22,6 +22,32 @@ def run(api,runtime,root,output,checks):
     assert narrow[2:]==[200,100] and narrow[2]==narrow[3]*2
     assert normalize_layout({'dock':{'area':[0,0,0,1],'rect':[0,0,1,1]}})['dock']=={}
     assert not normalize_layout({'panels':{'bad':{'area':[0,0,100,100],'rect':[0,0,float('nan'),20]}}})['panels']
+    from config_store import ConfigStore
+    from default_settings import upgrade_defaults
+    from tempfile import TemporaryDirectory
+    preset=api.initial_defaults()
+    starting=api.initial_defaults(first_run=True)
+    assert 'first_run_workspace' not in preset and 'first_run_workspace' not in starting
+    assert starting['spectrum_enabled'] and starting['daily_picture_enabled'] and starting['dock_app_search']
+    assert not starting.keys() & {'items','desktop_entries','sticky_notes','custom_cards'}
+    with TemporaryDirectory() as folder:
+        store=ConfigStore(Path(folder)/'config.json',lambda message:None)
+        fresh=store.load(api.DEFAULT_CONFIG,upgrade_defaults(preset),first_run=lambda:starting)
+        assert fresh['display_layout']==starting['display_layout'] and fresh['adaptive_text_material']
+        saved=dict(fresh,spectrum_enabled=False,resource_layout=record,adaptive_text_material=False)
+        assert store.save(saved)
+        existing=store.load(api.DEFAULT_CONFIG,upgrade_defaults(preset),first_run=lambda:starting)
+        assert not existing['spectrum_enabled'] and not existing['adaptive_text_material'] and existing['resource_layout']==record
+    records=[starting[key] for key in ('resource_layout','clock_layout','daily_picture_layout','spectrum_layout')]
+    records+=list(starting['display_layout']['panels'].values())
+    for saved in records:
+        assert not saved['screen']
+        for screen in ({'screen':'laptop','area':[0,0,1280,672]},right,left):
+            x0,y0,w0,h0=screen['area']
+            x,y,w,h=project(saved,[screen])
+            assert x0<=x<x+w<=x0+w0 and y0<=y<y+h<=y0+h0
+    assert '中键' in api.EMPTY_DOCK_HINT and 'Alt' in api.EMPTY_DOCK_HINT
+    checks.append('Fresh installations load the packaged feature switches and desktop anchors. Existing choices persist. Current capsule, clock, picture, spectrum and seven card positions fit replacement screens at 1280, 1920 and 2560 pixels wide.')
     app=QApplication.instance();cfg=runtime.dock.cfg;layout=runtime.layout;manager=runtime.panels
     original=copy.deepcopy(cfg);roots=list(manager.roots);provider=layout.screens
     screens=provider();current=screens[0];x,y,w,h=current['area']

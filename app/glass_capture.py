@@ -27,8 +27,7 @@ def capture_behind(window,windows=(),*,allow_fallback=False):
 
 def surface_windows(dock):
     runtime=getattr(getattr(dock,'tray',None),'runtime',None)
-    clock=getattr(runtime,'clock',None);calendar=getattr(runtime,'calendar',None)
-    windows=[dock]+([clock] if clock else [])+([calendar] if calendar else [])+[window for manager in (getattr(runtime,'panels',None),getattr(runtime,'notes',None))
+    windows=[dock,*getattr(runtime,'time_windows',{}).values()]+[window for manager in (getattr(runtime,'panels',None),getattr(runtime,'notes',None))
                    for window in getattr(manager,'windows',{}).values()]
 
     return windows
@@ -43,6 +42,10 @@ def backdrop_key(window,*appearance,allow_fallback=False):
         return (*wallpaper_key(window,screen,allow_fallback=allow_fallback),
                 screen.geometry().getRect(),window.frameGeometry().getRect(),window.devicePixelRatioF(),appearance)
     except (OSError,ValueError,AttributeError,RuntimeError):return None
+
+
+def reduced_backdrop_resolution(width, height, pixel_blur):
+    return pixel_blur >= 6 and width * height > 128*1024
 
 
 def smooth_backdrop(pixmap,radius):
@@ -60,7 +63,7 @@ def smooth_backdrop(pixmap,radius):
     amount=max(0,float(radius))*ratio
     if amount<.1:return pixmap
     source=QPixmap(pixmap);source.setDevicePixelRatio(1)
-    if amount>=6 and source.width()*source.height()>128*1024:
+    if reduced_backdrop_resolution(source.width(), source.height(), amount):
         source=source.scaled(max(1,round(source.width()/2)),max(1,round(source.height()/2)),Qt.IgnoreAspectRatio,Qt.SmoothTransformation)
         amount*=.5;ratio*=.5
     width,height=source.width(),source.height();pad=max(2,math.ceil(amount*2))
