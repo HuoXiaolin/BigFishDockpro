@@ -45,8 +45,13 @@ def _paper_wash(painter, box, gradient, paper, stops):
     painter.fillRect(box, gradient)
 
 
-def _painting(painter, body, picture, paper, light, header_bottom, verse_y):
+PAPER = '#f6efdf'
+DARK_DIM_ALPHA = 32
+
+
+def _painting(painter, body, picture, header_bottom, verse_y):
     w, h = body.width(), body.height()
+    paper = QColor(PAPER)
     painter.fillRect(body, paper)
     if picture.isNull():
         return
@@ -55,20 +60,18 @@ def _painting(painter, body, picture, paper, light, header_bottom, verse_y):
     scale = min(max(sx, sy), 1.7 * sx, 1.35 * sy)
     pw, ph = picture.width() * scale, picture.height() * scale
     scene = QRectF(w - pw, (h - ph) * .48, pw, ph)
-    painter.setOpacity(1 if light else .77)
     painter.drawPixmap(scene, picture, QRectF(picture.rect()))
-    painter.setOpacity(1)
     if ph < h - 2:
         _paper_wash(painter, scene, QLinearGradient(0, scene.top(), 0, scene.bottom()), paper,
                     ((0, 255), (.14, 0), (.86, 0), (1, 255)))
     _paper_wash(painter, body, QLinearGradient(0, 0, w, 0), paper,
-                ((0, 242), (.32, 205), (.61, 55 if light else 104), (1, 0 if light else 23)))
+                ((0, 242), (.32, 205), (.61, 55), (1, 0)))
     _paper_wash(painter, QRectF(0, 0, w, header_bottom), QLinearGradient(0, 0, 0, header_bottom), paper,
-                ((0, 182 if light else 213), (.58, 124 if light else 168), (1, 0)))
+                ((0, 182), (.58, 124), (1, 0)))
     footer_top = verse_y - 9
     _paper_wash(painter, QRectF(0, footer_top, w, h-footer_top),
                 QLinearGradient(0, footer_top, 0, h), paper,
-                ((0, 0), (.42, 169 if light else 202), (1, 232)))
+                ((0, 0), (.42, 169), (1, 232)))
 
 
 def draw_almanac(painter, rect, dock, options):
@@ -85,11 +88,12 @@ def draw_almanac(painter, rect, dock, options):
     light = (options.get('_host_palette') or dock.base_theme_colors(options['theme']))['light']
     mode=options.get('content_mode','auto')
     if mode!='auto':light=dock.base_theme_colors(dock.cfg.get('theme','auto'))['light'] if mode=='app' else mode=='light'
-    ink = QColor('#252f29' if light else '#fff7e5')
-    detail = QColor('#52594e' if light else '#e2decc')
-    accent = QColor(('#874129' if model.festival or model.civil_festival else '#385d50') if light else '#f5d89e')
+    ink = QColor('#252f29' if light else '#202923')
+    detail = QColor('#52594e' if light else '#40483e')
+    accent = QColor(('#874129' if light else '#713823') if model.festival or model.civil_festival
+                    else ('#385d50' if light else '#294d40'))
     from desktop_clock import contrast_ink
-    paper = QColor('#f6efdf' if light else '#263532')
+    paper = QColor(PAPER) if light else QColor(PAPER).darker(round(25500/(255-DARK_DIM_ALPHA)))
     if mode=='auto' and not options['auto_contrast'] and options['text_color']:
         ink = contrast_ink(options['text_color'], paper, 4.5)
     if options['accent_color']:
@@ -129,7 +133,9 @@ def draw_almanac(painter, rect, dock, options):
 
         verse_h = min(27, max(13, h*.12))
         verse_y = h-pad-verse_h
-        _painting(painter, body, illustration(art.key, version), paper, light, header.bottom()+9, verse_y)
+        _painting(painter, body, illustration(art.key, version), header.bottom()+9, verse_y)
+        if not light:
+            painter.fillRect(body, QColor(0, 0, 0, DARK_DIM_ALPHA))
         line(header, stamp, 10 if tight else 13, detail)
         top = header.bottom() + min(9,h*.025)
         bottom = verse_y - min(13,h*.045)

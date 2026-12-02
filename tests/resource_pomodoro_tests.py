@@ -779,7 +779,7 @@ def run(api,runtime,app,output,checks):
             assert service.set_options(resource_halo=False,motion_enabled=True)
             assert service.fold(True);app.processEvents()
             assert window.marquee_title==long_title and window.animation.isActive()
-            assert 37<=plan(window,window.width())['active_badges'][0][2]<=window.width()*.20
+            assert 37<=plan(window,window.width())['active_badges'][0][2]<=cfg['resource_info_width_agenda']
             from resource_compact import MARQUEE_SPEED, MARQUEE_START_PAUSE, marquee_frame
             span=window.marquee_span
             travel=span/MARQUEE_SPEED

@@ -183,9 +183,9 @@ def run(api,runtime,app,output,checks):
         badges=[]
         paint_chip=resource_compact.chip
 
-        def record_badge(painter,rect,ink,light):
+        def record_badge(painter,rect,ink,colors,fill=None):
             badges.append((rect.height(),rect.center().y()))
-            paint_chip(painter,rect,ink,light)
+            paint_chip(painter,rect,ink,colors,fill)
 
         with patch.object(service,'reminders',return_value=(('focus','04:45'),)):
             for height,requested,expected in ((35,20,20),(35,24,24),(28,24,24),(28,40,24),(35,16,16)):

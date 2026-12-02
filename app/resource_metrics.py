@@ -44,7 +44,9 @@ class CounterItem(C.Structure):
 
 COUNTERS={'cpu_cores':{'cores':r'\Processor Information(*)\% Processor Time'},
           'gpu':{'engines':r'\GPU Engine(*)\Utilization Percentage'},
-          'disk_activity':{'disk_idle':r'\PhysicalDisk(*)\% Idle Time'}}
+          'disk_activity':{'disk_idle':r'\PhysicalDisk(*)\% Idle Time'},
+          'disk_io':{'disk_read':r'\PhysicalDisk(*)\Disk Read Bytes/sec',
+                     'disk_write':r'\PhysicalDisk(*)\Disk Write Bytes/sec'}}
 ENGINE_NAME=re.compile(r'(luid_(?:0x)?[0-9a-f]+_(?:0x)?[0-9a-f]+_phys_\d+_eng_\d+)(?:_|$)',re.I)
 
 
@@ -212,6 +214,21 @@ def busiest_disk(idle):
     return max(disk_loads(idle).values(), default=None)
 
 
+def disk_rates(values):
+    rates={}
+    for name,value in values.items():
+        number=name.split(' ',1)[0]
+        if number.isascii() and number.isdecimal() and math.isfinite(value) and value>=0:
+            rates[int(number)]=value
+    return rates
+
+
+def counter_groups(metrics):
+    groups=metrics & COUNTERS.keys()
+    if metrics & {'disk_read','disk_write'}:groups.update(('disk_io','disk_activity'))
+    return groups
+
+
 def network_utilization(previous, current, elapsed):
     """Compare each direction with its own negotiated link rate. Links are full duplex."""
     if elapsed <= 0 or not previous:
@@ -269,7 +286,9 @@ class Sampler:
         if 'network_devices' not in metrics:
             self.device_links=None;self.network_per_device={}
             self.inventory_due.pop('network_devices', None)
-        for key in self.inventory.keys() - metrics:
+        inventory_keys=set(metrics)
+        if metrics & {'disk_read_devices','disk_write_devices'}:inventory_keys.add('disk_devices')
+        for key in self.inventory.keys() - inventory_keys:
             self.inventory.pop(key)
             self.inventory_due.pop(key)
         if metrics & DEVICE_KEYS and self.device_status is None:
@@ -280,8 +299,8 @@ class Sampler:
             from resource_traffic import TrafficLedger
             if self.traffic is None:self.traffic=TrafficLedger(self.traffic_path)
         elif 'traffic' not in metrics and self.traffic:self.traffic.pause()
-        sources=metrics & COUNTERS.keys()
-        if sources!=self.metrics & COUNTERS.keys():
+        sources=counter_groups(metrics)
+        if sources!=counter_groups(self.metrics):
             if self.pdh:self.pdh.close();self.pdh=None
             if sources:
                 try:self.pdh=PerformanceCounters(sources)
@@ -315,6 +334,12 @@ class Sampler:
             if 'network_links' in self.metrics:
                 data['network_links']=self.device_status.active_links(eligible,now)
             readings={r.luid:(r.received,r.sent) for r in rows_to_count}
+            def adapter_priority(row):
+                previous=(self.last_net or {}).get(row.luid)
+                activity=max(0,row.received-previous[0])+max(0,row.sent-previous[1]) if previous else 0
+                return (-activity,-link_speed(row),row.index)
+            active=min(rows_to_count,key=adapter_priority,default=None) if self.network_device=='active' else None
+            active_key=active.luid if active is not None else None
             if 'network_utilization' in self.metrics:
                 links={r.luid:((r.received,r.rx_speed),(r.sent,r.tx_speed)) for r in rows_to_count}
                 self.network_load=network_utilization(self.link_sample,links,now-self.net_time)
@@ -327,16 +352,14 @@ class Sampler:
                     data.setdefault('hardware_inventory', {})['network_utilization'] = interfaces_as_devices(rows)
                     self.inventory_due['network_devices'] = now + 15
             if 'system_status' in self.metrics or 'connection' in self.metrics:
-                def adapter_priority(row):
-                    previous=(self.last_net or {}).get(row.luid)
-                    activity=max(0,row.received-previous[0])+max(0,row.sent-previous[1]) if previous else 0
-                    return (-activity,-link_speed(row),row.index)
-                if self.network_device:
+                if self.network_device=='active':primary=active
+                elif self.network_device:
                     primary=next((row for row in rows if network_key(row)==self.network_device),None)
                 else:
                     primary=min(rows_to_count,key=adapter_priority,default=None)
                 self.adapter=((bytes(primary.guid) if primary.oper==1 else None),primary.alias or primary.description,primary.type==71) if primary else (None,'',False)
-        result=network_rates(self.last_net,readings,now-self.net_time)
+        current=({active_key:readings[active_key]} if active_key is not None else {}) if self.network_device=='active' else readings
+        result=network_rates(self.last_net,current,now-self.net_time)
         self.last_net,self.net_time=readings,now
         if 'traffic' in self.metrics:self.traffic.update_readings(readings)
         return result
@@ -384,9 +407,19 @@ class Sampler:
             if full:data['system_status']=status
             data.update((key,value) for key,value in status.items() if key in self.metrics)
         ready=self.pdh and self.pdh.collect()
-        if 'disk_activity' in self.metrics:
+        if self.metrics & {'disk_activity','disk_read','disk_write'}:
             loads=disk_loads(self.pdh.read('disk_idle')) if ready else {}
-            data['disk_activity']=max(loads.values(),default=None)
+            rates={}
+            if self.metrics & {'disk_read','disk_write'}:
+                rates={key:disk_rates(self.pdh.read(key)) if ready else {} for key in ('disk_read','disk_write')}
+                indexes=loads.keys() | rates['disk_read'].keys() | rates['disk_write'].keys()
+                busiest=max(indexes,key=lambda n:(loads.get(n,0),sum(r.get(n,0) for r in rates.values()),-n),default=None)
+                for key,values in rates.items():
+                    if key not in self.metrics:continue
+                    data[key]=values.get(busiest)
+                    if key+'_devices' in self.metrics:
+                        data[key+'_devices']=self.map_devices('disk_devices','disk_activity',values,now,data)
+            if 'disk_activity' in self.metrics:data['disk_activity']=max(loads.values(),default=None)
             if 'disk_devices' in self.metrics:
                 data['disk_devices']=self.map_devices('disk_devices','disk_activity',loads,now,data)
         if 'cpu_cores' in self.metrics:

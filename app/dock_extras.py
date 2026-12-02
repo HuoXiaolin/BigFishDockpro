@@ -817,13 +817,15 @@ class DockExtras(QObject):
         surface,_=dock_text_background(self.dock,colors,self.dock.empty_hint_rect(),sample=False,previous=self.hint_background)
         return QColor('#101b25' if light_surface(surface) else '#ffffff')
 
-    def paint(self,p,colors):
+    def paint(self,p,colors,damage=None):
         now=datetime.datetime.now();rects=self.rects()
         if not rects:return
         region=rects.get('clock',next(iter(rects.values())))
         surface,_=dock_text_background(self.dock,colors,region,sample=False,previous=self.utility_background)
         light=light_surface(surface)
         for key,rect in rects.items():
+            if damage is not None and not damage.intersects(rect.adjusted(-6,-10,6,10).toAlignedRect()):
+                continue
             if key=='clock':
                 ink = QColor('#000000' if light else '#ffffff')
                 caption = QColor(ink)

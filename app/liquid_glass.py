@@ -400,7 +400,8 @@ def _paint_clear_connector(painter, path, rect, colors, connector):
     painter.restore()
 
 
-def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops, *, backing_opacity=1., connector=None, dock_rim=False, cache_frame=True):
+def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops, *, backing_opacity=1., connector=None,
+                       dock_rim=False, cache_frame=True, sample_rect=None, paint_glint=True):
     """Paint one glass surface, including individual Dock segments and the capsule bridge."""
     if surface.cfg.get('clear_background', False) or path_rect.isEmpty():
         return
@@ -431,7 +432,8 @@ def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops, *, ba
         source = QRectF(path_rect.x() * ratio, path_rect.y() * ratio,
                         path_rect.width() * ratio, path_rect.height() * ratio)
         if glass_finish and refract > 0 and tint_a < 255:
-            draw_backdrop(p, path, path_rect, texture, refract, dock_rim=dock_rim, cache_frame=cache_frame)
+            draw_backdrop(p, path, path_rect, texture, refract, dock_rim=dock_rim, cache_frame=cache_frame,
+                          sample_rect=sample_rect)
         else:
             p.drawPixmap(path_rect, texture, source)
     if tint_a:
@@ -463,7 +465,7 @@ def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops, *, ba
         p.setOpacity(frame_opacity)
         accent, intensity = glass_light(c, stops, material)
         draw_reflections(p, path, path_rect, accent, intensity, dock_rim=dock_rim)
-        if feedback and feedback.hover and feedback.cfg.get('motion_enabled', True):
+        if paint_glint and feedback and feedback.hover and feedback.cfg.get('motion_enabled', True):
             pointer_glint(p, path, path_rect, accent, intensity, feedback.pointer, feedback.hover, dock_rim=dock_rim)
     elif material not in ('solid', 'clear'):
         _paint_glass_reflection(p, path_rect, c, stops, reflection_strength)

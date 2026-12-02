@@ -73,6 +73,11 @@ class DeckBridge(QObject):
             local = [apply_session_history(row, self.magpie.rows.get(row['id'])) for row in local]
         now=time.time()
         self.providers = [self.quota_history.decorate(row,now) for row in (*local, *(self.gateway.rows if self.gateway else ()))]
+        from subscription_period import account_key, store
+        for index, row in enumerate(self.providers):
+            if key := account_key(row):
+                manual = store(self.owner.runtime.api.CONFIG_DIR).value(key)
+                self.providers[index] = dict(row, subscriptionManualEnd=manual)
         from resource_quota import capsule_reading
         self.ball_quota=next((r for row in self.providers if (r:=capsule_reading(row,allow_balance=False))),None)
         if any(row.get('_quota_today') for row in self.providers):

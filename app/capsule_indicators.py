@@ -21,6 +21,27 @@ ACTIVE_INK = {
     'network_link': ('#176a64','#9eece1'),
     'volume': ('#285e92','#a7d4ff'), 'brightness': ('#815719','#f4cc89'),
 }
+DEVICE_INKS = {
+    'classic': ACTIVE_INK,
+    'celadon': {
+        'caps_lock':('#285b6b','#9bd2df'), 'input_mode':('#356371','#b0dce2'),
+        'num_lock':('#376854','#a7dec4'), 'microphone':('#306947','#a6dfad'),
+        'touchpad':('#376775','#acdde5'), 'bluetooth_link':('#236781','#98d9ed'),
+        'network_link':('#176d62','#93e1cd'), 'volume':('#3a5f71','#a8d0e2'),
+        'brightness':('#71632d','#e9d69a'),
+    },
+    'berry': {
+        'caps_lock':('#834461','#efbbd0'), 'input_mode':('#72476d','#e5b7e0'),
+        'num_lock':('#74543a','#eec9a5'), 'microphone':('#954e4d','#f3b8ac'),
+        'touchpad':('#83526a','#edbed1'), 'bluetooth_link':('#764781','#dfb9ed'),
+        'network_link':('#91495c','#f2afc0'), 'volume':('#95533b','#f2bc9d'),
+        'brightness':('#98621e','#f7cf88'),
+    },
+}
+
+
+def device_ink(kind, palette, light):
+    return DEVICE_INKS.get(palette,ACTIVE_INK)[kind][0 if light else 1]
 
 
 class ForegroundInput:
@@ -299,7 +320,7 @@ class Indicators(QObject):
             active=(not value[1] if kind=='volume' else value!='pending' and (bool(value) or kind in ('input_mode','brightness')))
             box=QRectF(left,middle-side/2,width,side);left+=width+3
             local=content_colors(self.owner.window,box,colors)
-            accent=ACTIVE_INK[kind][0 if local['light'] else 1]
+            accent=device_ink(kind,self.owner.cfg.get('resource_device_palette','classic'),local['light'])
             fill=badge_fill(accent,local,active)
             ink=QColor(text_ink(accent if active else local['muted'],on_badge(local,fill)))
             p.save();p.setPen(Qt.NoPen);p.setBrush(fill);p.drawRoundedRect(box,5,5)

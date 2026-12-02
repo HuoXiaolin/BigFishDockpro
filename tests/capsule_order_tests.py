@@ -540,7 +540,10 @@ def run(api,runtime,app,output,checks):
         check_clocks(api,runtime,app,output,checks)
         check_resource_heights(window,output,checks)
         check_weather_resize(window,app,output,checks)
-        from capsule_badge_resize_tests import check_centering, check_other_badges
+        from capsule_badge_resize_tests import check_centering, check_other_badges, check_title_and_device_options
+        check_title_and_device_options(window,app,output,checks)
+        from resource_display_mode_tests import check_capsule
+        check_capsule(window,app,output,checks)
         check_other_badges(window,app,output,checks)
         check_centering(window,app,output,checks)
         with patch.object(service,'open_component') as opened:
@@ -558,7 +561,7 @@ def run(api,runtime,app,output,checks):
                 ('focus','12:34'),('water','喝水'),('almanac','节气'))
         with patch.dict(cfg,resource_music=True,resource_weather=True,resource_compact_zones={},resource_compact_order=[*named,*(k for k in NAMES if k not in named)],
                         resource_alert_almanac=True,resource_compact_auto_width=False), \
-                patch.object(service,'extras',SimpleNamespace(weather=weather)),patch.object(service,'deck',fake_deck), \
+                patch.object(service,'extras',SimpleNamespace(weather=weather,leading_warning=lambda:None)),patch.object(service,'deck',fake_deck), \
                 patch.object(service,'reminders',return_value=alerts):
             window.resize(1360,35);window._compact_cache=None;window.offset=0
             first=plan(window,window.width())['positions']

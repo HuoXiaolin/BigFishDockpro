@@ -302,25 +302,28 @@ def run(api,runtime,root,app,output,checks):
         from resource_pages import TrafficReadout
         from resource_traffic import amount
         from PyQt5.QtGui import QImage, QPainter
+        from resource_rate_text import draw_rate_line, rate_parts
         download, upload = 9 * 1024, 350 * 1024
         with patch.dict(service.latest, network=(download, upload)), patch.object(window, 'compact_shown', [], create=True), \
-                patch('resource_compact.draw_stacked_text') as draw:
+                patch('resource_rate_text.draw_rate_line', wraps=draw_rate_line) as draw:
             image=QImage(80,32,QImage.Format_ARGB32_Premultiplied)
             image.fill(Qt.transparent)
             painter=QPainter(image)
             try:paint_values(window, painter, [('network', '', '', None)], 0, 16, 80, dense=True, widths=[80])
             finally:painter.end()
-            draw.assert_called_once()
-            assert draw.call_args.args[2]==['↑ 350.0K','↓ 9.0K'] and draw.call_args.args[4]=='rates'
+            top,bottom=[call.args for call in draw.call_args_list]
+            assert (top[4],rate_parts(top[5]),bottom[4],rate_parts(bottom[5]))==('↑',('350.0','KB/s'),'↓',('9.0','KB/s'))
+            assert top[2]<bottom[2] and top[1]==bottom[1] and top[7:]==bottom[7:]
         totals = {'day': (download, upload), 'month': (2 * download, 2 * upload), 'year': (3 * download, 3 * upload)}
         traffic = TrafficReadout(window)
         traffic.resize(500, traffic.height())
         with patch.dict(service.latest, traffic=totals), patch('resource_pages.text') as draw:
+            traffic.fit_cards()
             traffic.render(QImage(traffic.size(), QImage.Format_ARGB32))
             values = [call.args[2] for call in draw.call_args_list]
         traffic.deleteLater()
-        assert [values[index:index + 4] for index in (2, 8, 14)] == [
-            ['上传', amount(up), '下载', amount(down)] for down, up in totals.values()]
+        assert values == [label for title,(down,up) in zip(('今日流量','本月流量','本年流量'),totals.values())
+                          for label in (title,amount(down+up),'↑ 上传',amount(up),'↓ 下载',amount(down))]
         checks.append('Capsule network speed and the three period totals display upload first, with the original readings mapped to each label.')
         with patch.dict(cfg,resource_task_metrics=list(FAN_METRICS)):
             for missing in FAN_METRICS:
@@ -429,9 +432,11 @@ def run(api,runtime,root,app,output,checks):
         window.setGeometry(narrow);app.processEvents()
         options=ResourceOptions(service);options.show();app.processEvents()
         with patch('pawnio_setup.installed', return_value=''):
-            for page,fields in ((1,options.task_fields),(2,options.compact_fields),(5,options.limit_fields)):
+            from settings_sections import CALIBRATION
+            for page,fields in ((1,options.task_fields),(2,options.compact_fields),(CALIBRATION,options.limit_fields)):
                 options.tabs.setCurrentIndex(page)
                 assert all(key in fields for key in FAN_METRICS)
+            options.tabs.setCurrentIndex(5)
             pawnio_export_checks(options, app, output, checks)
             pawnio_autoinstall_checks(options, app, output, checks)
         options.tabs.setCurrentIndex(0)

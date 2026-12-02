@@ -41,6 +41,11 @@ def provider_plan_name(provider):
     return _CODEX_PLAN_NAMES.get(code, '套餐未识别')
 
 
+def subscription_end_text(provider):
+    from subscription_period import reading
+    return reading(provider)[0]
+
+
 def amount_text(metric):
     value = metric.get('value') or ''
     if metric.get('kind') == 'spend':

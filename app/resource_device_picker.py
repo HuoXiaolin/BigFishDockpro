@@ -13,6 +13,7 @@ def device_choices(service, metric, selected=''):
     else:
         return {'': '整机'}
     choices = {'': automatic}
+    if metric=='network':choices['active']='自动 · 最活跃网卡'
     if service:
         choices.update((key, item.name) for key, item in service.hardware.get(kind, {}).items())
     if valid_device(selected, kind) and selected not in choices:

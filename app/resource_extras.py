@@ -6,7 +6,10 @@ class ResourceExtras(QObject):
     def __init__(self,service):
         super().__init__(service);self.service=service;self.closed=False;self.weather=[];self.weather_job=None
         self.weather_key=();self.location_status='disabled';self.location_name=None
+        self.area_cache={};self.announced_warnings={}
         self.weather_timer=QTimer(self);self.weather_timer.setInterval(15*60*1000);self.weather_timer.timeout.connect(self.refresh_weather)
+        self.warning_timer=QTimer(self);self.warning_timer.setSingleShot(True)
+        self.warning_timer.timeout.connect(self.expire_warnings)
     def sync(self):
         if self.closed:return
         cfg=self.service.cfg;cities=tuple(cfg['resource_weather_cities']);source=cfg['resource_air_source']
@@ -23,7 +26,8 @@ class ResourceExtras(QObject):
                 self.location_status='cached' if cached else ('unavailable' if location else 'disabled')
                 self.refresh_weather()
             elif not self.weather_timer.isActive():self.refresh_weather()
-            self.weather_timer.start()
+            if not self.weather_timer.isActive():self.weather_timer.start()
+            self.schedule_expiry()
         else:self.pause();self.weather_key=();self.weather=[];self.location_status='disabled';self.location_name=None
     def located_city(self):
         return self.location_name or next((row['name'] for row in self.weather if row.get('located')),None)
@@ -33,8 +37,38 @@ class ResourceExtras(QObject):
         cities=self.service.cfg['resource_weather_cities']
         return tuple(dict.fromkeys(([located] if located else [])+cities))
 
+    def warnings(self,row,now=None):
+        from weather_alerts import active_alerts
+        return active_alerts(row,now,self.service.cfg['resource_weather_warning_hours'])
+
+    def published(self):
+        return [(a,row) for row in self.weather for a in self.warnings(row)]
+
+    def leading_warning(self):
+        return max(self.published(),key=lambda item:(item[0]['rank'],item[0]['issued']),default=(None,None))[0]
+
+    def schedule_expiry(self):
+        import time
+        from weather_alerts import display_until
+        now=time.time()
+        hours=self.service.cfg['resource_weather_warning_hours']
+        deadline=min((display_until(a,row,hours) for row in self.weather for a in self.warnings(row,now)),default=None)
+        if deadline is None:self.warning_timer.stop()
+        else:self.warning_timer.start(max(1,int((deadline-now)*1000)+1))
+
+    def expire_warnings(self):
+        if self.closed:return
+        self.schedule_expiry()
+        self.service.display()
+
     def weather_alert(self, *, compact=False):
         from resource_weather import active_weather_notice, compact_place_name
+        bulletins=self.published()
+        if bulletins:
+            first,row=max(bulletins,key=lambda item:(item[0]['rank'],item[0]['issued']))
+            count=len({a['id'] for a,_ in bulletins})
+            label=first['label']+(f' +{count-1}' if count>1 else '')
+            return (compact_place_name(row) if compact else row['name']),label
         for row in self.weather:
             if notice:=active_weather_notice(row):
                 return (compact_place_name(row) if compact else row['name']),notice['label']
@@ -47,7 +81,8 @@ class ResourceExtras(QObject):
         from resource_weather import WeatherJob
         if not self.weather_key:return
         self.weather_job=WeatherJob(*self.weather_key,location_session=self.service.weather_location,
-                                    refresh_location=refresh_location);job=self.weather_job
+                                    refresh_location=refresh_location,previous_weather=self.weather,
+                                    area_cache=self.area_cache,warning_hours=self.service.cfg['resource_weather_warning_hours']);job=self.weather_job
         if self.weather_key[3]:self.location_status='locating'
         job.location_ready.connect(self.receive_location,Qt.QueuedConnection)
         job.ready.connect(self.receive_weather,Qt.QueuedConnection);job.finished.connect(self.finished,Qt.QueuedConnection);job.start()
@@ -57,11 +92,15 @@ class ResourceExtras(QObject):
         self.service.display()
     def receive_weather(self,rows):
         if self.closed or self.sender() is not self.weather_job:return
-        if self.weather_job:self.location_status=self.weather_job.location_status
+        if self.weather_job:
+            self.location_status=self.weather_job.location_status
+            self.area_cache=self.weather_job.area_cache
         import time
         from resource_weather import active_weather_notice
         old={r['name']:r for r in self.weather};updated=[]
         new_condition=False
+        cutoff=time.time()-168*3600
+        self.announced_warnings={key:issued for key,issued in self.announced_warnings.items() if issued>cutoff}
         for row in rows:
             previous=old.get(row['name'],{})
             if row.get('error') and previous.get('temperature') is not None:
@@ -69,11 +108,15 @@ class ResourceExtras(QObject):
             notice=active_weather_notice(row)
             if notice and notice['label']!=(previous.get('notice') or {}).get('label'):
                 new_condition=True
+            for alert in self.warnings(row):
+                if alert['id'] not in self.announced_warnings:new_condition=True
+                self.announced_warnings[alert['id']]=alert['issued']
             cached=previous.get('air')
             if 'air' not in row and cached and time.time()-cached.get('received',0)<7200:
                 row['air']=dict(cached,stale=True)
             updated.append(row)
         self.weather=updated
+        self.schedule_expiry()
         self.service.display()
         if new_condition and self.service.cfg['resource_weather_alert_sound']:
             self.service.play_reminder_sound('weather')
@@ -88,7 +131,7 @@ class ResourceExtras(QObject):
         if self.location_status=='locating':self.location_status='unavailable'
         if not self.closed:self.service.display()
     def pause(self):
-        self.weather_timer.stop();self.cancel()
+        self.weather_timer.stop();self.warning_timer.stop();self.cancel()
     def close(self):
         self.closed=True;self.pause()
         self.deleteLater()

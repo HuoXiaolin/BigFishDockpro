@@ -7,8 +7,10 @@ from PyQt5.QtCore import Qt,QRectF,QPointF,QSizeF
 from PyQt5.QtGui import QColor,QFont,QFontMetrics,QPainter,QPainterPath,QPainterPathStroker,QPen,QPixmap,QConicalGradient,QBrush,QRegion,QTransform
 from resource_status import connection_labels,metric_ink,metric_number
 from resource_traffic import amount
+from resource_labels import readout_label
+from resource_rate_text import draw_network_pair,network_fields,network_rows
 from resource_quota import capsule_reading, ring_ink
-from resource_options import COMPACT_CLOCK_FORMATS,COMPACT_ROUTINES,RESOURCE_READINGS,RUNNER_SLOT,SENSOR_UNITS,almanac_categories,compact_text_height,compact_tile_height,component_location
+from resource_options import COMPACT_CLOCK_FORMATS,COMPACT_ROUTINES,INFO_REMINDERS,RESOURCE_READINGS,RUNNER_SLOT,SENSOR_UNITS,almanac_categories,compact_text_height,compact_tile_height,component_location
 from capsule_order import clock_turn, has_component_order
 from capsule_scale import content_scale, content_size, window_rect
 from compact_clock import capsule_clock_width, capsule_headers, draw_clock, headers, lines_at
@@ -31,12 +33,11 @@ STACKED_MAX_WIDTH = 82
 MUSIC_MAX_WIDTH = 96
 MUSIC_WAVE_BARS = 15
 MUSIC_WAVE_STEP = 3
-AGENDA_MAX_WIDTH = 80
 MARQUEE_SPEED = 32
 MARQUEE_GAP = 20
 MARQUEE_START_PAUSE = .65
 MARQUEE_LOOP_PAUSE = 5
-READING_SAMPLES = {'traffic':'1023.99 GB','disk_activity':'100%', '°C':'199.9 °C','W':'999.99 W',
+READING_SAMPLES = {'traffic':'1023.99 GB','disk_activity':'100%','disk_read':'9999.9 MB/s','disk_write':'9999.9 MB/s', '°C':'199.9 °C','W':'999.99 W',
                    'V':'9.99 V','MHz':'9999 MHz','RPM':'19999 RPM','%':'100%'}
 
 
@@ -261,7 +262,8 @@ def compact_values(window):
     values=list(getattr(window,'values',[])) if resources else []
     if cfg['resource_traffic'] and component_location(cfg,'traffic')=='capsule' and 'traffic' in selected:
         data=window.service.latest.get('traffic') or {}
-        for key,label in [('day','今日流量'),('month','本月流量'),('year','本年流量')]:
+        for key in ('day','month','year'):
+            label=readout_label(cfg,key)
             v=data.get(key);values.append(('traffic',label,amount(sum(v)) if v is not None else '—',''))
     if bridge and cfg['resource_ai'] and cfg['resource_compact_ai'] and component_location(cfg,'ai')=='capsule':
         for row in bridge.providers:
@@ -300,14 +302,9 @@ def visible_component_count(layout, key):
 def reading_width(key,label,dense,panel_height,side):
     caption, value = readout_fonts(panel_height,dense)
     names, numbers = QFontMetrics(caption), QFontMetrics(value)
-    if key=='network':
-        column = numbers.horizontalAdvance('↑ 1023.9M') + 2
-        return max(26,column if dense else 2*column+3)
     if key in ('cpu','gpu','memory'):
-        if dense:
-            # Keep the same slot when a percentage crosses 10 or reaches 100.
-            return max(26,numbers.horizontalAdvance('100%')+1,names.horizontalAdvance(label)+1)
-        return side+4+numbers.horizontalAdvance('100%')
+        ring_room=side+2 if side and not dense else 0
+        return max(26,ring_room+max(numbers.horizontalAdvance('100%'),names.horizontalAdvance(label))+2)
     sample = READING_SAMPLES.get(SENSOR_UNITS.get(key,key),'999')
     return max(26,min(names.horizontalAdvance(label),caption.pixelSize()*9)+2,numbers.horizontalAdvance(sample)+2)
 
@@ -346,8 +343,12 @@ def content_badge_width(row,cfg):
 def cell_width(row,dense,window,tile_height=None):
     key=row[0]
     if key in ('ai','weather','music'):return content_badge_width(row,window.service.cfg)
+    if key=='network':
+        _,primary=readout_fonts(window.height(),dense)
+        fields,gap=network_fields(primary,network_rows(window.service,compact=True))
+        return max(26,fields.total(gap,gap))
     side=badge_height(window) if tile_height is None else tile_height
-    width=reading_width(key,row[1],dense,window.height(),side)
+    width=reading_width(key,row[1],dense,window.height(),side if window.service.cfg['resource_compact_rings'] else 0)
     if key not in ('cpu','gpu','memory','network'):
         actual=QFontMetrics(readout_fonts(window.height(),dense)[1]).horizontalAdvance(row[2])
         width=max(width,actual+2)
@@ -396,7 +397,17 @@ def readouts_changed(layout, previous, current, width):
             or any(group[previous.left % len(group)] != group[current.left % len(group)] for group in layout['pinned_groups']))
 
 
-def badge_slots(window,items,capacity,limit,priority=False):
+def info_width(cfg,kind,label):
+    """None for a short status, zero for an adaptive title, otherwise a logical-pixel cap."""
+    if kind not in INFO_REMINDERS:return None
+    if kind=='weather_notice':
+        from resource_weather import RAIN_NOTICES
+        if label.partition(' · ')[0] in (*RAIN_NOTICES,'雪','雾'):return None
+    if cfg.get('resource_info_auto_'+kind,False):return 0
+    return cfg.get('resource_info_width_'+kind,INFO_REMINDERS[kind][1])
+
+
+def badge_slots(window,items,capacity,limit,priority=False,*,reserve_auto=False):
     font=QFont(window.font());font.setPixelSize(10);font.setWeight(QFont.DemiBold)
     metrics=QFontMetrics(font)
     slots=[]
@@ -408,7 +419,9 @@ def badge_slots(window,items,capacity,limit,priority=False):
             text_width=natural-CONTENT_TEXT_LEFT-CONTENT_PADDING
         else:
             text_width=metrics.horizontalAdvance(label)
-            cap=min(AGENDA_MAX_WIDTH,limit//5) if kind=='agenda' else 144 if kind in ('mail_new','quota_notice') else 110 if kind=='weather_notice' else 72
+            cap=info_width(window.service.cfg,kind,label)
+            if cap is None:cap=144 if kind=='quota_notice' else 110 if kind=='weather_notice' else 72
+            elif cap==0:cap=44 if reserve_auto else limit
             natural=min(cap,max(44,text_width+25))
         budget=capacity-3
         if priority:
@@ -423,7 +436,7 @@ def badge_slots(window,items,capacity,limit,priority=False):
 def _make_plan(window,limit,height,*,preserve_overflow=False):
     cfg=window.service.cfg;max_width=limit or cfg['resource_compact_width']
     side=compact_tile_height(cfg,height)
-    if has_component_order(cfg):
+    if has_component_order(cfg) or cfg.get('resource_compact_readout_mode')=='multi':
         from capsule_order_layout import make_plan
         return make_plan(window,max_width,height)
     badges,active_count=compact_badges(window.service,window.component_pages['alert_almanac'])
@@ -469,7 +482,7 @@ def _make_plan(window,limit,height,*,preserve_overflow=False):
     budget=max(0,capacity-min(active_count*44,capacity//2))
     devices=indicators.cells(budget,height) if indicators else []
     capacity-=sum(width+3 for _,_,width,_ in devices)
-    active,capacity=badge_slots(window,badges[:active_count],capacity,max_width,priority=True)
+    active,capacity=badge_slots(window,badges[:active_count],capacity,max_width,priority=True,reserve_auto=True)
     ordinary_floor=26 if values and not active else 0
     battery_alert=any(kind=='battery' for kind,_,_,_ in active)
     device_keys={key for key,_,_,_ in devices}
@@ -478,7 +491,7 @@ def _make_plan(window,limit,height,*,preserve_overflow=False):
     status_count=len(status)
     status=status[:max(0,capacity-ordinary_floor)//status_width]
     capacity-=len(status)*status_width
-    routine,spare=badge_slots(window,badges[active_count:],max(0,capacity-ordinary_floor),max_width)
+    routine,spare=badge_slots(window,badges[active_count:],max(0,capacity-ordinary_floor),max_width,reserve_auto=True)
     if preserve_overflow and (len(status)<status_count or len(active)+len(routine)<len(badges)
             or indicators and len(devices)<len(indicators.cells(4096,height))
             or cfg['resource_runner_enabled'] and not runner_width
@@ -521,6 +534,16 @@ def _make_plan(window,limit,height,*,preserve_overflow=False):
     pinned=[g[window.page_turns.left%len(g)] for g in pinned_groups]
     prefix=max((sum(min(cell_width(r,dense,window,side),room) for r in rows)+gap*max(0,len(rows)-1) for _,rows in pages),default=0)
     natural=16+face+face_gap+tail+runner_width+mail_width+used+(gap if used and prefix else 0)+min(prefix,room)
+    needs={kind:max(0,text_width+25-width) for kind,label,width,text_width in (*active,*routine)
+           if info_width(cfg,kind,label)==0}
+    if needs:
+        from capsule_order_layout import share_space
+        page_rows=pages[window.page_turns.left%len(pages)][1]
+        current=sum(min(cell_width(row,dense,window,side),room) for row in page_rows)+gap*max(0,len(page_rows)-1)
+        growth=share_space(needs,max_width-natural+min(prefix,room)-min(current,room))
+        active=[(k,v,w+growth.get(k,0),tw) for k,v,w,tw in active]
+        routine=[(k,v,w+growth.get(k,0),tw) for k,v,w,tw in routine]
+        natural+=min(sum(needs.values()),max(0,max_width-natural))
     from math import ceil
     return dict(width=min(max_width,max(96,ceil(natural))),pinned=pinned,pinned_groups=pinned_groups,
                 pinned_widths=pinned_widths,pages=pages,clock=clock,clock_width=clock_width,
@@ -546,6 +569,12 @@ def notice_font(window):
 
 
 def notice_width(window,notice,limit,height):
+    cap=info_width(window.service.cfg,*notice)
+    if cap is not None:
+        scale=content_scale(window)
+        side=compact_tile_height(window.service.cfg,height/scale)
+        natural=28+side+QFontMetrics(notice_font(window)).horizontalAdvance(notice[1])
+        return min(limit,round((min(cap,natural) if cap else natural)*scale))
     if notice[0]=='almanac':
         rows=almanac_badge_lines(window.service.cfg).get(notice[1],(notice[1],'今天'))
         text_width=stacked_badge_width(*rows)-CONTENT_TEXT_LEFT-CONTENT_PADDING
@@ -553,6 +582,14 @@ def notice_width(window,notice,limit,height):
         text_width=QFontMetrics(notice_font(window)).horizontalAdvance(notice[1])
     side = compact_tile_height(window.service.cfg,height)
     return min(limit,280,max(76,28+side+text_width))
+
+
+def reminder_weather(window,kind,label):
+    if kind!='weather_notice':return None
+    title=label.partition(' · ')[0].split(' +')[0]
+    extra=window.service.extras
+    alert=extra.leading_warning() if extra else None
+    return alert if alert and alert['label']==title else {'label':title}
 
 
 def paint_notice(window,p,notice):
@@ -563,10 +600,13 @@ def paint_notice(window,p,notice):
     tile=QRectF(8,(bounds.height()-side)/2,side,side)
     colors=content_colors(window,tile,window.colors)
     level=window.service.low_battery() if kind=='battery' else None
-    ink=reminder_ink(kind,colors['light'],level)
-    chip(p,tile,ink,colors)
+    weather=reminder_weather(window,kind,label)
+    ink=reminder_ink(kind,colors['light'],level,weather)
+    fill=reminder_fill(ink,colors,weather)
+    chip(p,tile,ink,colors,fill)
     icon=QRectF(0,0,min(15,side),min(15,side));icon.moveCenter(tile.center())
-    reminder_icon(p,icon,kind,text_ink(ink,on_badge(colors,badge_fill(ink,colors))))
+    local=on_badge(colors,fill)
+    reminder_icon(p,icon,kind,text_ink(reminder_ink(kind,local['light'],level,weather),local),weather)
     area=bounds.adjusted(tile.right()+6,0,-9,0)
     colors=content_colors(window,area,window.colors)
     if kind=='almanac':
@@ -580,8 +620,15 @@ def paint_notice(window,p,notice):
     window.status_bounds={};window.compact_ai_hits=[];window.compact_bounds=[];window.compact_shown=[]
 
 
-def chip(p,rect,ink,colors):
-    p.setPen(Qt.NoPen);p.setBrush(badge_fill(ink,colors))
+def reminder_fill(ink,colors,weather):
+    if weather:
+        from weather_warning_icons import warning_fill
+        return warning_fill(weather,colors)
+    return badge_fill(ink,colors)
+
+
+def chip(p,rect,ink,colors,fill=None):
+    p.setPen(Qt.NoPen);p.setBrush(fill if fill is not None else badge_fill(ink,colors))
     p.drawRoundedRect(rect,7,7)
 
 
@@ -690,8 +737,13 @@ def paint_content(window,p,rect,key,label,value,meta,overlays=None):
         if area.width()<CONTENT_MIN_TEXT:
             mark.moveCenter(rect.center())
         ink=compact_temperature_ink(meta['temperature'],c['light'],cfg['resource_weather_thresholds'])
-        chip(p,rect,ink,c);paint_weather_icon(p,mark,meta,c['light'])
+        chip(p,rect,ink,c)
+        alerts=window.service.extras.warnings(meta) if cfg['resource_alert_weather'] and meta.get('warnings') and window.service.extras else ()
         c=on_badge(c,badge_fill(ink,c))
+        if alerts:
+            from weather_warning_icons import paint_warning,warning_ink
+            paint_warning(p,mark,alerts[0],text_ink(warning_ink(alerts[0],c['light']),c))
+        else:paint_weather_icon(p,mark,meta,c['light'])
         paint_badge_lines(p,area,label,value,c['muted'],text_ink(ink,c))
     else:
         area=rect.adjusted(CONTENT_TEXT_LEFT,0,-CONTENT_PADDING,0)
@@ -727,37 +779,19 @@ def paint_values(window,p,rows,x,mid,available,dense=False,widths=None,clip=None
         if width<26:break
         hit=QRectF(x,mid-height/2,width,height)
         c=content_colors(window,hit,window.colors)
-        ink=c['ink'] if key in ('ai','music','weather','traffic') else text_ink(metric_ink(window.service,key,c['light'],c['ink']),c)
+        ink=c['ink'] if key in ('ai','music','weather','traffic') else text_ink(metric_ink(window.service,key,c['light'],c['ink'],value),c)
         if key in ('ai','music','weather'):
             hit=content_badge_rect(QRectF(x,mid-side/2,width,side),row,cfg)
             paint_content(window,p,hit,key,label,value,meta,overlays)
-        elif key in ('cpu','gpu','memory') and not dense and width>=side+2+QFontMetrics(primary).horizontalAdvance(value):
+        elif key in ('cpu','gpu','memory') and not dense and cfg['resource_compact_rings'] and width>=side+2+QFontMetrics(primary).horizontalAdvance(value):
             letter={'cpu':'C','memory':'M','gpu':'G'}[key]
-            if cfg['resource_compact_rings']:
-                p.save()
-                p.translate(x+side/2,mid);p.scale(side/20,side/20)
-                ring(p,QRectF(-8,-8,16,16),metric_number(window.service,key),ink,c['hover'],letter)
-                p.restore()
-                left=side+2
-            else:
-                left=QFontMetrics(caption).horizontalAdvance(letter)+3
-                p.setFont(caption)
-                text(p,QRectF(x,hit.top(),left,height),letter,c['muted'],caption.pixelSize())
-            p.setFont(primary)
-            text(p,hit.adjusted(left,0,0,0),value,ink,primary.pixelSize())
+            p.save()
+            p.translate(x+side/2,mid);p.scale(side/20,side/20)
+            ring(p,QRectF(-8,-8,16,16),metric_number(window.service,key),ink,c['hover'],letter)
+            p.restore()
+            draw_stacked_text(p,hit.adjusted(side+2,0,0,0),(label,value),(c['muted'],ink),'reading',(caption,primary))
         elif key=='network':
-            net=window.service.latest.get('network')
-            from resource_charts import rate
-            rates=[]
-            for arrow,direction in (('↑',1),('↓',0)):
-                speed=rate(net[direction]).replace(' KB/s','K').replace(' MB/s','M').replace(' B/s','B') if net else '—'
-                rates.append(arrow+' '+speed)
-            if dense or width<2*max(QFontMetrics(primary).horizontalAdvance(s) for s in rates)+3:
-                draw_stacked_text(p,hit,rates,(ink,ink),'rates',(primary,primary))
-            else:
-                p.setFont(primary)
-                for i,speed in enumerate(rates):
-                    text(p,QRectF(x+i*(width+3)/2,hit.top(),(width-3)/2,height),speed,ink,primary.pixelSize())
+            draw_network_pair(p,hit,window.service,c,primary,lambda shade:text_ink(shade,c),compact=True)
         else:
             draw_stacked_text(p,hit,(label,value),(c['muted'],ink),'reading',(caption,primary))
         if clip is not None:
@@ -875,17 +909,19 @@ def paint_badges(window,p,slots,right,mid,overlays=None):
             rect=QRectF(rect.center().x()-side/2,mid-side/2,side,side)
         level=window.service.low_battery() if kind=='battery' else None
         c=content_colors(window,rect,window.colors)
-        ink=reminder_ink(kind,c['light'],level)
-        chip(p,rect,ink,c)
-        c=on_badge(c,badge_fill(ink,c))
-        ink=text_ink(ink,c)
+        weather=reminder_weather(window,kind,label)
+        ink=reminder_ink(kind,c['light'],level,weather)
+        fill=reminder_fill(ink,c,weather)
+        chip(p,rect,ink,c,fill)
+        c=on_badge(c,fill)
+        ink=text_ink(reminder_ink(kind,c['light'],level,weather),c)
         if kind=='almanac' and show_text:
             size=min(14,rect.height())
             reminder_icon(p,QRectF(rect.x()+CONTENT_PADDING,mid-size/2,size,size),kind,ink)
             rows=almanac_badge_lines(window.service.cfg).get(label,(label,'今天'))
             paint_badge_lines(p,rect.adjusted(CONTENT_TEXT_LEFT,0,-CONTENT_PADDING,0),*rows,c['muted'],ink)
         elif show_text:
-            reminder_icon(p,QRectF(rect.left()+4,mid-6.5,13,13),kind,ink)
+            reminder_icon(p,QRectF(rect.left()+4,mid-6.5,13,13),kind,ink,weather)
             area=rect.adjusted(20,1,-3,-1)
             if kind=='agenda' and label==window.marquee_title and wanted>area.width():
                 if overlays is None:paint_marquee(window,p,area,label,ink,wanted+MARQUEE_GAP)
@@ -893,7 +929,7 @@ def paint_badges(window,p,slots,right,mid,overlays=None):
             else:text(p,area,label,ink,10,True,Qt.AlignLeft if kind=='agenda' else Qt.AlignCenter)
         else:
             size=min(13,rect.width())
-            reminder_icon(p,QRectF(rect.center().x()-size/2,mid-size/2,size,size),kind,ink)
+            reminder_icon(p,QRectF(rect.center().x()-size/2,mid-size/2,size,size),kind,ink,weather)
         window.reminder_bounds.append(window_rect(window,rect));window.reminder_kinds.append(kind)
         right-=width+3
     return right
@@ -1043,9 +1079,10 @@ def paint_ball_reminder(window,p,rect):
     badges=window.service.reminders()
     if not badges:return
     from resource_pomodoro_view import reminder_icon,reminder_ink
-    kind,_=badges[0]
+    kind,label=badges[0]
     level=window.service.low_battery() if kind=='battery' else None
-    ink=QColor(reminder_ink(kind,window.colors['light'],level))
+    weather=reminder_weather(window,kind,label)
+    ink=QColor(reminder_ink(kind,window.colors['light'],level,weather))
     p.setBrush(Qt.NoBrush);p.setPen(QPen(ink,2,Qt.SolidLine,Qt.RoundCap))
     p.drawArc(rect.adjusted(3.5,3.5,-3.5,-3.5),-9*16,77*16)
     if rect.width()>=36 or kind in ('mail_code','weather_notice'):
@@ -1055,7 +1092,7 @@ def paint_ball_reminder(window,p,rect):
         else:
             mark=QRectF(rect.center().x()+4,rect.top()+3,13,13)
         p.setPen(Qt.NoPen);p.setBrush(QColor(window.colors['surface']));p.drawEllipse(mark)
-        reminder_icon(p,mark.adjusted(1.5,1.5,-1.5,-1.5),kind,ink)
+        reminder_icon(p,mark.adjusted(1.5,1.5,-1.5,-1.5),kind,ink,weather)
         window.reminder_bounds.append(window_rect(window,mark));window.reminder_kinds.append(kind)
 
 

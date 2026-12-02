@@ -138,13 +138,28 @@ def _physical_texture(texture):
     return pixels
 
 
-def draw_backdrop(painter, path, rect, texture, strength, *, dock_rim=False, cache_frame=True):
+def draw_backdrop(painter, path, rect, texture, strength, *, dock_rim=False, cache_frame=True, sample_rect=None):
     """Draw one aligned sample, with only the narrow shoulder optically displaced."""
     ratio = texture.devicePixelRatioF()
     bounds = QRectF(rect.x()*ratio, rect.y()*ratio, rect.width()*ratio, rect.height()*ratio)
     crop = bounds.toAlignedRect().intersected(texture.rect())
     if crop.isEmpty():
         return
+    depth = min(8., .16 * min(rect.width(), rect.height()))
+    if sample_rect is not None and crop == bounds.toAlignedRect():
+        visible = QRectF(sample_rect.x()*ratio, sample_rect.y()*ratio,
+                         sample_rect.width()*ratio, sample_rect.height()*ratio).toAlignedRect().intersected(crop)
+        if visible.isEmpty():
+            return
+        if visible.width()*visible.height() < .85*crop.width()*crop.height():
+            # The kernel reads the complete source and silhouette. Limit only
+            # its destination, including fractional-DPI samples on a patch seam.
+            from dock_refraction import refracted_crop
+            partial = refracted_crop(texture, visible, path, depth, strength)
+            if partial is not None:
+                partial.setDevicePixelRatio(ratio)
+                painter.drawPixmap(QPointF(visible.x()/ratio, visible.y()/ratio), partial)
+                return
     dest = QRectF(crop.x()/ratio, crop.y()/ratio, crop.width()/ratio, crop.height()/ratio)
     key = (texture.cacheKey(), crop.getRect(), ratio, strength, dock_rim)
     remember = False
@@ -162,7 +177,6 @@ def draw_backdrop(painter, path, rect, texture, strength, *, dock_rim=False, cac
         if not remember:
             _candidates.append((key, QPainterPath(path)))
 
-    depth = min(8., .16 * min(rect.width(), rect.height()))
     frame = None
     if crop == bounds.toAlignedRect():
         from dock_refraction import refracted_crop

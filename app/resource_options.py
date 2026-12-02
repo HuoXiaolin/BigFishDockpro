@@ -1,5 +1,6 @@
 """Portable resource display preferences; live measurements are never stored."""
 import re
+from resource_labels import clean_labels
 from content_sources import NEWS_FEED_PRESETS, clean_feeds
 from screen_layout import valid_record
 from spectrum_palettes import SPECTRUM_COLOR_MODES
@@ -23,12 +24,15 @@ DEVICE_SOURCES = {
     'display': ('display', '显示器', '自动 · 内屏亮度优先 / 前台屏桌面帧率'),
 }
 MONITOR_DEVICES = {'gpu': 'resource_gpu_device', 'network': 'resource_network_device',
-                   'disk_activity': 'resource_disk_device', 'display': 'resource_display_device'}
+                   'disk_activity': 'resource_disk_device','disk_read':'resource_disk_device',
+                   'disk_write':'resource_disk_device','display': 'resource_display_device'}
 DEVICE_SAMPLE_KEYS = {'gpu': 'gpu_devices', 'disk_activity': 'disk_devices',
+                      'disk_read':'disk_read_devices','disk_write':'disk_write_devices',
                       'network_utilization': 'network_devices', 'network': 'network_devices'}
 
 
 def valid_device(value, metric):
+    if metric in ('disk_read','disk_write'):metric='disk_activity'
     source = DEVICE_SOURCES.get(metric)
     return bool(isinstance(value, str) and source and re.fullmatch(source[0] + r':[0-9a-f]{32}', value))
 
@@ -37,18 +41,62 @@ METRICS={'cpu':'CPU','memory':'内存','network':'网速','gpu':'GPU','rank':'�
          'gpu_temp':'GPU 温度','cpu_power':'CPU 功率','gpu_power':'GPU 功率','traffic':'流量统计','disk_activity':'磁盘活动'}
 METRICS.update(cpu_frequency='CPU 频率',cpu_voltage='CPU 电压',cpu_fan='CPU 风扇',cpu_pump='CPU 水泵',
                gpu_frequency='GPU 频率',gpu_fan='GPU 风扇',gpu_memory='显存占用',disk_temp='磁盘温度',
-               board_temp='主板温度',case_temp='机箱温度',board_fan='主板风扇')
+               board_temp='主板温度',case_temp='机箱温度',board_fan='主板风扇',disk_read='磁盘读取',disk_write='磁盘写入')
 FAN_METRICS=('cpu_fan','gpu_fan','board_fan')
+HOST_FAN_ROLES=('cpu_fan','cpu_pump','board_fan')
+DISK_RATES=('disk_read','disk_write')
+RATE_BANDS={'net_down':(2,8),'net_up':(1,2),'disk_read':(2,8),'disk_write':(2,8)}
+TASK_SENSOR_DEVICES={'gpu_temp':'gpu','gpu_frequency':'gpu','gpu_power':'gpu','gpu_memory':'gpu','disk_temp':'disk_activity'}
+TASK_DEVICE_TYPES={'gpu':'gpu','fps':'display','network':'network_utilization','disk_activity':'disk_activity',
+                   'disk_read':'disk_activity','disk_write':'disk_activity',**TASK_SENSOR_DEVICES,
+                   **dict.fromkeys((*FAN_METRICS,'cpu_pump'),'fan')}
+
+
+def task_device_policy(cfg,metric):
+    rule=cfg.get('resource_task_devices',{}).get(metric)
+    if rule:return rule['mode'],rule['devices']
+    if cfg.get('resource_task_readout_mode')!='single':return 'normal',()
+    kind=TASK_DEVICE_TYPES[metric]
+    if kind=='display':
+        preferred=cfg.get('resource_display_device')
+        return ('fixed',[preferred]) if preferred else ('rotate',())
+    scope={'gpu':'resource_gpu_device','network_utilization':'resource_network_device',
+           'disk_activity':'resource_disk_device','fan':'resource_fan_channel'}[kind]
+    if cfg.get(scope) not in (None,'','all'):return 'normal',()
+    return 'rotate',()
+
+
+def clean_task_devices(raw,strict=False):
+    result={}
+    if isinstance(raw,dict):
+        for metric,rule in raw.items():
+            if metric not in TASK_DEVICE_TYPES or not isinstance(rule,dict):continue
+            mode,devices=rule.get('mode'),rule.get('devices')
+            if mode not in ('normal','fixed','rotate') or not isinstance(devices,list) or len(devices)>{'normal':0,'fixed':1,'rotate':96}[mode]:continue
+            kind=TASK_DEVICE_TYPES[metric]
+            if not all(isinstance(item,str) and (re.fullmatch(r'[^\x00-\x1f|]{1,256}',item) if kind=='fan'
+                                                 else valid_device(item,kind)) for item in devices):continue
+            result[metric]={'mode':mode,'devices':list(dict.fromkeys(devices))}
+    if strict and (not isinstance(raw,dict) or len(raw)!=len(result)):
+        raise ValueError('任务栏设备选择无效，请重新选择。')
+    return result
+RESOURCE_GROUPS=(
+    ('CPU',('cpu','cpu_temp','cpu_frequency','cpu_power','cpu_voltage','cpu_fan','cpu_pump')),
+    ('GPU',('gpu','gpu_temp','gpu_frequency','gpu_power','gpu_fan','gpu_memory')),
+    ('主机',('memory','fps','board_temp','case_temp','board_fan')),
+    ('磁盘与网络',('disk_activity','disk_temp',*DISK_RATES,'network','traffic')),
+    ('系统',('rank','system_status')),
+)
 SENSOR_UNITS={key:unit for unit,keys in [('°C',('cpu_temp','gpu_temp','disk_temp','board_temp','case_temp')),('W',('cpu_power','gpu_power')),
                                       ('MHz',('cpu_frequency','gpu_frequency')),('V',('cpu_voltage',)),('RPM',(*FAN_METRICS,'cpu_pump')),('%',('gpu_memory',))] for key in keys}
 TASK_METRICS=('cpu_temp','gpu_temp','memory','network','cpu_power','gpu_power','fps','cpu','gpu','traffic')
 TASK_DEFAULT=list(TASK_METRICS[:7])
-TASK_METRICS+=tuple(k for k in SENSOR_UNITS if k not in TASK_METRICS)+('disk_activity',)
+TASK_METRICS+=tuple(k for k in SENSOR_UNITS if k not in TASK_METRICS)+('disk_activity',*DISK_RATES)
 TASK_COLUMN_NAMES = {
     'cpu_temp': 'CPU 温度 / 功耗', 'gpu_temp': 'GPU 温度 / 功耗',
     'memory': '内存 / 帧率', 'network': '上下行网速',
     'cpu': 'CPU / GPU 使用率', 'traffic': '日 / 月 / 年流量',
-    'sensors': '其他传感器',
+    'sensors': '其他传感器','disk_io':'磁盘读写',
 }
 COMPACT_METRICS=tuple(k for k in METRICS if k not in ('rank','system_status'))
 RESOURCE_READINGS = tuple(k for k in COMPACT_METRICS if k not in ('bluetooth','traffic'))
@@ -102,12 +150,15 @@ DEVICE_ALERTS = {
     'volume': '系统音量', 'brightness': '屏幕亮度',
     'bluetooth_link': '蓝牙设备连接', 'network_link': '网络连接',
 }
+DEVICE_PALETTES = {'classic':'经典原色', 'celadon':'海盐青瓷', 'berry':'莓果晚霞'}
+INFO_REMINDERS = {'agenda':('日程标题',80), 'weather_notice':('长标题天气预警',110), 'mail_new':('新邮件标题',144)}
+INFO_WIDTH_RANGE = (48,480)
 REMINDER_OPTIONS={
     'resource_alert_agenda':'日程到提醒时间', 'resource_alert_focus':'番茄钟倒计时与完成',
     'resource_alert_water':'喝水时间到', 'resource_alert_battery':'电脑电量低于或等于 15%',
     'resource_alert_almanac':'节气与节日提醒',
     'resource_alert_mail_code':'收起时显示邮箱验证码',
-    'resource_alert_weather':'雨、雪、雾和雷雨',
+    'resource_alert_weather':'气象预警与雨雪雾等天气提醒',
 }
 REMINDER_OPTIONS.update({'resource_alert_'+key: title for key,title in DEVICE_ALERTS.items()})
 COMPACT_BADGE_HEIGHT_RANGE=(16,40)
@@ -148,7 +199,7 @@ DEFAULTS.update(resource_traffic=True,resource_app_traffic=False,resource_task_f
                 resource_expand_mode='hover',resource_open_page='last',resource_face_interactive=True,resource_face_mood='random',resource_face_role='',resource_face_scale=100,
                 resource_face_auto_switch=False,resource_face_switch_minutes=FACE_SWITCH_DEFAULT,
                 resource_weather=False,resource_alert_weather=True,resource_weather_location=True,resource_weather_alert_sound=False,
-                resource_weather_cities=[],resource_weather_compact=True,resource_weather_days=3,
+                resource_weather_cities=[],resource_weather_compact=True,resource_weather_days=3,resource_weather_warning_hours=8,
                 resource_weather_thresholds=list(WEATHER_THRESHOLDS),
                  resource_news=False,resource_news_feeds=[url for _,url in NEWS_FEED_PRESETS],resource_news_disabled_feeds=[],
                 resource_task_music=True,resource_task_music_colorful=False,resource_task_media_parts=list(TASK_MEDIA_PARTS),
@@ -168,6 +219,14 @@ DEFAULTS.update(resource_component_locations={},resource_component_order=list(CA
 DEFAULTS.update(resource_mail=False, resource_mail_accounts=[], resource_mail_notifications=True,
                 resource_alert_mail_code=True, resource_mail_icon=False, resource_mail_interval=30)
 DEFAULTS.update(dict.fromkeys(('resource_alert_'+key for key in DEVICE_ALERTS), False))
+DEFAULTS['resource_device_palette'] = 'classic'
+DEFAULTS.update(resource_fan_channel='all',resource_compact_readout_mode='single',resource_task_readout_mode='multi',
+                resource_task_rotate_interval=6)
+DEFAULTS.update(resource_auto_calibrate=True,resource_rate_bands={},resource_board_temp_sensor='',resource_task_devices={},resource_readout_labels={})
+DEFAULTS.update({'resource_'+role+'_sensor':'' for role in HOST_FAN_ROLES})
+for kind, (_, width) in INFO_REMINDERS.items():
+    DEFAULTS['resource_info_width_'+kind] = width
+    DEFAULTS['resource_info_auto_'+kind] = False
 DEFAULTS.update(resource_edge_hide=False, resource_app_fold='light', resource_geometry_locked=False,
                 resource_alert_stopwatch=True, resource_alert_alarm=True)
 DEFAULTS.update(resource_compact_zones={}, resource_clock_weekday=True, resource_clock_lunar=False,
@@ -316,6 +375,11 @@ def normalize(cfg,strict=False):
     if strict and clean!=layouts:raise ValueError('桌面资源卡片位置无效。')
     cfg['resource_card_layouts']=clean
     cfg['resource_weather_cities']=clean_cities(cfg.get('resource_weather_cities',DEFAULTS['resource_weather_cities']),strict)
+    hours=cfg.get('resource_weather_warning_hours',DEFAULTS['resource_weather_warning_hours'])
+    if type(hours) is not int or not 1<=hours<=168:
+        if strict:raise ValueError('预警显示时长必须是 1 至 168 小时的整数。')
+        hours=DEFAULTS['resource_weather_warning_hours']
+    cfg['resource_weather_warning_hours']=hours
     cfg['resource_weather_thresholds']=clean_weather_thresholds(cfg.get('resource_weather_thresholds',list(WEATHER_THRESHOLDS)),strict)
     if cfg.get('resource_air_source','auto') not in ('auto','cams','qweather'):
         if strict:raise ValueError('空气质量来源无效。')
@@ -360,10 +424,45 @@ def normalize(cfg,strict=False):
             cfg[prefix + 'speed'] = LEGACY_RUNNER_SPEEDS.get(speed, speed)
     for metric, key in MONITOR_DEVICES.items():
         device = cfg.get(key, '')
+        if metric=='network' and device=='active':continue
         cfg[key] = device if valid_device(device, 'network_utilization' if metric == 'network' else metric) else ''
     from appearance_presets import BACKDROP_MODES
     from appearance_presets import CONTENT_MODES
     cfg.setdefault('resource_content_mode','auto')
+    cfg.setdefault('resource_device_palette','classic')
+    for key in ('resource_compact_readout_mode','resource_task_readout_mode'):
+        cfg.setdefault(key,DEFAULTS[key])
+    cfg['resource_task_devices']=clean_task_devices(cfg.get('resource_task_devices',{}),strict)
+    cfg['resource_readout_labels']=clean_labels(cfg.get('resource_readout_labels',{}),strict)
+    fan=cfg.get('resource_fan_channel','all')
+    if not isinstance(fan,str) or (fan not in ('all','auto') and not re.fullmatch(r'(?:cpu|gpu|board)_fan\|[^\x00-\x1f|]{1,256}',fan)):
+        if strict:raise ValueError('风扇通道无效。')
+        fan='all'
+    cfg['resource_fan_channel']=fan
+    chosen=set()
+    for role in (*HOST_FAN_ROLES,'board_temp'):
+        field='resource_'+role+'_sensor'
+        key=cfg.get(field,'')
+        if not isinstance(key,str) or not re.fullmatch(r'[^\x00-\x1f|]{0,256}',key) or key and role in HOST_FAN_ROLES and key in chosen:
+            if strict:raise ValueError('各风扇须选择不同的硬件通道。')
+            key=''
+        cfg[field]=key
+        if role in HOST_FAN_ROLES and key:chosen.add(key)
+    bands=cfg.get('resource_rate_bands',{})
+    valid_bands={}
+    if isinstance(bands,dict):
+        for key,pair in bands.items():
+            if (key in RATE_BANDS and isinstance(pair,(list,tuple)) and len(pair)==2 and
+                    all(type(v) in (int,float) for v in pair) and 0<pair[0]<pair[1]<=100000):
+                valid_bands[key]=list(pair)
+    if strict and (not isinstance(bands,dict) or len(valid_bands)!=len(bands)):
+        raise ValueError('速率警戒值须高于提示值，两项均须大于 0。')
+    cfg['resource_rate_bands']=valid_bands
+    seconds=cfg.get('resource_task_rotate_interval',6)
+    if type(seconds) is not int or not COMPACT_ROTATE_INTERVAL_RANGE[0]<=seconds<=COMPACT_ROTATE_INTERVAL_RANGE[1]:
+        if strict:raise ValueError('任务栏轮换间隔须为 1 至 300 秒。')
+        seconds=6
+    cfg['resource_task_rotate_interval']=seconds
     options={'resource_content_mode':tuple(v for _,v in CONTENT_MODES),'resource_background':('global','app','custom'),'resource_backdrop_mode':tuple(value for _,value in BACKDROP_MODES),
              'resource_layer':('top','bottom'),'resource_fold':('pill','ball','bar'),'resource_app_fold':('off','light','ball'),
              'resource_palette':('theme','vivid','custom'),'resource_interval':(1,2,5),
@@ -374,7 +473,8 @@ def normalize(cfg,strict=False):
              'resource_runner_metric':tuple(RUNNER_METRICS),'resource_tray_runner_metric':tuple(RUNNER_METRICS),
              'resource_expand_mode':('hover','click'),'resource_open_page':tuple(OPEN_PAGES),
              'resource_face_mood':('random','default','happy','wink','love','star','shy','pout','squint'),
-             'resource_compact_density':('auto','dense'),
+             'resource_compact_density':('auto','dense'), 'resource_device_palette':tuple(DEVICE_PALETTES),
+             'resource_compact_readout_mode':('single','multi'),'resource_task_readout_mode':('single','multi'),
              'resource_clock_format':tuple(COMPACT_CLOCK_FORMATS),
              'resource_capsule_taskbar_position':tuple(CAPSULE_TASKBAR_POSITIONS),
              'resource_taskbar_position':('left','center','right'),
@@ -390,6 +490,7 @@ def normalize(cfg,strict=False):
                 'resource_face_auto_switch','resource_runner_enabled','resource_tray_runner_enabled',
                 'resource_mail','resource_mail_notifications','resource_mail_icon','resource_weather_location',
                 'resource_weather_alert_sound','resource_clock_weekday','resource_clock_lunar','resource_clock_festival',
+                'resource_auto_calibrate',*('resource_info_auto_'+k for k in INFO_REMINDERS),
                 *('resource_almanac_'+k for k in ALMANAC_CATEGORIES),*ZONE_ROTATION_KEYS.values(),*REMINDER_OPTIONS):
         if type(cfg.get(key,DEFAULTS[key])) is not bool:
             if strict:raise ValueError('灵动胶囊设置无效：'+key)
@@ -467,6 +568,13 @@ def normalize(cfg,strict=False):
         cfg[key]=list(dict.fromkeys(value))[:7] if key=='resource_ai_providers' else list(dict.fromkeys(value))
     cfg['resource_task_order'] = list(dict.fromkeys(cfg['resource_task_order'] + list(TASK_COLUMN_NAMES)))
     cfg.setdefault('resource_content_scale',DEFAULTS['resource_content_scale'])
+    for kind, (_, default) in INFO_REMINDERS.items():
+        key = 'resource_info_width_'+kind
+        width = cfg.get(key,default)
+        if type(width) is not int or not INFO_WIDTH_RANGE[0]<=width<=INFO_WIDTH_RANGE[1]:
+            if strict:raise ValueError('文字提醒宽度须为 48 至 480 个逻辑像素。')
+            width = default
+        cfg[key] = width
     for key,low,high in [('resource_task_font',2,24),('resource_weather_days',1,7),('resource_face_scale',60,130),
                          ('resource_content_scale',*CAPSULE_CONTENT_SCALE_RANGE),
                          ('resource_compact_width',96,1400),('resource_compact_height',28,100),

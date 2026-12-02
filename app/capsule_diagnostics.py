@@ -79,6 +79,14 @@ def snapshot(service):
                     'resource_backdrop_mode','resource_content_mode','resource_idle_fade',
                     'desktop_idle_fade_mode','desktop_idle_fade_amount')}}
     report['设置'].update(胶囊穿透选项=individual(cfg,'resource'),生效穿透选项=pointer_mode(cfg,'resource'))
+    from resource_options import FAN_METRICS,HOST_FAN_ROLES
+    sensors=getattr(service,'sensors',None)
+    report['风扇转速']={'显示通道':cfg.get('resource_fan_channel','all'),
+                       '指定接线':{k:cfg.get('resource_'+k+'_sensor') or '自动' for k in HOST_FAN_ROLES},
+                       '资源页已开启':[k for k in FAN_METRICS if cfg.get('resource_'+k)],
+                       '当前采集项目':sorted(set(getattr(sensors,'keys',())) & set(FAN_METRICS)),
+                       '上次采集':getattr(sensors,'fan_diagnostics',{}),
+                       '最近一次实测':{k:v for k,v in getattr(sensors,'values',{}).items() if k in (*FAN_METRICS,'cpu_pump')}}
     w=service.window
     if w is None or not w.isVisible():
         report['胶囊']='当前未显示'

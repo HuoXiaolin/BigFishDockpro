@@ -9,13 +9,55 @@ from resource_charts import sync_note_controls
 from resource_options import page_columns
 from resource_pages import CapsuleScrollArea,token_text,cost_text,cost_note,cost_label,reset_text
 from resource_usage import HEATMAP_WEEKS,aggregate,heatmap_days
-from resource_quota import amount_label, amount_text, provider_plan_name, quota_color, quota_window, remaining_percent, tray_metric_key, used_percent
+from resource_quota import amount_label, amount_text, provider_plan_name, quota_color, quota_window, remaining_percent, subscription_end_text, tray_metric_key, used_percent
 from resource_status import today_ring_ink
 from resource_provider_icons import paint_provider_mark
 import reset_credits
+import subscription_period
 from card_design import blend,paint_capsule_card
 
 COLORS=('#13a58b','#428fe2','#b28a49','#897fb6','#d57480','#59a9b5','#8a9d71')
+
+
+class SubscriptionButton(QToolButton):
+    def __init__(self, overview):
+        super().__init__(overview)
+        self.clicked.connect(lambda: subscription_period.edit_period(overview, self.provider))
+
+    def refresh(self, provider):
+        self.provider = provider
+        self.value, source = subscription_period.reading(provider)
+        self.label = '本期订阅到期 · 手动' if source == '手动' else '本期订阅到期'
+        self.setAccessibleName(f'{self.label} {self.value}')
+        editable = bool(subscription_period.account_key(provider))
+        self.setEnabled(editable)
+        self.setCursor(Qt.PointingHandCursor if editable else Qt.ArrowCursor)
+        hint = '日期由账号提供。' if source == '账号' else ''
+        self.setToolTip(hint + ('点击设置手动日期。' if editable else self.value))
+        self.setVisible(bool(self.value))
+
+    def row_height(self, width):
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        metrics = QFontMetrics(font)
+        need = metrics.horizontalAdvance(self.label) + metrics.horizontalAdvance(self.value) + 22
+        return 35 if width < need else 22
+
+    def paintEvent(self, event):
+        colors = self.parentWidget().view.owner.colors
+        if not colors:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.isEnabled() and (self.underMouse() or self.hasFocus()):
+            p.setBrush(QColor(colors['hover']))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(QRectF(self.rect()), 5, 5)
+        area = QRectF(self.rect()).adjusted(4, 0, -4, 0)
+        narrow = self.height() > 22
+        text(p, QRectF(area.x(), 0, area.width(), 17 if narrow else area.height()), self.label, colors['muted'], 11)
+        value = QRectF(area.x(), self.height()-18, area.width(), 18) if narrow else area
+        text(p, value, self.value, colors['ink'], 11, False, Qt.AlignLeft if narrow else Qt.AlignRight)
 
 
 class ResetCreditButton(QToolButton):
@@ -23,10 +65,12 @@ class ResetCreditButton(QToolButton):
         super().__init__(overview)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.subscription = SubscriptionButton(overview)
         self.clicked.connect(lambda: reset_credits.show_details(overview, self.provider))
 
     def refresh(self, provider, colors):
         self.provider = provider
+        self.subscription.refresh(provider)
         self.setText('重置卡 ' + reset_credits.badge_text(provider))
         summary = reset_credits.summary(provider)
         self.setAccessibleName(f"{provider['name']} {summary}，查看重置卡详情")
@@ -90,12 +134,16 @@ class QuotaOverview(QWidget):
         credits = [row for row in rows if reset_credits.applicable(row)]
         while len(self.reset_buttons) > len(credits):
             button = self.reset_buttons.pop()
+            button.subscription.hide()
+            button.subscription.deleteLater()
             button.hide()
             button.deleteLater()
         while len(self.reset_buttons) < len(credits):
             self.reset_buttons.append(ResetCreditButton(self))
         for button, row in zip(self.reset_buttons, credits):
             button.refresh(row, self.view.owner.colors)
+        details=[f"{row['name']} 本期订阅到期 {value}" for row in rows if (value:=subscription_end_text(row))]
+        self.setAccessibleName('\n'.join(details))
         self.fit_rows()
         self.update()
 
@@ -129,6 +177,10 @@ class QuotaOverview(QWidget):
                 button_height = button.row_height(button_width)
                 button.setGeometry(self.inset - 4, footer_y + 2, button_width, button_height)
                 height += button_height + 3
+                if button.subscription.value:
+                    sub_height = button.subscription.row_height(button_width)
+                    button.subscription.setGeometry(self.inset-4, footer_y+2+button_height, button_width, sub_height)
+                    height += sub_height
             self.cards.append((row, QRectF(0, y, self.width(), height), card_columns, metric_height, footer_y if button else None))
             y += height + self.card_gap
         self.setFixedHeight(y - self.card_gap if self.cards else 38)

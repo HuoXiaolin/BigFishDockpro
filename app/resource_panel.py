@@ -13,6 +13,7 @@ from fold_options import geometry as fold_geometry
 from resource_options import (COMPACT_STATUS,DESKTOP_COMPONENTS,FAN_METRICS,HALO_SPEEDS,METRICS,MONITOR_DEVICES,OPEN_PAGES,RUNNER_SLOT,SENSOR_UNITS,
                               background,component_available,component_location,page_columns)
 from flash_view import palette_for,icon
+from resource_labels import readout_label
 
 
 from resource_charts import DashboardCard,MetricDisplay,SensorColumns,rate,metric_colors,sync_card_controls
@@ -57,20 +58,32 @@ class CompactReadoutTimer(QTimer):
 def display_values(service,compact=None):
     cfg=service.cfg;data=service.latest;rows=[]
     compact=service.compact if compact is None else compact
-    for key in ('cpu','memory','network','gpu','disk_activity','fps',*SENSOR_UNITS):
+    from resource_fans import channels
+    fan_keys=[k for k in FAN_METRICS if cfg['resource_'+k] and (not compact or k in cfg['resource_compact_metrics'])]
+    fans=channels(service.sensors.values if service.sensors else {},fan_keys,cfg.get('resource_fan_channel','all'),cfg if compact else None)
+    for key in ('cpu','memory','network','gpu','disk_activity','disk_read','disk_write','fps',*SENSOR_UNITS):
         if not cfg['resource_'+key]:continue
         if compact and key not in cfg['resource_compact_metrics']:continue
-        value=data.get(key);label=METRICS[key];tip='';display='—'
+        label=METRICS[key]
+        if compact:label='NET' if key=='network' else readout_label(cfg,key)
+        value=data.get(key);tip='';display='—'
         if key in ('cpu','gpu','disk_activity') and value is not None:display=f'{value:.0f}%'
+        elif key in ('disk_read','disk_write') and value is not None:display=rate(value)
         elif key=='memory' and value:
             display=f'{value[0]:.0f}%';tip=f'{value[1]/2**30:.1f} / {value[2]/2**30:.1f} GB'
-        elif key=='network' and value:display='↓ '+rate(value[0])+'   ↑ '+rate(value[1])
+        elif key=='network' and value:
+            up,down=(readout_label(cfg,'net_up'),readout_label(cfg,'net_down')) if compact else ('上传','下载')
+            display=f'{up} {rate(value[1])}   {down} {rate(value[0])}'
         elif key=='fps' and service.fps:
             display='—' if service.fps.value is None else f'{service.fps.value:.0f}';tip=service.fps.name
         elif key in SENSOR_UNITS:
+            if key in FAN_METRICS:
+                rows.extend((k,name,f'{rpm:g} RPM',detail) for k,_,name,rpm,detail in fans if k==key)
+                continue
             reading=service.sensors.values.get(key) if service.sensors else None
             if reading:
-                label=reading['label'];tip=reading['source'];display=f"{reading['value']:g} {reading.get('unit',SENSOR_UNITS[key])}"
+                if key=='cpu_temp' and reading['label']=='系统温区':label=readout_label(cfg,'thermal_zone') if compact else '系统温区'
+                tip=' · '.join(dict.fromkeys((reading['label'],reading['source'])));display=f"{reading['value']:g} {reading.get('unit',SENSOR_UNITS[key])}"
             else:
                 if key in FAN_METRICS or cfg['resource_hide_unavailable']:continue
                 tip='当前传感器未提供读数'
@@ -470,7 +483,7 @@ class ResourceContentHost(QWidget):
         cfg=self.service.cfg
         if self.dashboard is None:
             self.build_dashboard()
-        basics=[row for row in self.values if row[0] in ('cpu','gpu','memory','network','disk_activity')]
+        basics=[row for row in self.values if row[0] in ('cpu','gpu','memory','network','disk_activity','disk_read','disk_write')]
         self.graph.refresh(basics);self.sensor_columns.refresh([row for row in self.values if row not in basics])
         peripherals=bool(cfg.get('resource_peripheral_profiles'))
         self.no_readings.setVisible(not self.values and not (cfg['resource_rank'] or cfg['resource_bluetooth'] or cfg['resource_system_status'] or peripherals))
@@ -1425,7 +1438,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         inset=1/scale
         rect=QRectF(0,0,size.width(),size.height()).adjusted(inset,inset,-inset,-inset)
         notice=self.ball_notice() if compact else None
-        if notice and self.width()>=70:
+        if notice and (self.width()>=70 or self.width()>self.height()):
             from resource_compact import paint_notice
             paint_notice(self,p,notice)
             return

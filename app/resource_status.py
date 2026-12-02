@@ -98,6 +98,9 @@ def threshold(value,maximum=100,light=False):
 
 
 def metric_number(service,key):
+    if key in ('net_down','net_up'):
+        pair=service.latest.get('network')
+        return None if pair is None else pair[int(key=='net_up')]
     value=service.latest.get(key)
     if key=='memory':return value[0] if value is not None else None
     from resource_options import SENSOR_UNITS
@@ -107,10 +110,26 @@ def metric_number(service,key):
     return value if isinstance(value,(int,float)) else None
 
 
-def metric_ink(service,key,light,fallback):
+def value_shade(service,key,number,light):
+    from resource_options import RATE_BANDS
+    if key in RATE_BANDS:
+        if type(number) not in (int,float) or not math.isfinite(number) or number<0:return None
+        warn,high=service.cfg.get('resource_rate_bands',{}).get(key,RATE_BANDS[key])
+        speed=number/2**20
+        if speed>=high:return band_ink(speed,high,2*high,'red',light)
+        if speed>=warn:return band_ink(speed,warn,high,'yellow',light)
+        return band_ink(speed,0,warn,{'net_up':'orange','net_down':'blue'}.get(key,'green'),light)
+    from hardware_calibration import effective_limit
+    return threshold(number,effective_limit(service,key),light)
+
+
+def metric_ink(service,key,light,fallback,displayed=None):
     if not service.cfg.get('resource_threshold',True):return fallback
-    maximum=service.cfg.get('resource_limits',{}).get(key,default_limit(key))
-    return threshold(metric_number(service,key),maximum,light) or fallback
+    if displayed is not None and key in ('cpu_fan','gpu_fan','board_fan'):
+        try:number=float(displayed.removesuffix(' RPM'))
+        except ValueError:return fallback
+    else:number=metric_number(service,key)
+    return value_shade(service,key,number,light) or fallback
 
 
 def default_limit(key):

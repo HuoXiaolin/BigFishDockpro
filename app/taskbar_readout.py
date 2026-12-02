@@ -1,12 +1,21 @@
 """An independently enabled, two-line resource display in a verified taskbar gap."""
 from ctypes import wintypes
-from PyQt5.QtCore import Qt,QRect,QRectF,QPointF,QEvent
+from functools import lru_cache
+from PyQt5.QtCore import Qt,QRect,QRectF,QPointF,QEvent,QTimer
 from PyQt5.QtGui import QColor,QCursor,QFont,QFontMetrics,QPainter
 from PyQt5.QtWidgets import QWidget,QApplication
 from resource_taskbar import Placement
 from ui_style import AlignedMenu
+from resource_labels import readout_label
+from resource_rate_text import draw_rate_line, fitted_text, rate_inks, rate_parts, ReadoutWidths
 from resource_options import FAN_METRICS,SENSOR_UNITS,METRICS,MONITOR_DEVICES,TASK_COLUMN_NAMES,TASKBAR_LAYERS
 from taskbar_text import foreground_ink, system_mode
+
+
+@lru_cache(maxsize=256)
+def readable_accent(shade, surface, light):
+    from clock_legibility import readable
+    return readable(shade, [QColor(*surface)], polarity=not light).name()
 
 
 def transfer(value):
@@ -15,19 +24,33 @@ def transfer(value):
     return f'{value:.0f}B/s'
 
 
-def columns(service):
+def field_gaps(cfg, metrics):
+    from taskbar_media import spacing
+    return spacing(cfg,2) + max(1,metrics.horizontalAdvance(' ')), 1
+
+
+def columns(service,variants=None,turn=0):
     enabled=set(service.cfg['resource_task_metrics'])
     data=service.latest
     sensors=service.sensors.values if service.sensors else {}
-    def cell(key,label):
+    if variants is None:
+        from taskbar_devices import alternatives
+        variants=alternatives(service,transfer)
+    def device_cell(key):
+        rows=variants[key]
+        return rows[turn%len(rows)]
+    def cell(key):
         if key not in enabled:return None
+        if key in variants:return device_cell(key)
         value='—';tip='';number=None
+        label=readout_label(service.cfg,key)
         if key in SENSOR_UNITS:
             reading=sensors.get(key)
             if reading:
                 tip=reading['source']
                 if key=='cpu_temp' and reading['label']=='系统温区':
-                    label='温区'
+                    label=readout_label(service.cfg,'thermal_zone')
+                    tip='系统温区 · '+tip
                 number=reading['value'];value=f'{number:g}'+reading.get('unit',SENSOR_UNITS[key])
             elif key in FAN_METRICS or service.cfg['resource_hide_unavailable']:return None
         elif key=='fps':
@@ -42,11 +65,11 @@ def columns(service):
                 value=f'{number:.1f}%' if key=='memory' else f'{number:.0f}%'
         return (label,value,key,number,tip)
     groups = {
-        'cpu_temp': [(cell('cpu_temp','CPU'),cell('cpu_power','CPWR'))],
-        'gpu_temp': [(cell('gpu_temp','GPU'),cell('gpu_power','GPWR'))],
-        'memory': [(cell('memory','内存'),cell('fps','FPS'))],
-        'network': [],
-        'cpu': [(cell('cpu','CPU占用'),cell('gpu','GPU占用'))],
+        'cpu_temp': [(cell('cpu_temp'),cell('cpu_power'))],
+        'gpu_temp': [(cell('gpu_temp'),cell('gpu_power'))],
+        'memory': [(cell('memory'),cell('fps'))],
+        'network': [],'disk_io':[],
+        'cpu': [(cell('cpu'),cell('gpu'))],
         'traffic': [],
         'sensors': [],
     }
@@ -54,18 +77,36 @@ def columns(service):
         download, upload = data.get('network') or (None, None)
         scope = ' · ' + service.monitor_scope('network') if service.cfg['resource_network_device'] else ''
         groups['network'].append((
-            ('↑', transfer(upload) if upload is not None else '—', 'network', None, '上传' + scope),
-            ('↓', transfer(download) if download is not None else '—', 'network', None, '下载' + scope),
+            device_cell('net_up') if 'net_up' in variants else (readout_label(service.cfg,'net_up'), transfer(upload) if upload is not None else '—', 'net_up', upload, '上传' + scope),
+            device_cell('net_down') if 'net_down' in variants else (readout_label(service.cfg,'net_down'), transfer(download) if download is not None else '—', 'net_down', download, '下载' + scope),
         ))
+    if enabled & {'disk_read','disk_write'}:
+        cells=[]
+        for key in ('disk_read','disk_write'):
+            number=data.get(key)
+            item=None
+            if key in enabled:
+                item=device_cell(key) if key in variants else (readout_label(service.cfg,key),transfer(number) if number is not None else '—',key,number,service.monitor_scope(key))
+            cells.append(item)
+        groups['disk_io'].append(tuple(cells))
     if 'traffic' in enabled:
         from resource_traffic import amount
         traffic=data.get('traffic',{})
         for period,label in [('day','日'),('month','月'),('year','年')]:
             v=traffic.get(period)
-            groups['traffic'].append(tuple((label+arrow,amount(v[i]).replace(' ',''),'traffic',None,label+'流量'+('下载' if i==0 else '上传'))
-                               if v is not None else (label+arrow,'—','traffic',None,'等待流量统计') for i,arrow in enumerate(('↓','↑'))))
-    extras=[cell(k,METRICS[k]) for k in SENSOR_UNITS if k not in ('cpu_temp','gpu_temp','cpu_power','gpu_power')]
-    if 'disk_activity' in enabled:extras.append(cell('disk_activity', '磁盘'))
+            groups['traffic'].append(tuple((readout_label(service.cfg,period)+arrow,amount(v[i]).replace(' ','') if v is not None else '—',
+                                            'traffic',None,label+'流量'+('下载' if i==0 else '上传')) for i,arrow in ((1,'↑'),(0,'↓'))))
+    from resource_fans import channels
+    fans=channels(sensors,enabled,service.cfg.get('resource_fan_channel','all'),service.cfg)
+    extras=[]
+    for k in SENSOR_UNITS:
+        if k in FAN_METRICS:
+            if k in variants:extras.append(device_cell(k))
+            else:extras.extend((name,f'{rpm:g}RPM',key,rpm,detail) for key,_,name,rpm,detail in fans if key==k)
+        elif k not in ('cpu_temp','gpu_temp','cpu_power','gpu_power'):
+            item=cell(k)
+            if item:extras.append(item)
+    if 'disk_activity' in enabled:extras.append(cell('disk_activity'))
     for i in range(0,len(extras),2):groups['sensors'].append(tuple((extras[i:i+2]+[None])[:2]))
     order = service.cfg.get('resource_task_order', TASK_COLUMN_NAMES)
     return [pair for key in order for pair in groups[key] if any(pair)]
@@ -76,6 +117,14 @@ class TaskbarReadout(QWidget):
         super().__init__(None,Qt.Tool|Qt.FramelessWindowHint|Qt.NoDropShadowWindowHint|Qt.WindowDoesNotAcceptFocus)
         self.setProperty('clickThroughKey','taskbar')
         self.service=service;self.placement=Placement(self);self.press=None;self.page=0;self.page_count=1;self.cells=[]
+        self.device_turn=0
+        self.device_variants={}
+        self.system_mode=system_mode()
+        self.rotation=QTimer(self)
+        self.rotation.timeout.connect(self.advance_readout)
+        self.surface_rgb=None
+        self.surface_bar=None
+        self.placement.shell_timer.timeout.connect(self.refresh_surface)
         self.media_actions={};self.media_bounds=[];self.text_bounds=[];self.wanted=288;self.press_media=None
         self.native_layer = None
         self.readout_popup = None
@@ -86,9 +135,11 @@ class TaskbarReadout(QWidget):
     def reposition(self):
         slot=self.placement.slot
         if slot is None or self.placement.slot_bar != self.placement.target or self.placement.suppressed():self.hide();return
-        if self.geometry()!=slot:self.setGeometry(slot)
+        moved=self.geometry()!=slot
+        if moved:self.setGeometry(slot)
         was_visible = self.isVisible()
         self.show()
+        if not was_visible:self.sync_rotation()
         policy=self.service.runtime.click_policy
         if self.service.runtime.dock.preview:
             policy.apply(self)
@@ -105,6 +156,7 @@ class TaskbarReadout(QWidget):
         else:
             self.restore_input_layer()
         policy.apply(self)
+        if moved or not was_visible:self.refresh_surface()
 
     def restore_input_layer(self, cover=None):
         if (not self.isVisible() or self.placement.slot_bar != self.placement.target
@@ -122,23 +174,29 @@ class TaskbarReadout(QWidget):
     def placement_changed(self):
         self.reposition();self.service.sync()
 
+    def monitoring(self):
+        placement = self.placement
+        return self.isVisible() or (placement.fullscreen and placement.slot is not None
+                                    and placement.slot_bar == placement.target)
+
     def music_requested(self):
         cfg=self.service.cfg
         # Demand must survive a size transition; layout decides what fits.
         # Otherwise enlarging a tiny strip clears the track before it can grow.
-        return cfg['resource_task_music'] and bool(cfg['resource_task_media_parts']) and self.isVisible() and not self.vertical()
+        return cfg['resource_task_music'] and bool(cfg['resource_task_media_parts']) and self.monitoring() and not self.vertical()
     def vertical(self):
         rect=self.placement.target['rect'] if self.placement.target else self.rect()
         return rect.height()>rect.width()
-    def preferred_width(self):
+    def preferred_width(self,cells=None):
         import math
         from taskbar_media import natural_width,scale,spacing
         bridge=self.service.deck;cfg=self.service.cfg
         font,single=self.readout_font();fm=QFontMetrics(font)
-        cells=columns(self.service)
+        if cells is None:cells=columns(self.service,self.device_variants,self.device_turn)
         pairs=[(item,None) for pair in cells for item in pair if item] if single else cells
-        widths=self.column_widths(pairs,fm)
-        metrics=min(420,sum(widths)+spacing(cfg,5)*max(0,len(widths)-1))
+        label_gap,unit_gap=field_gaps(cfg,fm)
+        widths=[fields.total(label_gap,unit_gap) for fields in self.column_widths(pairs,fm)]
+        metrics=min(420,sum(widths)+spacing(cfg,4)*max(0,len(widths)-1))
         music=natural_width(cfg['resource_task_media_parts'],scale(cfg)) if cfg['resource_task_music'] and bridge and bridge.media.get('track') else 0
         minimum=round((136 if cfg['resource_task_music'] and cfg['resource_task_media_parts'] and cells else 32)*scale(cfg))
         return max(minimum,math.ceil((2*spacing(cfg,4)+metrics+music+(spacing(cfg,6) if metrics and music else 0))/2)*2)
@@ -149,13 +207,22 @@ class TaskbarReadout(QWidget):
     def column_widths(self,pairs,fm):
         from taskbar_media import spacing
         # A small per-column high-water mark avoids movement on every numeric tick.
-        signature=(tuple(self.service.cfg['resource_task_metrics']),fm.fontDpi(),self.service.cfg['resource_task_font'])
+        signature=(tuple(self.service.cfg['resource_task_metrics']),fm.fontDpi(),fm.height(),self.service.cfg['resource_task_font'],
+                   tuple(self.service.cfg.get('resource_readout_labels',{}).items()))
         if signature!=getattr(self,'width_signature',None):self.width_signature=signature;self.widths={}
         result=[]
         for pair in pairs:
-            key=tuple(item[0] for item in pair if item)
-            measured=max(fm.horizontalAdvance(item[0])+fm.horizontalAdvance(item[1])+spacing(self.service.cfg,5) for item in pair if item)
-            self.widths[key]=max(measured,self.widths.get(key,0));result.append(self.widths[key])
+            key=tuple(item[2] if len(self.device_variants.get(item[2],()))>1 else item[0] for item in pair if item)
+            name_width,number_width,unit_width=self.widths.get(key,(0,0,0))
+            for item in pair:
+                if not item:continue
+                for label,value,metric,_,_ in self.device_variants.get(item[2],(item,)):
+                    if metric in ('net_up','net_down'):
+                        value=rate_parts(value)[0];unit_width=fm.horizontalAdvance('MB/s')
+                    name_width=max(name_width,fm.horizontalAdvance(label))
+                    number_width=max(number_width,fm.horizontalAdvance(value))
+            self.widths[key]=ReadoutWidths(name_width,number_width,unit_width)
+            result.append(self.widths[key])
         return result
     def shows_wave(self):
         from taskbar_media import layout
@@ -163,15 +230,44 @@ class TaskbarReadout(QWidget):
 
     def refresh(self):
         if not self.isVisible():return
-        self.cells=columns(self.service)
-        info='\n'.join(f'{label}  {value}'+(' · '+tip if tip else '') for pair in self.cells for item in pair if item for label,value,key,number,tip in (item,))
+        from taskbar_devices import alternatives
+        self.device_variants=alternatives(self.service,transfer)
+        self.cells=columns(self.service,self.device_variants,self.device_turn)
+        self.sync_rotation()
+        self.update_description()
+        wanted=self.preferred_width(self.cells)
+        if wanted!=self.wanted:self.wanted=wanted;self.placement.schedule_check()
+        if self.service.deck:self.service.deck.configure()
+        self.update()
+
+    def update_description(self):
+        lines=[]
+        for pair in self.cells:
+            for item in pair:
+                if item:
+                    label,value,key,_,tip=item
+                    if key in ('net_up','net_down'):
+                        value=' '.join(part for part in rate_parts(value) if part)
+                    lines.append(f'{label}  {value}'+(' · '+tip if tip else ''))
+        info='\n'.join(lines)
         self.setAccessibleDescription(info)
         if self.toolTip()!=info:
             self.setToolTip(info)
             if self.readout_popup and self.readout_popup.isVisible():self.show_readout()
-        wanted=self.preferred_width()
-        if wanted!=self.wanted:self.wanted=wanted;self.placement.schedule_check()
-        if self.service.deck:self.service.deck.configure()
+
+    def sync_rotation(self):
+        cfg=self.service.cfg
+        rotating=self.isVisible() and any(len(rows)>1 for rows in self.device_variants.values())
+        period=cfg.get('resource_task_rotate_interval',6)*1000
+        if rotating:
+            if not self.rotation.isActive() or self.rotation.interval()!=period:self.rotation.start(period)
+        else:self.rotation.stop()
+
+    def advance_readout(self):
+        if self.placement.fullscreen or self.underMouse() or self.press is not None or not self.rotation.isActive():return
+        self.device_turn+=1
+        self.cells=columns(self.service,self.device_variants,self.device_turn)
+        self.update_description()
         self.update()
 
     def show_readout(self):
@@ -186,6 +282,7 @@ class TaskbarReadout(QWidget):
             self.readout_popup.hide()
 
     def event(self,event):
+        if event.type()==QEvent.Hide and hasattr(self,'rotation'):self.rotation.stop()
         if event.type()==QEvent.ToolTip:
             self.show_readout()
             return True
@@ -201,12 +298,15 @@ class TaskbarReadout(QWidget):
         font,single=self.readout_font()
         p.setFont(font);fm=QFontMetrics(font)
         self.effective_font=font.pixelSize();self.single_line=single
-        ink=QColor(foreground_ink(getattr(self,'system_mode',None)))
+        from background_contrast import foreground
+        surface=self.surface_rgb
+        ink=QColor(foreground(surface) if surface is not None else foreground_ink(self.system_mode))
+        light=ink.name()=='#000000'
         self.foreground_ink=ink.name()
-        from resource_status import default_limit,threshold
+        from resource_status import COLOR_RAMPS,value_shade
         cfg=self.service.cfg;colored=cfg.get('resource_task_threshold',False)
         from taskbar_media import layout,paint,spacing
-        pad=spacing(cfg,4);gap=spacing(cfg,5);media_gap=spacing(cfg,6)
+        pad=spacing(cfg,4);gap=spacing(cfg,4);media_gap=spacing(cfg,6)
         media=layout(self);media_width=media['width'];self.media_actions={};self.media_bounds=[];self.text_bounds=[];self.media_parts_shown=[]
         if media['active']:paint(self,p,QRectF(pad,3,media_width,self.height()-4),ink,media);p.setFont(font)
         area=QRectF(pad+media_width+(media_gap if media_width else 0),0,max(1,self.width()-media_width-2*pad-(media_gap if media_width else 0)),self.height())
@@ -216,46 +316,86 @@ class TaskbarReadout(QWidget):
         pairs=[(item,None) for pair in self.cells for item in pair if item] if single else self.cells
         widths=self.column_widths(pairs,fm)
         pages=[];page=[];total=0;span=area.width()
-        for pair,w in zip(pairs,widths):
+        label_gap,unit_gap=field_gaps(cfg,fm)
+        for pair,fields in zip(pairs,widths):
+            w=fields.total(label_gap,unit_gap)
             if page and (vertical or total+w>span):
                 pages.append(page);page=[];total=0
-            page.append((pair,min(w,span)));total+=w+gap
+            page.append((pair,min(w,span),fields));total+=w+gap
         if page:pages.append(page)
         self.page_count=len(pages);self.page%=self.page_count
         page=pages[self.page]
-        used=sum(w for _,w in page)+gap*(len(page)-1)
         x=area.left();line=fm.height()
         # Center visible glyphs, rather than the font's leading/descent padding.
-        glyphs=[fm.tightBoundingRect(item[0]+' '+item[1]) for pair,_ in page for item in pair if item]
+        glyphs=[fm.tightBoundingRect(item[0]+' '+item[1]) for pair,_,_ in page for item in pair if item]
         glyph_top=min(r.top() for r in glyphs);glyph_bottom=max(r.bottom() for r in glyphs)
-        rows=[row for pair,_ in page for row,item in enumerate(pair) if item]
+        rows=[row for pair,_,_ in page for row,item in enumerate(pair) if item]
         block_height=glyph_bottom-glyph_top+1+(max(rows)-min(rows))*line
         baseline=(self.height()-block_height)/2-glyph_top-min(rows)*line
         if not vertical and block_height + 2 <= self.height():
             baseline += 1
-        for pair,w in page:
+        muted=QColor(ink);muted.setAlpha(166)
+        adapt=(lambda shade:readable_accent(shade,surface,light)) if surface is not None else None
+        for pair,w,fields in page:
+            if fields.unit:
+                # Recover one digit of old peak width while keeping this column and both units aligned.
+                live_width=max(fm.horizontalAdvance(rate_parts(item[1])[0]) for item in pair if item)
+                fields=fields._replace(number=max(live_width,fields.number-fm.horizontalAdvance('0')))
+            value_x,_=fields.offsets(w,label_gap,unit_gap)
             for row,item in enumerate(pair):
                 if not item:continue
                 label,value,key,number,_=item
+                if key in ('net_up','net_down'):
+                    inks=rate_inks(self.service,key,number,light,ink,muted,colored,adapt)
+                    if vertical:
+                        h=max(1,self.height()//2);y=row*h
+                        number_text,unit=rate_parts(value)
+                        for i,(part,part_ink) in enumerate(zip((label,number_text,unit),inks)):
+                            p.setPen(QColor(part_ink));p.drawText(QRect(pad,y+i*h//3,self.width()-pad,h//3),
+                                Qt.AlignLeft|Qt.AlignVCenter,fm.elidedText(part,Qt.ElideRight,self.width()-pad))
+                    else:
+                        y=baseline+row*line
+                        p.save();p.setClipRect(QRectF(x,0,w,self.height()))
+                        draw_rate_line(p,x,y,w,label,value,inks,fields,label_gap,unit_gap);p.restore()
+                        self.text_bounds.append(QRectF(x,y+glyph_top,w,glyph_bottom-glyph_top+1))
+                    continue
                 color=ink
                 if colored:
-                    shade=threshold(number,cfg['resource_limits'].get(key,default_limit(key)),getattr(self,'system_mode',1)!=0)
-                    if shade:color=QColor(shade)
+                    shade=value_shade(self.service,key,number,light)
+                    if key=='traffic' and value!='—':
+                        shade=f"#{COLOR_RAMPS['blue'][0 if light else 1][0]:06x}"
+                    if shade:color=QColor(readable_accent(shade,surface,light) if surface is not None else shade)
                 if vertical:
                     h=max(1,self.height()//2);y=row*h
-                    p.setPen(ink);p.drawText(QRect(0,y,self.width(),h//2),Qt.AlignCenter,label)
-                    p.setPen(color);p.drawText(QRect(0,y+h//2,self.width(),h//2),Qt.AlignCenter,fm.elidedText(value,Qt.ElideRight,self.width()))
+                    text_align=Qt.AlignLeft|Qt.AlignVCenter
+                    p.setPen(ink);p.drawText(QRect(pad,y,self.width()-pad,h//2),text_align,fm.elidedText(label,Qt.ElideRight,self.width()-pad))
+                    p.setPen(color);p.drawText(QRect(pad,y+h//2,self.width()-pad,h//2),text_align,fm.elidedText(value,Qt.ElideRight,self.width()-pad))
                 else:
-                    y=baseline+row*line;lw=min(w,fm.horizontalAdvance(label)+spacing(cfg,3))
+                    y=baseline+row*line
                     p.save();p.setClipRect(QRectF(x,0,w,self.height()))
-                    p.setPen(ink);p.drawText(QPointF(x,y),label)
-                    p.setPen(color);p.drawText(QPointF(x+lw,y),fm.elidedText(value,Qt.ElideRight,max(0,int(w-lw))));p.restore()
+                    p.setPen(ink);p.drawText(QPointF(x,y),fitted_text(fm,label,value_x-label_gap))
+                    p.setPen(color);p.drawText(QPointF(x+value_x,y),fitted_text(fm,value,w-value_x));p.restore()
                     self.text_bounds.append(QRectF(x,y+glyph_top,w,glyph_bottom-glyph_top+1))
             x+=w+gap
 
     def sync_style(self):
         self.system_mode=system_mode()
+        self.refresh_surface()
         self.refresh()
+
+    def refresh_surface(self):
+        bar=self.placement.slot_bar
+        if not self.isVisible() or not bar or self.service.runtime.dock.preview:
+            return
+        from taskbar_surface import readout_surface
+        try:
+            sample=readout_surface(self,bar)
+        except (OSError,ValueError,RuntimeError):
+            sample=None
+        if (sample is not None or self.surface_bar!=bar['hwnd']) and sample!=self.surface_rgb:
+            self.surface_rgb=sample
+            self.update()
+        self.surface_bar=bar['hwnd']
 
     def nativeEvent(self,event_type,message):
         if event_type in (b'windows_generic_MSG',b'windows_dispatcher_MSG'):

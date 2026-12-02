@@ -16,7 +16,7 @@ internal static class HardwareExtended {
         using(var search=new ManagementObjectSearcher(new ManagementScope(scope),new ObjectQuery(query),options))
         using(var rows=search.Get())foreach(ManagementObject row in rows)using(row)action(row);
     }
-    public static void Collect(HashSet<string> wanted,Action<string,double,string,string> put) {
+    public static void Collect(HashSet<string> wanted,HardwareFans.Channels channels,Action<string,double,string,string> put) {
         var supported=new HashSet<string>(new[]{"cpu_frequency","cpu_voltage","cpu_fan","cpu_pump","gpu_frequency","gpu_fan","gpu_memory","disk_temp","board_temp","case_temp","board_fan"});
         wanted=new HashSet<string>(wanted.Where(supported.Contains));
         if(wanted.Count==0)return;
@@ -57,21 +57,22 @@ internal static class HardwareExtended {
                 if(row["Value"]==null)return;
                 var id=Convert.ToString(row["Identifier"]).ToLowerInvariant();var name=Convert.ToString(row["Name"]);var label=name.ToLowerInvariant();var type=Convert.ToString(row["SensorType"]);
                 double value=Convert.ToDouble(row["Value"],CultureInfo.InvariantCulture);string key=null,title=null;
-                bool cpu=id.Contains("cpu/"),gpu=id.Contains("gpu/");
+                bool cpu=id.Contains("cpu/"),gpu=HardwareFans.GpuSensor(id);
                 if(type=="Clock" && (label.Contains("core") || label=="gpu")) {if(cpu){key="cpu_frequency";title="CPU 频率";}else if(gpu){key="gpu_frequency";title="GPU 频率";}}
                 if(type=="Voltage" && (cpu || label.Contains("cpu") || label.Contains("vcore"))){key="cpu_voltage";title="CPU 电压";}
                 if(type=="Fan") {
-                    key=HardwareFans.MonitorMetric(id,name);
-                    if(key!=null)title=HardwareFans.Labels[key];
+                    channels.Add(provider,id,name,value);
+                    return;
                 }
                 if(type=="Load" && gpu && (label.Contains("memory") || label.Contains("vram"))){key="gpu_memory";title="显存占用";}
                 if(type=="Temperature") {
+                    if(wanted.Contains("board_temp")) channels.AddTemperature(provider,id,name,value);
                     if(id.Contains("hdd/") || id.Contains("nvme/") || id.Contains("ssd/")){key="disk_temp";title="磁盘温度";}
-                    else if(label.Contains("motherboard") || label.Contains("mainboard") || label=="system"){key="board_temp";title="主板温度";}
                     else if(label.Contains("chassis") || label.Contains("case") || label.Contains("ambient")){key="case_temp";title="机箱温度";}
                 }
                 if(key!=null && wanted.Contains(key))put(key,value,provider+" · "+name,title);
             });
-        }catch(Exception){}
+            if (wanted.Any(HardwareFans.Labels.ContainsKey)) channels.status[provider]="查询完成";
+        }catch(Exception ex){if (wanted.Any(HardwareFans.Labels.ContainsKey)) channels.status[provider]=ex.GetType().Name;}
     }
 }

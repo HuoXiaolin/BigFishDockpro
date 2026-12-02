@@ -198,11 +198,11 @@ internal static class Program
             try { await Prices.RefreshAsync(force: refreshPrices, cancellation: cancellation); } catch (Exception) { }
             if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
             var columns = DashboardUsage.Columns(Settings, snapshots);
-            (ResetCreditReading? Credits, string Plan) codexAccount = (null, "");
+            (ResetCreditReading? Credits, string Plan, DateTimeOffset? PeriodEnd, string AccountKey) codexAccount = (null, "", null, "");
             if (columns.FirstOrDefault(c => c.Entry.Id == ProviderId.Codex) is { } codex)
                 codexAccount = await CodexResetCredits.ReadAsync(cancellation, !codex.Quota.LiveQuota || string.IsNullOrWhiteSpace(codex.Quota.Plan));
             if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
-            Emit(new { type = "ai", at = DateTimeOffset.Now, providers = columns.Select(c => Provider(c, DateTime.Today, codexAccount.Credits, codexAccount.Plan)).ToArray() });
+            Emit(new { type = "ai", at = DateTimeOffset.Now, providers = columns.Select(c => Provider(c, DateTime.Today, codexAccount.Credits, codexAccount.Plan, codexAccount.PeriodEnd, codexAccount.AccountKey)).ToArray() });
         }
         catch (OperationCanceledException) { }
         catch (OutOfMemoryException)
@@ -215,7 +215,7 @@ internal static class Program
         finally { Busy = false; }
     }
 
-    static object Provider(DashboardColumn c, DateTime today, ResetCreditReading? resetCredits = null, string codexPlan = "")
+    static object Provider(DashboardColumn c, DateTime today, ResetCreditReading? resetCredits = null, string codexPlan = "", DateTimeOffset? subscriptionEndsAt = null, string accountKey = "")
     {
         object Summary(IEnumerable<TokenEntry> entries)
         {
@@ -232,6 +232,8 @@ internal static class Program
         return new { id = c.Entry.Id.ToString(), name = c.Entry.Name, plan, status = c.Quota.StatusLabel, note = c.Quota.Status,
             stale, quotaAt = c.Quota.QuotaTime, quotaDayStart, source = c.Quota.Source, usageNote = c.Usage.UsageNote, usageAvailable = c.Usage.UsageAvailable, usageComplete = c.Usage.UsageComplete, historyStart = c.Usage.UsageStart?.ToString("yyyy-MM-dd"), allHistory = AllHistory,
             resetCredits = isCodex ? resetCredits : null,
+            subscriptionEndsAt = isCodex && subscriptionEndsAt > DateTimeOffset.UtcNow ? subscriptionEndsAt?.ToUniversalTime() : null,
+            subscriptionAccountKey = isCodex ? accountKey : null,
             quotas = c.Quota.Metrics.Select(m => new { id = m.Id, label = m.Label, window = m.Window, kind = m.Kind.ToString().ToLowerInvariant(), percent = m.UsedPercent, value = m.ValueText, reset = m.ResetAt, detail = m.Description }),
             today = Summary(c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date == today)), week = Summary(c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date >= today.AddDays(-6))),
             hours = c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date >= today.AddDays(-1)).GroupBy(t => t.Time.LocalDateTime.ToString("yyyy-MM-dd'T'HH")).Select(g => new { date = g.Key, summary = Summary(g) }).ToArray(),

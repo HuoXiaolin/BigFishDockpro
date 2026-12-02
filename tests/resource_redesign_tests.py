@@ -414,7 +414,7 @@ def run(api,runtime,app,output,checks):
             assert [call.args for call in sound.call_args_list]==[('quota',),('quota',)]
         providers = fixtures()
         now = datetime.now().astimezone()
-        providers[0].update(plan='prolite', resetCredits=dict(available=2, status='ok',
+        providers[0].update(plan='prolite', subscriptionEndsAt=(now+timedelta(days=23)).isoformat(), resetCredits=dict(available=2, status='ok',
             expiries=[(now+timedelta(days=18)).isoformat(),(now+timedelta(days=19)).isoformat()]))
         providers[0]['quotas'][0]['reset'] = (now+timedelta(days=6,hours=23)).isoformat()
         bridge.accept(dict(type='ai',at='2026-11-07T12:00:00+08:00',providers=providers));bridge.alert_until=0
@@ -442,6 +442,7 @@ def run(api,runtime,app,output,checks):
         assert ('61%', quota_color(61, True)) in painted
         assert ('100%', quota_color(100, True)) in painted
         assert 'Pro 100' in {value for value, _ in painted}
+        assert {'本期订阅到期',(now+timedelta(days=23)).strftime('%Y-%m-%d %H:%M')} <= {value for value,_ in painted}
         assert len(w.ai_view.summary.reset_buttons) == 1
         assert all(provider_plan_name(dict(id='Codex',plan=code)) == label for code,label in (
             ('free','Free'),('go','Go'),('plus','Plus'),('prolite','Pro 100'),('pro','Pro 200'),('promax','Pro 500'),

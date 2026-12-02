@@ -3,7 +3,7 @@ from weakref import proxy
 from component_settings import section
 from PyQt5.QtCore import Qt, QRectF, QSignalBlocker, QUrl
 from PyQt5.QtGui import QColor, QDesktopServices, QPainter
-from PyQt5.QtWidgets import (QWidget,QDialog,QStackedWidget,QFrame,QLabel,QPushButton,QLineEdit,QColorDialog,QScrollArea,
+from PyQt5.QtWidgets import (QWidget,QDialog,QStackedWidget,QFrame,QLabel,QPushButton,QLineEdit,QColorDialog,QScrollArea,QDoubleSpinBox,
                              QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QListWidget,QListWidgetItem,
                              QAbstractItemView,QSizePolicy)
 from appearance_presets import BACKDROP_MODES,COLOR_MODES,material_choices
@@ -15,23 +15,21 @@ from resource_options import (CAPSULE_PAGES,CAPSULE_TASKBAR_POSITIONS,COMPACT_BA
                               DESKTOP_COMPONENTS,FACE_SWITCH_RANGE,PLACED_COMPONENTS,REMINDER_OPTIONS,clean_weather_thresholds,component_location)
 from resource_quota import TRAY_PERIODS, provider_plan_name, tray_label, tray_metric_options
 from resource_device_picker import DevicePicker
-from resource_options import DEVICE_ALERTS, DEVICE_SOURCES, HALO_COLOR_MODES, HALO_SPEEDS, MAIL_INTERVAL_RANGE, MONITOR_DEVICES, RUNNER_ANIMALS, RUNNER_METRICS, RUNNER_SPEEDS, clean_halo_color
+from resource_options import DEVICE_ALERTS, DEVICE_PALETTES, DEVICE_SOURCES, INFO_REMINDERS, INFO_WIDTH_RANGE, HALO_COLOR_MODES, HALO_SPEEDS, MAIL_INTERVAL_RANGE, MONITOR_DEVICES, RUNNER_ANIMALS, RUNNER_METRICS, RUNNER_SPEEDS, clean_halo_color
 from settings_design import NumericControl,SettingsNavigation
 from resource_options import ALMANAC_CATEGORIES, CAPSULE_CONTENT_SCALE_RANGE, COMPACT_ROTATE_INTERVAL_RANGE, COMPACT_ZONES, ZONE_ROTATION_KEYS
 from ui_style import AlignedMenu,SettingsHeader,ModernComboBox,ModernSpinBox,ModernCheckBox,ColorSwatch,THEME_COLORS,button
 
 
-from settings_sections import CAPSULE_SECTIONS, FACE, SIZE, STATUS, MUSIC, MAIL, NEWS
+from settings_sections import CAPSULE_SECTIONS, FACE, SIZE, STATUS, MUSIC, MAIL, NEWS, CALIBRATION, READOUT_NAMES
+from resource_options import HOST_FAN_ROLES, RATE_BANDS, RESOURCE_GROUPS
 
 PAGE_NAMES = tuple(row[1] for row in sorted(row for _, rows in CAPSULE_SECTIONS for row in rows))
 COMPACT_GROUPS = (
-    ('性能与流量', ('cpu','gpu','memory','disk_activity','network','fps','traffic')),
+    *RESOURCE_GROUPS[:4],
     ('电脑状态', COMPACT_STATUS),
     ('专注与日程', tuple(COMPACT_ROUTINES)),
     ('内容', tuple(COMPACT_CONTENT)),
-    ('CPU 传感器', ('cpu_temp','cpu_power','cpu_frequency','cpu_voltage','cpu_fan','cpu_pump')),
-    ('GPU 传感器', ('gpu_temp','gpu_power','gpu_frequency','gpu_fan','gpu_memory')),
-    ('主板与机箱', ('disk_temp','board_temp','case_temp','board_fan')),
 )
 PLACEMENT_GROUPS = (
     ('监控与媒体', ('resources','ai','music','traffic')),
@@ -40,22 +38,58 @@ PLACEMENT_GROUPS = (
 )
 
 
+class FanPicker(ModernComboBox):
+    def __init__(self,service,selected,role=None):
+        super().__init__()
+        self.service=service
+        self.role=role
+        self.fill(selected)
+
+    def fill(self,selected):
+        from resource_fans import choices
+        sensors=self.service.sensors
+        with QSignalBlocker(self):
+            self.clear()
+            if self.role:
+                board=self.role=='board_temp'
+                inventory=getattr(sensors,'board_temperatures' if board else 'fan_inventory',[])
+                options=[('自动识别','')]
+                for item in sorted(inventory,key=lambda c:(c['value']<=0,c['id'])):
+                    if not board and item.get('role')=='gpu_fan':continue
+                    unit='°C' if board else 'RPM'
+                    name=item['name']+(f" [{item['controller']}]" if item.get('controller') else '')
+                    options.append((f"{name} · {item['value']:g} {unit} · {item['id']}",item['id']))
+                if selected and selected not in dict((key,label) for label,key in options):
+                    options.append(('已选通道（当前未读到） · '+selected,selected))
+            else:options=choices(sensors.values if sensors else {},selected)
+            for label,key in options:
+                self.addItem(label,key)
+            self.setCurrentIndex(max(0,self.findData(selected)))
+
+    def showPopup(self):
+        self.fill(self.currentData())
+        super().showPopup()
+
+
 class BadgeFillPreview(QWidget):
-    def __init__(self, field):
+    def __init__(self, field, palette='classic', devices=False):
         super().__init__()
         self.field=field
+        self.scheme=palette
+        self.devices=devices
         self.setFixedHeight(38)
         self.setAccessibleName('浅色和深色背景下的徽标与小方块预览')
-        field.valueChanged.connect(lambda _:self.update())
+        if isinstance(field,ModernSpinBox):field.valueChanged.connect(lambda _:self.update())
+        if isinstance(palette,ModernComboBox):palette.currentIndexChanged.connect(lambda _:self.update())
 
     def paintEvent(self,event):
-        from capsule_indicators import ACTIVE_INK, draw_symbol
+        from capsule_indicators import device_ink, draw_symbol
         from compact_colors import badge_fill, on_badge, text_ink
         from resource_compact import paint_badge_lines, text
         from resource_pomodoro_view import reminder_icon, reminder_ink
         p=QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        scale=min(self.height()/38,self.width()/240)
+        scale=min(self.height()/38,self.width()/(276 if self.devices else 240))
         if scale<=0:return
         p.scale(scale,scale)
         width=(self.width()/scale-6)/2
@@ -63,22 +97,31 @@ class BadgeFillPreview(QWidget):
         for i,(label,base,ink) in enumerate((('浅色','#eaf0f6','#243544'),('深色','#323547','#eff3f8'))):
             bounds=QRectF(i*(width+6),1,width,height-2)
             p.setPen(Qt.NoPen);p.setBrush(QColor(base));p.drawRoundedRect(bounds,7,7)
-            left=bounds.left()+max(2,(width-115)/2)
+            left=bounds.left()+max(2,(width-(132 if self.devices else 115))/2)
             text(p,QRectF(left,1,28,bounds.height()),label,ink,10)
             badge=QRectF(left+30,(height-24)/2,54,24)
             box=QRectF(badge.right()+4,badge.top(),24,24)
             colors=dict(light=i==0,ink=ink,muted=ink,background_rgb=QColor(base).getRgb()[:3],
-                        badge_strength=self.field.value())
-            for rect,accent,radius in ((badge,reminder_ink('almanac',i==0),7),(box,ACTIVE_INK['bluetooth_link'][i],5)):
+                        badge_strength=self.field.value() if isinstance(self.field,ModernSpinBox) else self.field)
+            palette=self.scheme.currentData() if isinstance(self.scheme,ModernComboBox) else self.scheme
+            if self.devices:
+                tiles=[(QRectF(left+29+j*25,box.top(),22,24),kind,value) for j,(kind,value) in enumerate(
+                    (('bluetooth_link',True),('network_link',True),('microphone',True),('brightness',75)))]
+            else:
+                tiles=[(badge,'almanac',None),(box,'bluetooth_link',True)]
+            for rect,kind,value in tiles:
+                accent=reminder_ink(kind,i==0) if kind=='almanac' else device_ink(kind,palette,i==0)
+                radius=7 if kind=='almanac' else 5
                 fill=badge_fill(accent,colors)
                 local=on_badge(colors,fill)
                 color=text_ink(accent,local)
                 p.setPen(Qt.NoPen);p.setBrush(fill);p.drawRoundedRect(rect,radius,radius)
-                if rect==badge:
+                if kind=='almanac':
                     reminder_icon(p,rect.adjusted(4,5,-37,-5),'almanac',color)
                     paint_badge_lines(p,rect.adjusted(20,0,-2,0),'大雪','10天',local['muted'],color)
                 else:
-                    draw_symbol(p,rect,'bluetooth_link',True,QColor(color))
+                    p.setBrush(Qt.NoBrush)
+                    draw_symbol(p,rect,kind,value,QColor(color))
         p.end()
 
 
@@ -104,21 +147,24 @@ class ResourceOptions(QDialog):
         2: ('compact_fields',),
         3: ('ai_fields',),
         4: ('custom_fields',),
-        5: ('limit_fields',),
+        CALIBRATION: ('limit_fields','rate_fields'),
+        READOUT_NAMES: ('readout_names',),
         7: ('weather_threshold_fields',),
         8: ('location_fields', 'location_fades'),
     }
     field_pages=[
         {'resource_enabled','resource_auto_hide','resource_layer','resource_fold','resource_delay','resource_open_page','resource_click_through','resource_expand_mode',
          'resource_capsule_taskbar','resource_capsule_taskbar_position','resource_idle_fade'},
-        {'resource_taskbar','resource_task_threshold','resource_task_music','resource_task_music_colorful','resource_taskbar_position','resource_taskbar_layer','resource_task_font','resource_taskbar_click_through'},
+        {'resource_taskbar','resource_task_threshold','resource_task_music','resource_task_music_colorful','resource_taskbar_position','resource_taskbar_layer','resource_task_font','resource_taskbar_click_through','resource_task_readout_mode','resource_task_rotate_interval'},
         {'resource_clock','resource_clock_format','resource_clock_weekday','resource_clock_lunar','resource_clock_festival',
-         'resource_weather_compact','resource_compact_ai','resource_compact_music'},
+         'resource_weather_compact','resource_compact_ai','resource_compact_music','resource_compact_readout_mode',
+         *('resource_info_'+option+'_'+kind for kind in INFO_REMINDERS for option in ('auto','width'))},
         {'resource_ai','resource_ai_tray','resource_ai_tray_mode','resource_ai_tray_provider','resource_ai_tray_metric','resource_quota_alert'},
         {'resource_halo','resource_halo_speed','resource_halo_color_mode','resource_halo_mono_color','resource_background','resource_backdrop_mode','resource_content_mode','resource_palette','resource_card_transparency','resource_badge_strength'},
-        {'resource_'+key for key in METRICS}|{'resource_threshold','resource_interval','resource_bt_tray','resource_hide_unavailable', *MONITOR_DEVICES.values()},
+        {'resource_'+key for key in METRICS}|{'resource_interval','resource_bt_tray','resource_hide_unavailable','resource_fan_channel', *MONITOR_DEVICES.values(),
+                                              *('resource_'+role+'_sensor' for role in (*HOST_FAN_ROLES,'board_temp'))},
         {'resource_geometry_locked','resource_edge_snap','resource_edge_hide','resource_app_fold','resource_peer_snap','resource_liquid'},
-        {'resource_weather','resource_weather_days','resource_air_source','resource_weather_location','resource_weather_alert_sound'},
+        {'resource_weather','resource_weather_days','resource_weather_warning_hours','resource_air_source','resource_weather_location','resource_weather_alert_sound'},
         set(),
         {'resource_pomodoro','resource_agenda','resource_alert_agenda','resource_alert_focus','resource_alert_water','resource_alert_almanac','resource_reminder_sound',
          'resource_alert_stopwatch','resource_alert_alarm','resource_almanac_interval',*('resource_almanac_'+k for k in ALMANAC_CATEGORIES)},
@@ -126,10 +172,12 @@ class ResourceOptions(QDialog):
          'resource_runner_enabled','resource_runner_animal','resource_runner_speed','resource_runner_metric','resource_runner_device'},
         {'resource_compact_auto_width','resource_compact_width','resource_compact_height','resource_compact_badge_height','resource_content_scale','resource_expanded_width','resource_expanded_height',
          'resource_compact_density','resource_compact_rings','resource_compact_rotate_interval',*ZONE_ROTATION_KEYS.values()},
-        {'resource_alert_battery','resource_alert_weather', *('resource_alert_'+key for key in DEVICE_ALERTS)},
+        {'resource_alert_battery','resource_alert_weather','resource_device_palette', *('resource_alert_'+key for key in DEVICE_ALERTS)},
         {'resource_music','resource_lyrics','resource_music_text','resource_equalizer'},
         {'resource_mail','resource_mail_notifications','resource_alert_mail_code','resource_mail_interval','resource_mail_icon'},
         {'resource_news'},
+        {'resource_threshold','resource_auto_calibrate'},
+        set(),
     ]
 
     def ensure_page(self,index):
@@ -149,10 +197,14 @@ class ResourceOptions(QDialog):
                         widget.select(value)
                     elif isinstance(widget, DevicePicker):
                         widget.select_device(value)
+                    elif isinstance(widget, FanPicker):
+                        widget.fill(value)
                     elif isinstance(widget, ModernComboBox):
                         widget.setCurrentIndex(max(0, widget.findData(value)))
                     elif isinstance(widget, QLineEdit):
                         widget.setText(value)
+                    elif isinstance(widget,QDoubleSpinBox):
+                        widget.setValue(value)
                     elif isinstance(widget, ModernSpinBox):
                         widget.setValue(value)
                         widget.sync_steps()
@@ -165,9 +217,16 @@ class ResourceOptions(QDialog):
                 self.color.setText(draft['text'])
                 self.custom_box.setVisible(self.fields['resource_background'].currentData()=='custom')
                 self.sync_halo_fields()
+            elif index == CALIBRATION:
+                self.sync_limit_labels(self.fields['resource_auto_calibrate'].isChecked())
+            elif index == 1:
+                from resource_options import TASK_DEVICE_TYPES
+                self.task_device_button.setEnabled(any(self.task_fields[k].isChecked() for k in TASK_DEVICE_TYPES))
             elif index == 2:
                 for field in ('format','weekday','lunar','festival'):
                     self.fields['resource_clock_'+field].setEnabled(self.fields['resource_clock'].isChecked())
+                for kind in INFO_REMINDERS:
+                    self.fields['resource_info_width_'+kind].setDisabled(self.fields['resource_info_auto_'+kind].isChecked())
             elif index == FACE:
                 self.sync_runner_fields()
                 self.fields['resource_face_switch_minutes'].setEnabled(self.fields['resource_face_auto_switch'].isChecked())
@@ -196,11 +255,17 @@ class ResourceOptions(QDialog):
     def value(widget):
         if isinstance(widget, ModernComboBox):
             return widget.currentData()
-        if isinstance(widget, ModernSpinBox):
+        if isinstance(widget, (ModernSpinBox,QDoubleSpinBox)):
             return widget.value()
         if isinstance(widget, QLineEdit):
             return widget.text().strip()
         return widget.isChecked()
+
+    def sync_limit_labels(self,enabled):
+        from hardware_calibration import REFERENCE_MAX
+        for key in REFERENCE_MAX:
+            field=self.limit_fields[key]
+            field.setSpecialValueText(field.property('automaticLimitText') if enabled else '未设置')
 
     def snapshot_page(self, index):
         stores = {'fields': {key: self.value(self.fields[key]) for key in self.field_pages[index] if key in self.fields}}
@@ -315,7 +380,7 @@ class ResourceOptions(QDialog):
             store[key]=field;return field
         def spin(form,key,title,low,high,value,store):
             field=ModernSpinBox();field.setRange(low,high);field.setValue(value);field.setAccessibleName(title)
-            form.addRow(title,field);store[key]=field
+            form.addRow(title,field);store[key]=field;return field
         def hardware_picker(form, key, title, metric):
             field = DevicePicker(self.service, metric, cfg[key])
             field.setAccessibleName(title)
@@ -323,6 +388,17 @@ class ResourceOptions(QDialog):
             self.fields[key] = field
         def check(title,on):
             field=ModernCheckBox(title);field.setChecked(on);return field
+
+        def metric_groups(layout,enabled,store,prefix=''):
+            for title,keys in RESOURCE_GROUPS:
+                items=[k for k in keys if k in enabled]
+                if not items:continue
+                heading=QLabel(title);heading.setProperty('role','group-title');layout.addWidget(heading)
+                grid=QGridLayout();layout.addLayout(grid)
+                for i,key in enumerate(items):
+                    field=check(METRICS[key],enabled[key])
+                    store[prefix+key]=field;grid.addWidget(field,i//3,i%3)
+                for col in range(3):grid.setColumnStretch(col,1)
 
         def build_0():
             layout=page(0)
@@ -361,7 +437,8 @@ class ResourceOptions(QDialog):
             from resource_options import TASKBAR_LAYERS
             combo(placement_form,'resource_taskbar_layer','显示层级',[(title,key) for key,title in TASKBAR_LAYERS.items()],cfg['resource_taskbar_layer'],self.fields)
             combo(placement_form,'resource_taskbar_click_through','鼠标穿透',CHOICES,individual(cfg,'taskbar'),self.fields)
-            self.fields['resource_task_threshold']=check('文字阈值变色（关闭时跟随系统字体颜色）',cfg['resource_task_threshold']);bar.addWidget(self.fields['resource_task_threshold'])
+            self.fields['resource_task_threshold']=check('按阈值显示彩色读数',cfg['resource_task_threshold']);bar.addWidget(self.fields['resource_task_threshold'])
+            self.fields['resource_task_threshold'].setToolTip('实时上传用橙色，下载用蓝色。启用后，达到提示或警戒阈值的数值会变色。单位随背景调整明暗。')
             spin(placement_form,'resource_task_font','字体大小（像素）',2,24,cfg['resource_task_font'],self.fields)
             bar=section(layout,'音乐组件')
             self.fields['resource_task_music']=check('横向任务栏显示音乐（封面、控制与律动）',cfg['resource_task_music']);bar.addWidget(self.fields['resource_task_music'])
@@ -371,18 +448,42 @@ class ResourceOptions(QDialog):
                 field=check(title,key in cfg['resource_task_media_parts']);self.task_media_fields[key]=field;media_grid.addWidget(field,i//3,i%3)
             note=QLabel('可只保留频谱或封面图标；关闭的组件让出空间，全部取消则只显示资源读数。');note.setWordWrap(True);bar.addWidget(note)
             bar=section(layout,'任务栏读数')
-            controls=QGridLayout();bar.addLayout(controls)
-            for i,key in enumerate(TASK_METRICS):
-                field=check(METRICS[key],key in cfg['resource_task_metrics']);self.task_fields[key]=field;controls.addWidget(field,i//3,i%3)
-            bar.addWidget(button('选择硬件设备…', lambda: self.tabs.setCurrentIndex(5)))
+            form=QFormLayout();bar.addLayout(form)
+            combo(form,'resource_task_readout_mode','默认设备显示',[('常规读数','multi'),('同一指标轮换设备','single')],cfg['resource_task_readout_mode'],self.fields)
+            spin(form,'resource_task_rotate_interval','设备轮换间隔（秒）',*COMPACT_ROTATE_INTERVAL_RANGE,cfg['resource_task_rotate_interval'],self.fields)
+            metric_groups(bar,{k:k in cfg['resource_task_metrics'] for k in TASK_METRICS},self.task_fields)
+            chooser=button('配置各指标的固定设备或轮换范围…',self.edit_task_devices);bar.addWidget(chooser)
+            bar.addWidget(button('编辑读数英文名称…',lambda:self.tabs.setCurrentIndex(READOUT_NAMES)))
+            self.task_device_button=chooser
+            from resource_options import TASK_DEVICE_TYPES
+            choices=[self.task_fields[k] for k in TASK_DEVICE_TYPES]
+            def update_chooser():
+                chooser.setEnabled(any(field.isChecked() for field in choices))
+            for field in choices:field.toggled.connect(update_chooser)
+            update_chooser()
             bar.addWidget(button('监控列排序…', lambda: self.edit_order('resource_task_order', TASK_COLUMN_NAMES)))
             layout.addStretch()
 
         def build_2():
             layout=page(2)
+            info=section(layout,'文字提醒宽度')
+            form=QFormLayout();info.addLayout(form)
+            for kind,(title,_) in INFO_REMINDERS.items():
+                key='resource_info_width_'+kind
+                field=self.fields[key]=ModernSpinBox()
+                field.setRange(*INFO_WIDTH_RANGE);field.setValue(cfg[key]);field.setSuffix(' px')
+                field.setAccessibleName(title+'宽度上限')
+                auto_key='resource_info_auto_'+kind
+                auto=self.fields[auto_key]=check('自适应',cfg[auto_key])
+                auto.setAccessibleName(title+'自适应宽度')
+                auto.setToolTip('按同一行的剩余空间显示完整标题，空间不足时缩短。')
+                field.setDisabled(auto.isChecked());auto.toggled.connect(field.setDisabled)
+                row=QHBoxLayout();row.addWidget(field,1);row.addWidget(auto);form.addRow(title,row)
             readouts=section(layout,'收起时显示的项目')
+            form=QFormLayout();readouts.addLayout(form)
+            combo(form,'resource_compact_readout_mode','资源显示方式',[('单项轮换','single'),('多项并排','multi')],cfg['resource_compact_readout_mode'],self.fields)
             tools=QHBoxLayout()
-            hint=QLabel('勾选的性能与传感器读数共用一个「资源轮换」位置。');hint.setWordWrap(True)
+            hint=QLabel('资源读数共用一个排序位置。并排时空间不足可翻页。');hint.setWordWrap(True)
             tools.addWidget(hint,1)
             tools.addWidget(button('显示顺序…',self.edit_compact_order))
             readouts.addLayout(tools)
@@ -492,7 +593,8 @@ class ResourceOptions(QDialog):
             strength_control.setToolTip('数值越高，徽标与小方块的底色越浓。0% 为透明。')
             badge_form.addRow('底色强度（%）',strength_control)
             self.fields['resource_badge_strength']=strength
-            badge_section.addWidget(BadgeFillPreview(strength))
+            scheme=self.drafts.get(STATUS,{}).get('stores',{}).get('fields',{}).get('resource_device_palette',cfg['resource_device_palette'])
+            badge_section.addWidget(BadgeFillPreview(strength,scheme))
             style=section(layout,'图表颜色与光环')
             graph=QFormLayout();style.addLayout(graph)
             combo(graph,'resource_palette','图表配色',[('跟随整体','theme'),('活力原色','vivid'),('自定义','custom')],cfg['resource_palette'],self.fields)
@@ -525,26 +627,23 @@ class ResourceOptions(QDialog):
 
         def build_5():
             layout=page(5)
-            peripherals=section(layout,'外设电量')
-            for key,title in [('resource_bluetooth','在资源卡片和胶囊中显示蓝牙设备'),('resource_bt_tray','显示外设电量托盘图标')]:
-                self.fields[key]=check(title,cfg[key]);peripherals.addWidget(self.fields[key])
-            profiles=self.orders.get('resource_peripheral_profiles',cfg['resource_peripheral_profiles'])
-            device_row=QHBoxLayout()
-            count=QLabel(f'已添加 {len(profiles)} 台设备' if profiles else '尚未添加 2.4G 外设')
-            count.setWordWrap(True)
-            device_row.addWidget(count,1)
-            device_row.addWidget(button('管理 2.4G 设备…',lambda:self.edit_peripherals(count)))
-            peripherals.addLayout(device_row)
             readouts=section(layout,'资源读数')
             form=QFormLayout();readouts.addLayout(form)
             combo(form,'resource_interval','采样间隔',[(str(s)+' 秒',s) for s in (1,2,5)],cfg['resource_interval'],self.fields)
             self.fields['resource_hide_unavailable']=check('隐藏未提供读数的传感器',cfg['resource_hide_unavailable'])
             readouts.addWidget(self.fields['resource_hide_unavailable'])
-            grid=QGridLayout();readouts.addLayout(grid)
-            for i,(key,title) in enumerate((key,title) for key,title in METRICS.items() if key!='bluetooth'):
-                field=check(title,cfg['resource_'+key]);self.fields['resource_'+key]=field;grid.addWidget(field,i//3,i%3)
-            fan_hint=QLabel('CPU、GPU 和主板风扇仅在读到实际转速时显示。')
-            fan_hint.setWordWrap(True);readouts.addWidget(fan_hint)
+            metric_groups(readouts,{k:cfg['resource_'+k] for k in METRICS if k!='bluetooth'},self.fields,'resource_')
+            readouts.addWidget(button('编辑读数英文名称…',lambda:self.tabs.setCurrentIndex(READOUT_NAMES)))
+            devices = section(layout, '硬件与传感器')
+            fan_form=QFormLayout();devices.addLayout(fan_form)
+            picker=FanPicker(self.service,cfg['resource_fan_channel']);picker.setAccessibleName('风扇显示通道')
+            self.fields['resource_fan_channel']=picker;fan_form.addRow('风扇显示通道',picker)
+            for role,title in (('cpu_fan','CPU 风扇接线'),('cpu_pump','水泵接线'),('board_fan','机箱风扇接线'),('board_temp','主板温度测点')):
+                key='resource_'+role+'_sensor'
+                picker=FanPicker(self.service,cfg[key],role);picker.setAccessibleName(title)
+                self.fields[key]=picker;fan_form.addRow(title,picker)
+            fan_hint=QLabel('编号风扇按实测转速自动识别。知道主板接线时，可在上方指定对应测点。')
+            fan_hint.setWordWrap(True);devices.addWidget(fan_hint)
             from pawnio_setup import installed
             version = installed()
             driver = QHBoxLayout()
@@ -555,24 +654,63 @@ class ResourceOptions(QDialog):
                 hint = QLabel('监控继续显示可读取的数据。需要 PawnIO 时，可将离线安装包交给管理员。')
                 hint.setWordWrap(True)
                 readouts.addWidget(hint)
-            devices = section(layout, '硬件设备')
             form = QFormLayout();devices.addLayout(form)
             for key, title in (('gpu', 'GPU'), ('network', '网速'), ('disk_activity', '磁盘'), ('display', '显示器')):
                 hardware_picker(form, MONITOR_DEVICES[key], title, key)
-            hint = QLabel('灵动胶囊、桌面资源卡和任务栏监控共用此设置。自动显示最忙 GPU、最忙磁盘和已连接网卡汇总。指定设备后显示该设备的读数。')
+            hint = QLabel('胶囊、资源卡和任务栏共用设备选择。磁盘读写取同一块磁盘，网速可选已连接网卡汇总或最活跃网卡。')
             hint.setWordWrap(True);devices.addWidget(hint)
             note = QLabel('显示器选择用于亮度和桌面更新帧率。应用帧率按应用读取。')
             note.setWordWrap(True);devices.addWidget(note)
-            thresholds=section(layout,'阈值与颜色')
+            peripherals=section(layout,'外设电量')
+            for key,title in [('resource_bluetooth','在资源卡片和胶囊中显示蓝牙设备'),('resource_bt_tray','显示外设电量托盘图标')]:
+                self.fields[key]=check(title,cfg[key]);peripherals.addWidget(self.fields[key])
+            profiles=self.orders.get('resource_peripheral_profiles',cfg['resource_peripheral_profiles'])
+            device_row=QHBoxLayout()
+            count=QLabel(f'已添加 {len(profiles)} 台设备' if profiles else '尚未添加 2.4G 外设')
+            count.setWordWrap(True)
+            device_row.addWidget(count,1)
+            device_row.addWidget(button('管理 2.4G 设备…',lambda:self.edit_peripherals(count)))
+            peripherals.addLayout(device_row)
+            layout.addStretch()
+
+        def build_calibration():
+            from hardware_calibration import REFERENCE_MAX
+            from resource_status import default_limit
+            layout=page(CALIBRATION)
+            thresholds=section(layout,'读数字色')
             self.fields['resource_threshold']=check('按阈值改变读数颜色',cfg['resource_threshold'])
             thresholds.addWidget(self.fields['resource_threshold'])
-            tip=QLabel('达到上限的 60% 变黄，80% 变红。占用率上限为 100%，温度默认 100°C。其他读数的上限设为 0 时保持原色。')
+            tip=QLabel('胶囊和资源卡使用此开关。任务栏可在「任务栏监控」单独开启阈值字色。')
             tip.setWordWrap(True);thresholds.addWidget(tip)
-            limits_form=QFormLayout();thresholds.addLayout(limits_form)
-            from resource_status import default_limit
+            rates=section(layout,'网速与磁盘读写')
+            grid=QGridLayout();rates.addLayout(grid)
+            for i,title in enumerate(('速率','提示（MB/s）','警戒（MB/s）')):grid.addWidget(QLabel(title),0,i)
+            for i,(key,title) in enumerate((('net_down','网络下载'),('net_up','网络上传'),('disk_read','磁盘读取'),('disk_write','磁盘写入')),1):
+                grid.addWidget(QLabel(title),i,0)
+                for j,value in enumerate(cfg['resource_rate_bands'].get(key,RATE_BANDS[key])):
+                    field=QDoubleSpinBox();field.setRange(.01,100000);field.setDecimals(2);field.setValue(value)
+                    field.setAccessibleName(title+('提示阈值','警戒阈值')[j]);grid.addWidget(field,i,j+1)
+                    self.rate_fields[(key,j)]=field
+            hardware=section(layout,'硬件最大值')
+            automatic=check('根据实测峰值自动校准',cfg['resource_auto_calibrate'])
+            self.fields['resource_auto_calibrate']=automatic
+            hardware.addWidget(automatic)
+            hint=QLabel('手动上限优先。自动模式根据连续采样学习本机峰值，读数达到上限的 60% 变黄、80% 变红。')
+            hint.setWordWrap(True);hardware.addWidget(hint)
+            limits_form=QFormLayout();hardware.addLayout(limits_form)
+            peaks=getattr(self.service,'hardware_peaks',None)
+            for key in REFERENCE_MAX:
+                field=spin(limits_form,key,METRICS[key]+'（'+SENSOR_UNITS[key]+'）',0,100000,cfg['resource_limits'].get(key,0),self.limit_fields)
+                peak=peaks.values.get(peaks.scope(cfg,key)) if peaks else None
+                automatic_text=f'自动 · 实测峰值 {peak}' if peak else f'自动 · 参考值 {REFERENCE_MAX[key]}'
+                field.setProperty('automaticLimitText',automatic_text)
+                field.setSpecialValueText(automatic_text if automatic.isChecked() else '未设置')
+            automatic.toggled.connect(self.sync_limit_labels)
+            other=section(layout,'温度与电压上限')
+            limits_form=QFormLayout();other.addLayout(limits_form)
             for key,unit in SENSOR_UNITS.items():
-                if key=='gpu_memory':continue
-                spin(limits_form,key,METRICS[key]+'（'+unit+'）',0,100000,cfg['resource_limits'].get(key,default_limit(key)),self.limit_fields)
+                if key not in REFERENCE_MAX and key!='gpu_memory':
+                    spin(limits_form,key,METRICS[key]+'（'+unit+'）',0,100000,cfg['resource_limits'].get(key,default_limit(key)),self.limit_fields)
             layout.addStretch()
 
         def build_6():
@@ -604,6 +742,8 @@ class ResourceOptions(QDialog):
             daily.addWidget(QLabel('天气城市（最多 6 个，以逗号分隔）'))
             self.weather_cities=QLineEdit('，'.join(cfg['resource_weather_cities']));self.weather_cities.setAccessibleName('天气城市');daily.addWidget(self.weather_cities)
             weather_form=QFormLayout();daily.addLayout(weather_form)
+            spin(weather_form,'resource_weather_warning_hours','预警显示时长（小时）',1,168,cfg['resource_weather_warning_hours'],self.fields)
+            self.fields['resource_weather_warning_hours'].setToolTip('从发布或更新起计算。官方提前解除或到期时，提醒随之结束。')
             combo(weather_form,'resource_weather_days','天气范围',[('昨天、今天、明天',3),('未来一周（今天起 7 天）',7),('仅今天',1),('今天、明天',2),('今天起 4 天',4),('今天起 5 天',5),('今天起 6 天',6)],cfg['resource_weather_days'],self.fields)
             combo(weather_form,'resource_air_source','空气质量来源',[('Open-Meteo 自动','auto'),('CAMS 全球小时数据','cams'),('和风天气','qweather')],cfg['resource_air_source'],self.fields)
             from weather_connection import edit_connection
@@ -753,6 +893,10 @@ class ResourceOptions(QDialog):
             for key in ('resource_alert_battery','resource_alert_weather'):
                 self.fields[key]=check(REMINDER_OPTIONS[key],cfg[key]);compact.addWidget(self.fields[key])
             devices=section(layout,'键盘与设备状态')
+            form=QFormLayout();devices.addLayout(form)
+            palette=combo(form,'resource_device_palette','图标配色',[(v,k) for k,v in DEVICE_PALETTES.items()],cfg['resource_device_palette'],self.fields)
+            strength=self.drafts.get(4,{}).get('stores',{}).get('fields',{}).get('resource_badge_strength',cfg['resource_badge_strength'])
+            devices.addWidget(BadgeFillPreview(strength,palette,devices=True))
             note=QLabel('已选状态在收起时显示图标。状态变化时显示文字，5 秒后收回。')
             note.setWordWrap(True);devices.addWidget(note)
             for kind,title in DEVICE_ALERTS.items():
@@ -824,8 +968,26 @@ class ResourceOptions(QDialog):
             edit_links.toggled.connect(editor.setVisible)
             layout.addStretch()
 
+        def build_readout_names():
+            from resource_labels import LABEL_GROUPS,MAX_LABEL_LENGTH
+            layout=page(READOUT_NAMES)
+            hint=QLabel('任务栏和收起胶囊共用英文名称，展开后的资源页和流量页显示中文。留空使用默认缩写。')
+            hint.setWordWrap(True);layout.addWidget(hint)
+            for group,rows in LABEL_GROUPS:
+                grid=QGridLayout();section(layout,group).addLayout(grid)
+                for index,(key,title,default) in enumerate(rows):
+                    field=QLineEdit(cfg['resource_readout_labels'].get(key,''))
+                    field.setPlaceholderText(default);field.setMaxLength(MAX_LABEL_LENGTH)
+                    field.setClearButtonEnabled(True);field.setAccessibleName(title+'显示名称')
+                    label=QLabel(title);label.setBuddy(field)
+                    row,col=divmod(index,2)
+                    grid.addWidget(label,row,2*col);grid.addWidget(field,row,2*col+1)
+                    self.readout_names[key]=field
+                grid.setColumnStretch(1,1);grid.setColumnStretch(3,1)
+            layout.addStretch()
+
         self.builders=[build_0,build_1,build_2,build_3,build_4,build_5,build_6,build_7,build_8,build_9,
-                       build_face,build_size,build_status,build_music,build_mail,build_news]
+                       build_face,build_size,build_status,build_music,build_mail,build_news,build_calibration,build_readout_names]
         self.tabs.currentChanged.connect(self.show_page)
         self.nav.currentItemChanged.connect(self.navigate)
         self.service.ai_data_changed.connect(self.refresh_ai_tray_choices)
@@ -1000,6 +1162,20 @@ class ResourceOptions(QDialog):
         url=item.data(Qt.UserRole)
         if item.checkState()==Qt.Checked:self.news_disabled_feeds.discard(url)
         else:self.news_disabled_feeds.add(url)
+
+    def edit_task_devices(self):
+        from resource_options import TASK_DEVICE_TYPES
+        from taskbar_device_settings import TaskbarDeviceDialog
+        metrics=[k for k in TASK_DEVICE_TYPES if self.task_fields[k].isChecked()]
+        if not metrics:return
+        key='resource_task_devices'
+        dialog=TaskbarDeviceDialog(self,metrics,self.orders.get(key,self.baseline[key]))
+        try:
+            if dialog.exec_()==QDialog.Accepted:self.orders[key]=dialog.rules
+        finally:
+            self.service.task_edit_sensor=None
+            if not self.service.closed:self.service.sync_sensors(self.service.needs())
+            dialog.deleteLater()
 
     def edit_peripherals(self,count):
         from resource_peripheral_settings import PeripheralSettings
@@ -1176,10 +1352,27 @@ class ResourceOptions(QDialog):
             added.extend(key for key,option in COMPACT_CONTENT.items() if changes.get(option) and not self.baseline[option])
             if added:
                 changes['resource_compact_pinned']=list(dict.fromkeys([*pins,*added]))
-        if 5 in self.drafts:
+        if READOUT_NAMES in self.drafts:
+            from resource_labels import clean_labels
+            try:changes['resource_readout_labels']=clean_labels(self.drafts[READOUT_NAMES]['stores']['readout_names'],True)
+            except ValueError as error:self.status.setText(str(error));return False
+        if CALIBRATION in self.drafts:
             from resource_status import default_limit
-            thresholds=self.drafts[5]['stores']
-            changes['resource_limits']={k:value for k,value in thresholds['limit_fields'].items() if value!=default_limit(k)}
+            thresholds=self.drafts[CALIBRATION]['stores']
+            limits=dict(self.baseline['resource_limits'])
+            for k,value in thresholds['limit_fields'].items():
+                if value==default_limit(k):limits.pop(k,None)
+                else:limits[k]=value
+            changes['resource_limits']=limits
+            entries=thresholds['rate_fields']
+            bands={k:[entries[k,0],entries[k,1]] for k in RATE_BANDS}
+            if any(lo>=hi for lo,hi in bands.values()):
+                self.status.setText('速率警戒值须高于提示值。');return False
+            changes['resource_rate_bands']={k:v for k,v in bands.items() if tuple(v)!=RATE_BANDS[k]}
+        bound=[changes.get('resource_'+role+'_sensor',self.baseline['resource_'+role+'_sensor']) for role in HOST_FAN_ROLES]
+        bound=[v for v in bound if v]
+        if len(bound)!=len(set(bound)):
+            self.status.setText('CPU 风扇、水泵和机箱风扇须选择不同的硬件通道。');return False
         if len(changes.get('resource_ai_providers',[]))>7:self.status.setText('最多同时显示 7 个 AI 工具。');return False
         if changes.get('resource_ai_tray') and changes.get('resource_ai_tray_mode') == 'fixed':
             if not changes['resource_ai_tray_provider'] or not changes['resource_ai_tray_metric']:

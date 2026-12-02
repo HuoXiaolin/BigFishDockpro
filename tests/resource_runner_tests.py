@@ -504,8 +504,9 @@ def run(api, runtime, app, output, checks):
         assert service.latest['disk_activity'] == 34 and service.latest['network'] == (1024,2048)
         assert service.runners['capsule'].fps == 72 and service.runners['tray'].fps == 24
         assert [r[2] for r in display_values(service,False) if r[0]=='disk_activity'] == ['34%']
-        speed = next(pair for pair in columns(service) if pair[0] and pair[0][2] == 'network')
+        speed = next(pair for pair in columns(service) if pair[0] and pair[0][2] == 'net_up')
         assert (speed[0][1],speed[1][1]) == ('2K/s','1K/s')
+        assert (speed[0][3],speed[1][3]) == (2048,1024) and speed[1][2]=='net_down'
         service.accept_sample(common)
         assert not {'gpu','network','disk_activity'} & service.latest.keys()
         assert all(runner.fps == 0 and not runner.timer.isActive() for runner in service.runners.values())

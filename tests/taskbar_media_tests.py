@@ -5,6 +5,108 @@ from PyQt5.QtCore import Qt,QRect,QPointF,QEvent,QRectF
 from PyQt5.QtGui import QMouseEvent,QPixmap,QColor,QPainter
 
 
+def fullscreen_round_trip(runtime, app, bar, checks):
+    """A hidden Explorer bar keeps its verified monitor, page, and live collectors."""
+    from PyQt5.QtWidgets import QApplication
+    service = runtime.resources
+    strip = service.strip
+    place = strip.placement
+    cfg = service.cfg
+    cfg.update(resource_task_music=False, resource_task_metrics=['cpu','gpu','memory','network','fps'])
+    bar = dict(bar, screen=QApplication.primaryScreen().name())
+    slot = QRect(bar['rect'].left()+8, bar['rect'].top()+2, 82, bar['rect'].height()-4)
+    place.target = bar
+    place.accept(bar, place.ratio, slot)
+    service.sync()
+    service.accept_sample(dict(time=time.monotonic(), cpu=36, gpu=17, memory=(48.,8,16), network=(2048,1024)))
+    strip.grab()
+    assert strip.page_count >= 2
+    strip.page = 1
+    saved = (int(strip.winId()), strip.geometry(), strip.page, copy.deepcopy(strip.cells))
+    # Patch foreground detection and Explorer enumeration only. The real
+    # resource service, QWidget, sampler demand and placement logic are used.
+    with patch.object(runtime, 'auto_game', False), patch.object(runtime, 'game_active', False), \
+         patch.object(place, 'bars') as bars, patch.object(place, 'query') as query, \
+         patch('resource_taskbar.fullscreen_window') as cover, \
+         patch('resource_taskbar.same_monitor', side_effect=lambda hwnd, taskbar: hwnd in (11, 12) and taskbar==bar['hwnd']):
+        for layer in ('bottom','top'):
+            cfg['resource_taskbar_layer'] = layer
+            bars.return_value = [bar]
+            cover.return_value = 0
+            place.shell_changed()
+            for hwnd in (11, 12):
+                cover.return_value = hwnd
+                bars.return_value = [dict(bar, screen='another-display', hwnd=9)]
+                place.shell_changed()
+                runtime.auto_game = runtime.game_active = True
+                service.sync(fullscreen_transition=True)
+                place.accept_probe(bar, place.ratio, {'ok':True,'blocks':[[0,740,1366,784]]})
+                assert service.strip is strip and strip.isVisible() == (layer == 'top')
+                assert strip.monitoring() and {'cpu','memory','network'} <= service.active_keys()
+                assert place.slot == slot and place.target == bar and strip.page == 1
+            cover.return_value = 0
+            bars.return_value = [bar]
+            place.shell_changed()
+            runtime.auto_game = runtime.game_active = False
+            service.sync(fullscreen_transition=True)
+            strip.grab()
+            assert strip.isVisible() and service.strip is strip
+            assert (int(strip.winId()),strip.geometry(),strip.page,strip.cells) == saved
+            query.assert_not_called()
+        # Another display's fullscreen window leaves this monitor interactive.
+        cover.return_value = 13
+        place.shell_changed()
+        assert strip.isVisible() and not place.fullscreen
+        # Explorer really recreating the taskbar must trigger slot verification.
+        bars.return_value = [dict(bar, hwnd=99)]
+        place.shell_changed()
+        query.assert_called_once()
+    checks.append('Taskbar monitor preserves the native window, verified slot, selected page, readings and sampling demand across two fullscreen applications and return. Both layers, a second display and Explorer recreation checked.')
+
+
+def check_background_ink(strip,bar,output):
+    from background_contrast import contrast
+    from resource_status import value_shade, threshold
+    from taskbar_readout import readable_accent
+    dock=strip.service.runtime.dock
+    frames={int(strip.winId()):(2050,42,300,40),bar['hwnd']:(1800,40,1200,44)}
+    original=strip.geometry(),strip.cells,strip.surface_rgb,strip.surface_bar
+    try:
+        with patch.object(dock,'preview',False),patch.dict(strip.service.cfg,adaptive_text_material=True,
+                resource_task_font=14,resource_limits={}),patch('window_layers.client_frame',side_effect=frames.get), \
+                patch('window_layers.native') as native,patch('taskbar_surface.composed_samples') as sample:
+            native.return_value.WindowFromPoint.return_value=bar['hwnd']
+            native.return_value.GetAncestor.return_value=bar['hwnd']
+            strip.resize(300,40)
+            strip.cells=[(('CPU','50%','cpu',50,''),('GPU','65%','gpu',65,'')),
+                         (('内存','90%','memory',90,''),('↑','12K/s','net_up',12*1024,''))]
+            for label,rgb,ink in (('dark',(30,31,62),'#ffffff'),('light',(223,226,247),'#000000')):
+                light=label=='light'
+                sample.return_value=(rgb,)*18
+                strip.refresh_surface()
+                assert strip.surface_rgb==rgb
+                points=sample.call_args.args[0]
+                assert len(points)==18 and {y for x,y in points}=={41,82}
+                with patch.dict(strip.service.cfg,resource_task_threshold=False):
+                    plain=strip.grab().toImage()
+                    assert strip.foreground_ink==ink
+                shades=[threshold(n,100,light) for n in (50,65,90)]
+                shades.append(value_shade(strip.service,'net_up',12*1024,light))
+                colored=strip.grab().toImage()
+                pixels={colored.pixelColor(x,y).name() for x in range(colored.width()) for y in range(colored.height())
+                        if colored.pixelColor(x,y).alpha()>245}
+                for shade in shades:
+                    adapted=readable_accent(shade,rgb,light)
+                    assert contrast(rgb,adapted)>=4.5 and adapted in pixels,(label,shade,adapted)
+                assert colored!=plain and ink in pixels
+                canvas=QPixmap(colored.size());canvas.fill(QColor(*rgb));p=QPainter(canvas)
+                p.drawImage(0,0,colored);p.end()
+                assert canvas.save(str(output/f'taskbar-contrast-{label}.png'))
+    finally:
+        bounds,strip.cells,strip.surface_rgb,strip.surface_bar=original
+        strip.setGeometry(bounds)
+
+
 def run(api,runtime,app,output,checks):
     from resource_options import DEFAULTS
     from resource_taskbar import Placement,free_slot
@@ -128,7 +230,12 @@ def run(api,runtime,app,output,checks):
                 service.latest['memory']=(value,12,16);strip.refresh();img=strip.grab().toImage();images.append(img)
                 assert any(img.pixelColor(x,y).name()==threshold(value,100,strip.system_mode!=0) for x in range(img.width()) for y in range(img.height()))
             assert all(first!=second for first,second in zip(images,images[1:]))
+            check_background_ink(strip,bar,output)
+            from resource_display_mode_tests import check_taskbar
+            check_taskbar(strip,output)
+            checks.append('Taskbar metrics keep their slots during independent GPU and per-monitor FPS rotation. Fixed monitor, measured zero, missing and reconnected display, fullscreen pause and device selection dialog verified.')
             cfg.update(resource_task_threshold=False,resource_threshold=True,resource_task_music=True,resource_task_metrics=list(DEFAULTS['resource_task_metrics']))
+            service.sync();bridge=service.deck
             bridge.configure();bridge.accept(media);bridge.levels=[.2,.6,.9,.8,.5,.4,.3,.6]
             service.accept_sample(dict(time=time.monotonic(),memory=(76.2,12,16),network=(7*1024,995*1024)));strip.refresh()
             for mode,color in ((1,'#000000'),(0,'#ffffff')):
@@ -172,6 +279,7 @@ def run(api,runtime,app,output,checks):
             place.accept_probe(bar,place.ratio,{'ok':True,'blocks':[[0,740,1366,784]]})
             assert not strip.isVisible() and place.checked and place.slot is None
             place.check();assert strip.isVisible()
+            fullscreen_round_trip(runtime, app, bar, checks)
             cfg['resource_taskbar']=False;service.sync();assert not service.deck and not service.strip and not service.signature
         checks.append('Taskbar media: independent/persisted cover/title/controls/wave/progress including icon-only and spectrum-only; fixed left/center/right placement avoids blocked regions; press locks source/button and defers placement, first-click native handling and WindowFromPoint hit target; click/seek routing, 8/11/18/24 fonts centered vertically, 40–480 widths with safe paging, disabling media releases the shared helper. Simulated taskbar on a private desktop; no playback commands sent.')
         checks.append('Taskbar placement: transient or invalid probes keep the last slot, a verified full taskbar hides the readout, layer defaults to bottom and persists top, and overlapping topmost windows stay clickable without hiding the readout.')

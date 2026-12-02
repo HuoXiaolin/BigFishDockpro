@@ -104,6 +104,92 @@ def check_centering(window, app, output, checks):
     checks.append('The middle group stays at the exact geometric center of the full capsule with asymmetric wings, resizing and paging. Variable city labels and agenda center together; automatic width and 96px overflow preserve all items.')
 
 
+def check_title_and_device_options(window,app,output,checks):
+    from PyQt5.QtGui import QColor,QFont,QPainter,QPixmap
+    from capsule_indicators import ACTIVE_INK,device_ink
+    from capsule_order import badge_key
+    from resource_compact import info_width,plan
+    from resource_options import DEFAULTS, DEVICE_ALERTS, DEVICE_PALETTES, INFO_REMINDERS
+    from resource_settings import ResourceOptions,BadgeFillPreview,STATUS
+    service=window.service
+    cfg=service.cfg
+    caps={'agenda':74,'weather_notice':96,'mail_new':162}
+    fixtures=[('agenda','设备维护和项目进展审查会议'),('weather_notice','海上大风黄色预警及沿海区域影响'),
+              ('mail_new','项目进度更新与测试结果确认')]
+    reminders=[(kind,title*5) for kind,title in fixtures]
+    keys=[badge_key(kind,True) for kind,_ in reminders]
+    test_cfg={k:v for k,v in DEFAULTS.items() if k.startswith('resource_info_')}
+    test_cfg.update(resource_device_palette='classic',resource_fold='pill',resource_compact_auto_width=False,
+                    resource_face=False,resource_runner_enabled=False,resource_mail=False,resource_clock=True,
+                    resource_content_scale=100,resource_clock_format='seconds',resource_compact_order=[*keys,'clock'],
+                    resource_compact_zones=dict(zip(keys,['left','center','right'])),motion_enabled=False)
+    original=window.geometry()
+    try:
+        with patch.dict(cfg,test_cfg),patch.object(service,'set_options',side_effect=lambda **values:cfg.update(values) or True):
+            options=ResourceOptions(service)
+            try:
+                options.tabs.setCurrentIndex(2)
+                for kind,value in caps.items():
+                    field=options.fields['resource_info_width_'+kind]
+                    assert field.value()==INFO_REMINDERS[kind][1] and field.isEnabled()
+                    field.setValue(value)
+                options.fields['resource_info_auto_agenda'].setChecked(True)
+                options.tabs.setCurrentIndex(STATUS)
+                palette=options.fields['resource_device_palette']
+                assert palette.currentData()=='classic' and palette.count()==3
+                preview=options.tabs.widget(STATUS).findChild(BadgeFillPreview)
+                assert preview is not None
+                preview.setFixedSize(352,38)
+                sheet=QPixmap(448,3*46);sheet.fill(QColor('#f6f8fa'))
+                painter=QPainter(sheet);painter.setPen(QColor('#2c3846'))
+                font=QFont();font.setPixelSize(14);painter.setFont(font)
+                images=[]
+                try:
+                    for n,(key,name) in enumerate(DEVICE_PALETTES.items()):
+                        palette.setCurrentIndex(palette.findData(key));frame=preview.grab()
+                        images.append(frame.toImage())
+                        painter.drawText(QRect(12,n*46,78,46),Qt.AlignVCenter,name)
+                        painter.drawPixmap(QRect(90,n*46+4,352,38),frame)
+                        for kind in DEVICE_ALERTS:
+                            light,dark=(device_ink(kind,key,side) for side in (True,False))
+                            assert light!=dark
+                            if key=='classic':assert (light,dark)==ACTIVE_INK[kind]
+                finally:painter.end()
+                assert all(a!=b for i,a in enumerate(images) for b in images[i+1:])
+                assert sheet.save(str(output/'compact-device-palettes.png'))
+                options.tabs.setCurrentIndex(2)
+                assert options.fields['resource_info_auto_agenda'].isChecked()
+                assert not options.fields['resource_info_width_agenda'].isEnabled()
+                assert options.commit() and cfg['resource_device_palette']=='berry'
+                assert all(cfg['resource_info_width_'+k]==v for k,v in caps.items())
+            finally:
+                options.close();options.deleteLater()
+            assert info_width(cfg,'weather_notice','雨 · 明天有雨') is None
+            for kind in ('quota_notice','mail_code','brightness','almanac'):
+                assert info_width(cfg,kind,'测试') is None
+            with patch('resource_compact.grouped_values',return_value={}), \
+                    patch('resource_compact.compact_badges',return_value=(reminders,3)), \
+                    patch('resource_compact.status_values',return_value=[]),patch.object(service,'indicators',None):
+                def measure(width):
+                    window.resize(width,35);window._compact_cache=window._compact_surface=None
+                    items=plan(window,width)['positions']
+                    assert all(a.x+a.width+3<=b.x for a,b in zip(items.values(),list(items.values())[1:]))
+                    middle=items[keys[1]]
+                    assert abs(middle.x+middle.width/2-width/2)<.01
+                    return {k:p.width for k,p in items.items()}
+                cfg['resource_info_auto_agenda']=False
+                fixed=measure(720)
+                assert all(fixed[key]==caps[kind] for key,(kind,_) in zip(keys,reminders)),fixed
+                for kind in caps:cfg['resource_info_auto_'+kind]=True
+                small,wide=measure(380),measure(580)
+                assert all(wide[k]>small[k] for k in keys) and wide['clock']==small['clock'],(small,wide)
+                reminders[0]=('agenda','会面')
+                assert measure(580)[keys[0]]==measure(720)[keys[0]]
+    finally:
+        window.setGeometry(original);window._compact_cache=window._compact_surface=None
+    checks.append('Three device palettes render distinct light and dark previews for the nine device states. Independent logical pixel limits and adaptive title sharing preserve central alignment, short titles and the clock.')
+
+
 def check_other_badges(window, app, output, checks):
     from PyQt5.QtGui import QImage, QPainter
     from capsule_indicators import draw_symbol
@@ -196,7 +282,7 @@ def check_other_badges(window, app, output, checks):
                             assert set(bounds)=={kind for kind,_ in batch}
                             assert list(bounds.values())==[call.args[1] for call in paints.call_args_list]
                             assert all(rect.width()==rect.height() and bounds[kind].contains(rect)
-                                       for _,rect,kind,_ in (call.args for call in icons.call_args_list))
+                                       for _,rect,kind,*_ in (call.args for call in icons.call_args_list))
                             sizes={key:rect.size() for key,rect in bounds.items()}
                             assert previous is None or previous==sizes,(shape,width,previous,sizes)
                             previous=sizes

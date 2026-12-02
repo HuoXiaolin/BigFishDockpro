@@ -105,3 +105,37 @@ def composed_samples(points):
 def composed_color(points):
     colors = composed_samples(points)
     return tuple(map(median, zip(*colors))) if colors else None
+
+
+def readout_surface(widget, bar):
+    """Sample the clear margins of this strip on its own taskbar, in native pixels."""
+    from background_contrast import majority_surface, wallpaper_color
+    from window_layers import client_frame, native
+    hwnd = int(widget.winId())
+    frame, shell = client_frame(hwnd), client_frame(bar['hwnd'])
+    if not frame or not shell:
+        return None
+    cfg = widget.service.cfg
+    if not cfg.get('adaptive_text_material', True) and cfg.get('taskbar_mode','system') != 'system':
+        rgb = wallpaper_color(widget, widget.rect(), allow_fallback=True)
+        if rgb is not None:
+            return tuple(round(v) for v in rgb)
+    x,y,w,h = frame
+    bx,by,bw,bh = shell
+    horizontal = bw >= bh
+    along,span = (x,w) if horizontal else (y,h)
+    across,size = (y,h) if horizontal else (x,w)
+    start,length = (by,bh) if horizontal else (bx,bw)
+    if across+size <= start or across >= start+length:
+        return None
+    rails = (max(start,across-1), min(start+length-1,across+size))
+    user = native()
+    points = []
+    for i in range(9):
+        pos = along + min(span-1, (2*i+1)*span//18)
+        for edge in rails:
+            point = (pos,edge) if horizontal else (edge,pos)
+            hit = user.WindowFromPoint(wintypes.POINT(*point))
+            if hit and user.GetAncestor(hit,2) in (hwnd,bar['hwnd']):
+                points.append(point)
+    return majority_surface(composed_samples(points) or ()) if len(points)>=5 else None

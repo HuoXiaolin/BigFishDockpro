@@ -167,7 +167,10 @@ def configured_items(cfg):
     if (cfg['resource_ai'] or cfg['resource_ai_tray']) and cfg['resource_quota_alert']:
         enabled.add('alert_quota')
     enabled.update(device_key(key) for key in DEVICE_ALERTS if cfg['resource_alert_'+key])
-    return {key:NAMES[key] for key in display_order(cfg) if key in enabled}
+    names={key:NAMES[key] for key in display_order(cfg) if key in enabled}
+    if 'resources' in names and cfg.get('resource_compact_readout_mode')=='multi':
+        names['resources']='资源读数（并排）'
+    return names
 
 
 def merge_visible(order, visible):

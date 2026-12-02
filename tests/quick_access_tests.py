@@ -124,6 +124,46 @@ def catalog_filter(root, checks):
     checks.append('App Search keeps one valid local or registered packaged launcher and filters stale links, book/document and web shortcuts, folders, scripts, installers, runtime dependencies and uninstall-only icons.')
 
 
+def system_catalog(root, checks):
+    from app_catalog import common_windows_tools, launch_identity, merge_items
+    from app_quick_catalog import APPS_FOLDER, assemble, matches, words
+
+    source = Path(os.environ['WINDIR'], 'System32', 'where.exe')
+    windows = Path(root, 'Quick Search Windows')
+    system = windows / 'System32'
+    system.mkdir(parents=True)
+    for path in (windows/'explorer.exe', system/'control.exe', system/'mmc.exe', system/'perfmon.exe', system/'resmon.exe'):
+        shutil.copyfile(source, path)
+    console = system/'compmgmt.msc'
+    console.touch()
+    console_link = dict(name='Computer Management', path=str(system/'mmc.exe'), arguments=f'/s "{console}"')
+    settings_id = 'windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel'
+    shell = {'apps': [{'Name': 'Settings', 'AppID': settings_id}]}
+    rows = [console_link, dict(name='Control Panel', path=str(system/'control.exe')),
+            dict(name='Computer Management', path=str(console), arguments='/s'),
+            dict(name='Resource Monitor', path=str(system/'perfmon.exe'), arguments='/res'),
+            dict(name='My Folder', path=str(windows/'explorer.exe'), arguments='/select,notes.txt'),
+            dict(name='Settings subpage', path='ms-settings:display'), dict(name='Downloads', path='shell:Downloads')]
+    with patch.dict(os.environ, WINDIR=str(windows)), patch('app_quick_catalog.registered_shell_command', return_value=True):
+        result = assemble(rows, shell, [], lambda: False)
+        apps = {row['_identity']: row for row in result}
+        assert len(apps) == len(result) == 5, [row['name'] for row in result]
+        control = apps['windows', 'control']
+        assert control['_elevated'] and control['_directory'] == str(system)
+        assert all(matches(control['_search'], words(query)) for query in ('控制面板', 'Control Panel', 'control.exe'))
+        assert matches(apps['windows','compmgmt']['_search'], words('compmgmt.msc'))
+        assert launch_identity(console_link) == launch_identity(str(console)) == ('windows', 'compmgmt')
+        assert apps['windows','settings']['path'] == APPS_FOLDER + settings_id
+        assert launch_identity('ms-settings:') == apps['windows','settings']['_identity']
+        shell_pin = next(row for row in common_windows_tools() if row['name'] == '控制面板')
+        assert merge_items([shell_pin], [control])[1:] == (0, 1, 0)
+        fallback = assemble([], {}, [], lambda: False)
+        assert next(row for row in fallback if row['name'] == 'Windows 设置')['path'] == 'ms-settings:'
+        with patch('app_quick_catalog.registered_shell_command', return_value=False):
+            assert 'Windows 设置' not in [row['name'] for row in assemble([], {}, [], lambda: False)]
+    checks.append('App Search verifies native system tools, finds Control Panel by name or command, merges existing Shell pins, MMC and packaged aliases, and omits absent tools, folders and unregistered protocols.')
+
+
 def app_search(api, runtime, app, root, output, checks):
     from app_quick_catalog import assemble, search_form
     from desktop_panel_tests import wait_for
@@ -133,6 +173,7 @@ def app_search(api, runtime, app, root, output, checks):
     dock = runtime.dock
     cfg = dock.cfg
     catalog_filter(root, checks)
+    system_catalog(root, checks)
     rows = []
     installs = []
     for name, filename, date in [('Photo Toolkit', 'photo.exe', 20261130000000),
@@ -268,6 +309,15 @@ def app_search(api, runtime, app, root, output, checks):
                 assert launch.call_count==1, (grid.isVisible(),grid.isEnabled(),grid.updatesEnabled(),grid.viewport().updatesEnabled(),
                                                grid.viewport().isVisible(),grid.viewport().geometry(),point,grid.currentRow(),popup.geometry())
                 assert not popup.isVisible()
+            click(app, dock, button)
+            wait_for(app, popup.isVisible)
+            popup.scanned(assemble([], {}, [], lambda: False))
+            popup.query.setText('Control Panel')
+            assert [grid.item(i).text() for i in range(grid.count())] == ['控制面板']
+            popup.query.setText('控制面板')
+            with patch.object(dock, 'launch', return_value=True) as launch:
+                popup.query.returnPressed.emit()
+                assert launch.call_args.args[0]['_identity'] == ('windows', 'control') and not popup.isVisible()
             checks.append('Dock app search: optional button, Windows install-date ordering, fuzzy English and Chinese filtering, native launch click closes the popup, pin/unpin preserves files, location and elevation route correctly.')
             checks.append('App Search closes on another window receiving focus, keeps the sorting popup and app context menu interactive, and reopens from the Dock.')
     finally:

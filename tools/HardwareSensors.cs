@@ -12,6 +12,7 @@ internal static class HardwareSensors {
         public double value {get;set;}
         public string source {get;set;}
         public string label {get;set;}
+        public List<HardwareFans.Channel> channels {get;set;}
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -72,7 +73,7 @@ internal static class HardwareSensors {
         } finally { Marshal.FreeHGlobal(buffer); D3DKMTCloseAdapter(ref adapter.handle); }
     }
 
-    static void DriverTemperature(Dictionary<string,Value> data,HashSet<string> wanted,ulong? target) {
+    static void DriverTemperature(Dictionary<string,Value> data,HashSet<string> wanted,ulong? target,HardwareFans.Channels fans) {
         var args=new EnumAdapters();
         if(D3DKMTEnumAdapters2(ref args)!=0 || args.count<1 || args.count>64) return;
         int stride=Marshal.SizeOf(typeof(Adapter));
@@ -90,7 +91,11 @@ internal static class HardwareSensors {
                         var reading=(Perf)Marshal.PtrToStructure(buffer,typeof(Perf));
                         if(wanted.Contains("gpu_temp"))Put(data,"gpu_temp",reading.tempC10/10.0,"Windows 显卡驱动 · GPU "+i,"GPU 温度");
                         if(wanted.Contains("gpu_frequency") && reading.frequency>0)Put(data,"gpu_frequency",reading.frequency/1000000.0,"Windows 显卡驱动 · GPU "+i,"GPU 频率");
-                        if(wanted.Contains("gpu_fan") && reading.rpm>0)Put(data,"gpu_fan",reading.rpm,"Windows 显卡驱动 · GPU "+i,"GPU 风扇");
+                        if(wanted.Contains("gpu_fan") && reading.rpm>0) {
+                            var address=PciAddress(((ulong)(uint)dev.high<<32)|dev.low);
+                            string id=address.HasValue?String.Format("pci:{0}.{1}.{2}",address.Value.bus,address.Value.device,address.Value.function):"adapter:"+i;
+                            fans.Add("Windows 显卡驱动",id,"GPU "+i,reading.rpm,"gpu_fan");
+                        }
                     }
                 } finally {if(dev.handle!=0)D3DKMTCloseAdapter(ref dev.handle);}
             }
@@ -225,10 +230,41 @@ internal static class HardwareSensors {
         }
     }
 
-    public static object Read(string options,ulong? gpu=null,uint? disk=null,string display=null,string instance=null) {
+    static Dictionary<string,Dictionary<string,Value>> TaskDevices(Dictionary<string,Dictionary<string,string>> requests) {
+        var result=new Dictionary<string,Dictionary<string,Value>>();
+        var metrics=new HashSet<string>(new[]{"gpu_temp","gpu_frequency","gpu_memory","gpu_power","disk_temp"});
+        var devices=requests.Where(r=>metrics.Contains(r.Key) && r.Value!=null)
+            .SelectMany(r=>r.Value.Select(d=>new {metric=r.Key,id=d.Key,number=d.Value}))
+            .GroupBy(d=>d.id);
+        foreach(var device in devices) {
+            var row=new Dictionary<string,Value>();
+            var keys=new HashSet<string>(device.Select(d=>d.metric));
+            ulong number;
+            if(!UInt64.TryParse(device.First().number,out number))continue;
+            if(device.Key.StartsWith("gpu:",StringComparison.Ordinal)) {
+                if(keys.Contains("gpu_temp") || keys.Contains("gpu_frequency"))
+                    try {DriverTemperature(row,keys,number,null);} catch(ExternalException) {}
+                if(keys.Any(key=>!row.ContainsKey(key)))
+                    try {Nvidia(row,keys.Contains("gpu_temp") && !row.ContainsKey("gpu_temp"),keys.Contains("gpu_power"),keys,number);}
+                    catch(DllNotFoundException) {} catch(EntryPointNotFoundException) {} catch(BadImageFormatException) {} catch(ExternalException) {}
+            } else if(device.Key.StartsWith("disk:",StringComparison.Ordinal) && keys.Contains("disk_temp") && number<=UInt32.MaxValue) {
+                try {DiskTemperature(row,(uint)number);} catch(ExternalException) {}
+            }
+            foreach(var value in row) {
+                if(!result.ContainsKey(value.Key))result[value.Key]=new Dictionary<string,Value>();
+                result[value.Key][device.Key]=value.Value;
+            }
+        }
+        return result;
+    }
+
+    public static object Read(string options,ulong? gpu=null,uint? disk=null,string display=null,string instance=null,HardwareFans.Preferences preferences=null) {
         var wanted=new HashSet<string>(options.Split(','));
         var data=new Dictionary<string,Value>();
-        if(wanted.Contains("gpu_temp") || wanted.Contains("gpu_frequency") || wanted.Contains("gpu_fan"))try{DriverTemperature(data,wanted,gpu);}catch(Exception){}
+        var fanChannels=new HardwareFans.Channels();
+        if(preferences!=null) fanChannels.preferences=preferences;
+        bool selectedGpuFan=gpu.HasValue && wanted.Contains("gpu_fan");
+        if(wanted.Contains("gpu_temp") || wanted.Contains("gpu_frequency") || wanted.Contains("gpu_fan"))try{DriverTemperature(data,wanted,gpu,fanChannels);}catch(Exception){}
         bool wantGpuTemp=wanted.Contains("gpu_temp") && !data.ContainsKey("gpu_temp");
         if(wantGpuTemp || wanted.Contains("gpu_power") || wanted.Contains("gpu_frequency") || wanted.Contains("gpu_memory"))try{Nvidia(data,wantGpuTemp,wanted.Contains("gpu_power"),wanted,gpu);}catch(Exception){}
         // Sources without a device identity can still provide the automatic readings.
@@ -255,9 +291,9 @@ internal static class HardwareSensors {
                 if(id.Contains("cpu/") && type=="Power" && missing.Contains("cpu_power") &&
                     (label.Contains("package") || label.Contains("ppt")))
                     Put(data,"cpu_power",value,provider+" · "+name,"CPU 封装功率");
-                if(id.Contains("gpu/") && type=="Temperature" && missing.Contains("gpu_temp") &&
+                if(HardwareFans.GpuSensor(id) && type=="Temperature" && missing.Contains("gpu_temp") &&
                     (label.Contains("core") || label=="gpu temperature"))Put(data,"gpu_temp",value,provider+" · "+name,"GPU 温度");
-                if(id.Contains("gpu/") && type=="Power" && missing.Contains("gpu_power") &&
+                if(HardwareFans.GpuSensor(id) && type=="Power" && missing.Contains("gpu_power") &&
                     (label.Contains("board") || label.Contains("package") || label.Contains("total")))
                     Put(data,"gpu_power",value,provider+" · "+name,label.Contains("board")?"GPU 板卡功率":"GPU 功率");
             });}catch(ManagementException){}catch(UnauthorizedAccessException){}catch(COMException){}
@@ -266,12 +302,36 @@ internal static class HardwareSensors {
             try {Query(@"root\wmi","SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature",row=>{
                 if(row["CurrentTemperature"]!=null)Put(data,"cpu_temp",Convert.ToDouble(row["CurrentTemperature"])/10.0-273.15,"ACPI 热区 · CPU 封装温度未提供","系统温区");
             });}catch(Exception){}
-        try{HardwareExtended.Collect(wanted,(key,value,source,label)=>Put(data,key,value,source,label));}catch(Exception){}
-        HardwareFans.Collect(wanted,(key,value,source,label)=>Put(data,key,value,source,label));
+        try{HardwareExtended.Collect(wanted,fanChannels,(key,value,source,label)=>Put(data,key,value,source,label));}catch(Exception){}
+        HardwareFans.Collect(wanted,fanChannels);
         var missingFans=new HashSet<string>(wanted.Where(key=>HardwareFans.Labels.ContainsKey(key) && !data.ContainsKey(key)));
-        try {HardwareFans.ReadMissing(missingFans,(key,value,source,label)=>Put(data,key,value,source,label));}
-        catch (Exception) { }
+        if(wanted.Contains("board_temp")) missingFans.Add("board_temp");
+        if (missingFans.Count>0) {
+            try {HardwareFans.ReadMissing(missingFans,fanChannels);fanChannels.status["LibreHardwareMonitor 内置"]="查询完成";}
+            catch (Exception ex) {fanChannels.status["LibreHardwareMonitor 内置"]=ex.GetBaseException().GetType().Name;}
+        }
+        var mappedFans=fanChannels.Resolve(selectedGpuFan);
+        foreach(var entry in mappedFans) {
+            if (!wanted.Contains(entry.Key) && !(selectedGpuFan && entry.Key=="gpu_fan")) continue;
+            var best=entry.Value.OrderByDescending(c=>c.value).First();
+            data[entry.Key]=new Value {value=best.value,label=HardwareFans.Labels[entry.Key],
+                source=best.source+" · "+best.name,channels=entry.Value};
+        }
         if(wanted.Contains("brightness"))try{Brightness(data,display,instance);}catch(Exception){}
+        if(wanted.Contains("board_temp")) {
+            var pin=fanChannels.preferences.boardTemperature;
+            var board=fanChannels.temperatures.Values.FirstOrDefault(c=>String.IsNullOrEmpty(pin)?c.role=="board_temp":c.id==pin);
+            if(board!=null) Put(data,"board_temp",board.value,board.source+" · "+board.name,"主板温度");
+        }
+        var taskDevices=fanChannels.preferences.taskDevices;
+        if(wanted.Contains("fan_diagnostics") || wanted.Contains("board_temp") || taskDevices!=null) {
+            var result=data.ToDictionary(pair=>pair.Key,pair=>(object)pair.Value);
+            if(taskDevices!=null) result["task_device_readings"]=TaskDevices(taskDevices);
+            if(wanted.Contains("fan_diagnostics")) result["fan_diagnostics"]=new {providers=fanChannels.status,unmatched=fanChannels.skipped,
+                channels=fanChannels.available.Take(96),assignments=mappedFans.SelectMany(pair=>pair.Value).Take(96).ToDictionary(c=>c.id,c=>c.role)};
+            if(wanted.Contains("board_temp")) result["board_temperature_channels"]=fanChannels.temperatures.Values.Take(96);
+            return result;
+        }
         return data;
     }
 }

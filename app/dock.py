@@ -867,6 +867,7 @@ class Dock(QWidget):
         self._sys_light = system_is_light()   # 缓存的系统深浅色状态
         self.label_below = False      # 名称是否画在玻璃条下方（贴屏幕顶部时为 True）
         self._hover_layout_pending = False
+        self._motion_parts = None
         self._split_flags = []
         self._logged_once = False
 
@@ -1108,6 +1109,7 @@ class Dock(QWidget):
 
     def _build_items(self):
         from app_catalog import entry_name
+        self._motion_parts = None
         previous={it["path"]:it for it in self.items if not it.get("sep")}
         self.items = []
         self.running = set()
@@ -1251,12 +1253,13 @@ class Dock(QWidget):
     def corner_radius(self):
         return max(8.0, min(self.bar_h() * self.corner_ratio(), self.bar_h() / 2.0))
 
-    def shape_segments(self):
+    def shape_segments(self, bar=None):
         """把玻璃背景按"隔断分隔符"切成若干段，返回 [(x_left, x_right), ...]。
 
         只有夹在两个图标中间的分隔符才会隔断；放在最左/最右的不生效。
         """
-        bar = self.bar_rect_f()
+        if bar is None:
+            bar = self.bar_rect_f()
         n = len(self.items)
         if n == 0 or not self.rects:
             return [(bar.left(), bar.right())]
@@ -1273,7 +1276,10 @@ class Dock(QWidget):
             start = c + gap_w / 2.0
         segs.append((start, bar.right()))
         # 太窄的段直接丢掉，避免画出怪东西
-        return [(a, b) for (a, b) in segs if b - a > 12.0]
+        ratio = self.devicePixelRatioF()
+        # Align the two lips of each gap to the display's physical pixel grid.
+        # Pointer and icon poses, including the moving crest, keep full precision.
+        return [(round(a*ratio)/ratio, round(b*ratio)/ratio) for a, b in segs if b - a > 12.0]
 
     def _one_shape(self, x_l, x_r, top0, bot):
         if x_r-x_l <= 2:
@@ -1283,13 +1289,16 @@ class Dock(QWidget):
                             self.mouse_smooth, self.wave_width, self.icon_size, height,
                             self.bump_down(), self.corner_n)
 
-    def shape_paths(self):
+    def shape_paths(self, bar=None, region=None):
         """整条玻璃的全部形状（隔断模式下会是好几段）。"""
-        bar = self.bar_rect_f()
+        if bar is None:
+            bar = self.bar_rect_f()
         top0 = bar.top()
         bot = bar.bottom()
         out = []
-        for (a, b) in self.shape_segments():
+        for (a, b) in self.shape_segments(bar):
+            if region is not None and not region.intersects(QRectF(a-2, 0, b-a+4, self.height()).toAlignedRect()):
+                continue
             pa = self._one_shape(a, b, top0, bot)
             if pa is not None:
                 out.append(pa)
@@ -1319,13 +1328,9 @@ class Dock(QWidget):
             cx = bar.left() + (bar.width() - self.extras.width() - w) / 2.0 + w / 2.0
             self.rects = [(cx, w, w, base_y, bool(self.items[0].get("sep")))]
             return
-        # 间距用固定公式算（和旧版一致）：图标的尺寸在动画中是连续的，
-        # 如果间距改成"剩余空间平摊"，间距就会跟着每帧变，
-        # 整排图标会一起左右轻微滑动，看起来就是"抽搐"。
-        gap = float(self.icon_size) * self.gap_ratio
+        base_gap = float(self.icon_size) * self.gap_ratio
         e = self.side_expand()
-        if n > 1:
-            gap += (2.0 * e) / (n - 1.0)     # 外扩的宽度平摊到各段间距上
+        gap = base_gap + 2.*e/(n-1)
         # 安全网：只有在真的放不下时才压缩（正常动画不会触发），
         # 保证图标永远不会排到玻璃条外面
         usable = bar.width() - self.pad_x * 2.0 - self.extras.width()
@@ -1335,12 +1340,29 @@ class Dock(QWidget):
             if need > 0 and need + gap * (n - 1.0) > usable:
                 k = max(0.0, (usable - gap * (n - 1.0)) / need)
                 widths = [w * k for w in widths]
+        # The lens already consumes most of the extra width. Allocate the
+        # remainder near the pointer: tiny changes in its neighbours must not
+        # shift every distant icon and glass divider on every input frame.
+        spare = max(0., (gap-base_gap)*(n-1))
+        focus = self.mouse_x if self.mouse_smooth < -9000 else self.mouse_smooth
+        local_gaps = None
+        if self.cfg['magnify'] and spare > 0 and focus > -9000:
+            reach = self.icon_size * 3.
+            edge = bar.left()+self.pad_x
+            weights = []
+            for width in widths[:-1]:
+                edge += width + base_gap
+                weight = max(0., 1.-((edge-base_gap*.5-focus)/reach)**2)
+                weights.append(weight*weight)
+            total = sum(weights)
+            if total:
+                local_gaps = [base_gap + spare*weight/total for weight in weights]
         x = bar.left() + self.pad_x
         out = []
         for i, it in enumerate(self.items):
             w = widths[i]
             out.append((x + w / 2.0, w, w, base_y, bool(it.get("sep"))))
-            x += w + gap
+            x += w + (local_gaps[i] if local_gaps and i < n-1 else gap)
         self.rects = out
 
     # ---------------- 位置 ----------------
@@ -1466,6 +1488,7 @@ class Dock(QWidget):
     # ---------------- 动画 ----------------
     def _tick(self):
         moving = False
+        layout_changed = False
         now = time.perf_counter()
         elapsed = min(.08, max(.001, now - getattr(self, '_motion_tick', now-.016)))
         self._motion_tick = now
@@ -1473,6 +1496,7 @@ class Dock(QWidget):
         # Resolve the latest pointer and the changing bar width together.
         delta = self.stretch_target - self.stretch
         if delta or self._hover_layout_pending:
+            layout_changed = bool(delta)
             if abs(delta) > .004:
                 self.stretch += delta * (1. - math.exp(-elapsed / .092))
             else:
@@ -1486,9 +1510,11 @@ class Dock(QWidget):
             if abs(d) > 0.4:
                 self.cur[i] += d * icon_step
                 moving = True
+                layout_changed = True
             elif self.cur[i] != self.tgt[i]:
                 self.cur[i] = self.tgt[i]
                 moving = True
+                layout_changed = True
         hovered = self.extras.hover or self.hover_index
         pressed = self.extras.pressed or self.pressed
         for key, feedback in self.icon_feedback.items():
@@ -1533,11 +1559,12 @@ class Dock(QWidget):
             moving = True
         else:
             self.label_alpha = lt
-        if moving:
+        if layout_changed:
             self._layout()
-        else:
+        if not moving:
             self.timer.stop()
-        self.update(self.repaint_rect())
+        from dock_damage import update_motion
+        update_motion(self)
 
     def _kick(self):
         if self.isVisible() and not self.timer.isActive():
@@ -1961,11 +1988,10 @@ class Dock(QWidget):
         p.setRenderHint(QPainter.TextAntialiasing, True)
 
         bar = self.bar_rect_f()
-        damage = QRectF(e.rect())
-        paths = (path for path in self.shape_paths()
-                 if damage.intersects(path.boundingRect().adjusted(-1,-1,1,1)))
+        damage = e.region()
         c = self.theme_colors()
-        self.paint_dock_surface(self, p, paths, bar, c)
+        from dock_surface_cache import paint_segments
+        paint_segments(self, p, damage, bar, c)
 
         # 悬停时的程序名称：默认画在最上方（图标、拉伸动画的上方），不挡任何东西；
         # 如果 Dock 贴着屏幕顶部，就改画在玻璃条下面，保证看得清。
@@ -2013,7 +2039,7 @@ class Dock(QWidget):
                 p.setBrush(QColor('#2789e5'))
                 p.drawRoundedRect(marker, 2, 2)
 
-        self.extras.paint(p,c)
+        self.extras.paint(p,c,damage)
         if not self.items:
             f = QFont("Microsoft YaHei UI", self.font_pt)
             p.setFont(f)
@@ -2028,7 +2054,7 @@ class Dock(QWidget):
             # A clock tick invalidates only the clock. Include the breathing
             # icon, marker and folder target before skipping a disjoint column.
             reach = .55*w + 5
-            if cx + reach < damage.left() or cx - reach > damage.right():
+            if not damage.intersects(QRectF(cx-reach,0,2*reach,self.height()).toAlignedRect()):
                 continue
             if self.rects[i][4] or it.get("sep"):
                 # 分隔符：一根居中的圆头细竖条，长度约为图标区的 44%
@@ -2224,6 +2250,8 @@ class Dock(QWidget):
         QTimer.singleShot(1000,self.apply_layer)
 
     def hideEvent(self, e):
+        self._motion_parts = None
+        self._shelf_cache = None
         self.proc_timer.stop()
         self.geo_timer.stop()
         self.timer.stop()

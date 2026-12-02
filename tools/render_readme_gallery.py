@@ -22,7 +22,6 @@ def run(output):
     from runtime_controller import RuntimeController
     from batch_import import BatchImporter,BatchDialog
     from ui_style import apply_theme,shutdown_ui
-    from desktop_clock import draw_clock
     from clock_appearance import normalize as clock_options
     from glass_capture import smooth_backdrop
     from desktop_catalog import CATEGORIES
@@ -72,56 +71,39 @@ def run(output):
         if glass and hasattr(widget,'backdrop'):widget.backdrop=backdrop(image,x,y,widget.width(),widget.height())
         widget.update();settle()
         p=QPainter(image);p.save();p.translate(x,y);QWidget.render(widget,p);p.restore();p.end()
-    def clock_on(image,x,y,width,height,style='orbit'):
-        settings=clock_options(dict(material='liquid',theme='light',color='#cee9fc',opacity=DEMO_OPACITY,blur=10,highlight=24,
-            font='Segoe UI',font_scale=110,text_color='#173049',auto_contrast=False,accent_color='#215585',font_weight=63,
-            bar_width=11,ring_width=11,corner_radius=22,work={'start':'08:30','end':'18:00'}))
-        settings['_now']=now
-        p=QPainter(image);draw_clock(p,QRectF(x,y,width,height),dock,settings,style,backdrop(image,x,y,width,height));p.end()
-    def shell_preview(search=False):
-        if not search:
-            case = ROOT/'artifacts/shell-native-test/start-crystal-light-72-auto'
-            report = case/'start-layout.json'
-            verified = json.loads(report.read_text()) if report.exists() else {}
-            scene = case/'start-layout.bmp' if verified.get('passed') and verified.get('account_aligned') else ROOT/'docs/screenshots/readme-start-menu.png'
-            image = QImage(str(scene))
-            if image.isNull():
-                raise ValueError('Missing verified native Start screenshot: '+str(scene))
-            save(image, 'readme-start-menu.png')
-            return
-        from shell_appearance_model import START_MENU_SIZE
-        width, height = START_MENU_SIZE
-        image=background(width+52,height+48)
-        painter=QPainter(image);painter.setRenderHint(QPainter.Antialiasing)
+    def clock_on(image, x, y, width, height, style='orbit'):
+        kind = 'calendar' if style == 'calendar_card' else 'clock'
+        clock = runtime.calendar if kind == 'calendar' else runtime.clock
+        settings = clock_options(dict(material='liquid',theme='light',color='#cee9fc',opacity=DEMO_OPACITY,
+            blur=10,highlight=24,font='Segoe UI',text_color='#173049',auto_contrast=False,accent_color='#215585',
+            corner_radius=22,work={'start':'08:30','end':'18:00'}))
+        cfg.update({kind+'_style':style,kind+'_enabled':True,kind+'_appearance':settings})
+        clock.sync()
+        widget_on(image, clock, x, y, (width,height))
+        clock.hide()
 
-        def box(x,y,w,h,r,fill,edge=None):
-            painter.setBrush(QColor(fill));painter.setPen(QColor(edge) if edge else Qt.NoPen)
-            painter.drawRoundedRect(QRectF(x,y,w,h),r,r)
-
-        def ink(value,x,y,w,h,size=14,center=False,glyph=False,weight=QFont.Normal,color='#173049'):
-            font=QFont('Segoe MDL2 Assets' if glyph else 'Microsoft YaHei UI')
-            font.setPixelSize(size);font.setWeight(weight)
-            painter.setFont(font);painter.setPen(QColor(color))
-            alignment=Qt.AlignVCenter|(Qt.AlignHCenter if center else Qt.AlignLeft)
-            painter.drawText(QRectF(x,y,w,h),alignment,value)
-
-        def app_tile(glyph,color,x,y,size):
-            box(x,y,size,size,8,color)
-            ink(glyph,x,y,size,size,round(size*.46),True,True,color='#ffffff')
-
-        glass_tint = f'#{round(DEMO_OPACITY*255/100):02x}f0faff'
-        box(26,24,width,height,18,glass_tint,'#aaffffff')
-        box(46,44,width-40,42,12,glass_tint,'#7aa2bf')
-        ink('\ue721',56,44,30,42,18,True,True)
-        ink('搜索应用、设置和文档',92,44,width-138,42,14,color='#36536a')
-        ink('推荐',48,108,280,34,16,weight=QFont.DemiBold)
-        for index,(glyph,title) in enumerate((('\ue737','检查更新'),('\ue713','显示设置'),
-            ('\ue702','网络和 Internet'),('\ue702','蓝牙和其他设备'),('\ue70b','主题和相关设置'))):
-            top=155+61*index
-            app_tile(glyph,'#2877a9',52,top+4,35)
-            ink(title,101,top,375,43,14)
-        painter.end()
-        save(image,'readme-windows-search.png')
+    def app_search_shot(dock, entries):
+        from app_catalog import launch_identity
+        from app_quick_catalog import assemble, search_form
+        from app_quick_search import AppSearchPopup
+        # Use public demo icons and the same verified system launchers as the real catalog.
+        rows = [dict(row, _identity=launch_identity(row), _installed=0, _search=search_form(row['name'])) for row in entries]
+        utilities = {'control', 'settings', 'explorer', 'taskmgr', 'devmgmt', 'diskmgmt', 'notepad', 'calculator'}
+        rows.extend(row for row in assemble([], {}, [], lambda: False) if row['_identity'][1] in utilities)
+        popup = AppSearchPopup(dock.extras)
+        popup.scanned(rows)
+        popup.reveal()
+        popup.resize(826, 334)
+        popup.layout().activate()
+        popup.layout_grid()
+        popup.grid.doItemsLayout()
+        for _ in range(4):
+            popup.load_visible_icons()
+        assert popup.grid.count()==len(rows) and popup.worker is None
+        scene=background(862,370)
+        widget_on(scene,popup,18,18)
+        save(scene,'readme-app-quick-search.png')
+        popup.dispose();popup.deleteLater()
 
     def component_previews(runtime, artwork):
         from daily_picture_card import DailyPictureCard
@@ -136,7 +118,7 @@ def run(output):
         service=runtime.resources
         assert service.set_options(resource_enabled=True,resource_auto_hide=False,resource_collapsed=False,
             resource_background='global',resource_card_transparency=DEMO_TRANSPARENCY,
-            resource_weather=True,resource_weather_days=7,resource_weather_cities=['天津'],
+            resource_weather=True,resource_weather_days=7,resource_weather_location=False,resource_weather_cities=['示例市 · 海岸区'],
             resource_traffic=True,resource_ai=True,resource_ai_tray=False,resource_app_traffic=True,
             resource_expanded_width=640,resource_expanded_height=430)
         window=service.window
@@ -147,17 +129,28 @@ def run(output):
             date=(now.date()+datetime.timedelta(days=delta)).isoformat()
             days.append(dict(date=date,high=high,low=low,code=code,rain=rain,condition=condition(code),
                 sunrise=f'{date}T06:45',sunset=f'{date}T17:09',daylight=37440))
-        weather=dict(name='天津',temperature=13,code=2,condition='多云',days=days,humidity=62,wind=11,feels=12,
+        weather=dict(name='示例市 · 海岸区',temperature=13,code=2,condition='多云',days=days,humidity=62,wind=11,feels=12,
             hours=list(zip(('14:00','15:00','16:00','17:00','18:00','19:00'),(14,15,15,14,12,11))),
             utc_offset_seconds=28800,updated=now.timestamp(),sampled=now.replace(hour=13).isoformat(),
             air=dict(us_aqi=74,pm2_5=23,pm10=41,ozone=62,source='Open-Meteo',scale='US AQI'))
+        from weather_alerts import CMA
+        stamp=datetime.datetime.now().timestamp()
+        weather.update(warnings_checked=stamp, warning_source=CMA, warning_status='ready', warnings=[
+            dict(id=key,label=title,hazard=hazard,area='海岸区',issuer='示例市气象台',source=CMA,
+                 issued=stamp-1800,expires=None,rank=rank,symbol='',title=title,description='演示预警，供查看卡片样式。')
+            for key,title,hazard,rank in [('demo-sea','海上大风黄色预警','海上大风',2),('demo-ice','道路结冰蓝色预警','道路结冰',1)]])
         service.extras.weather=[weather]
         window.select_page('weather')
+        window.weather_view.refresh()
+        assert len(window.weather_view.warning_list.buttons)==2
+        window.weather_view.warning_list.buttons['demo-sea'].click()
         with patch('resource_extras_view.weather_time',return_value=now.replace(hour=15)):
-            shot(window,'readme-weather-detail.png',640,334)
+            shot(window,'readme-weather-detail.png',640,440)
 
         provider=fixtures()[0]
-        provider.update(plan='prolite')
+        provider.update(plan='prolite',subscriptionEndsAt=(now.astimezone()+datetime.timedelta(days=21)).isoformat(),
+                        resetCredits=dict(available=2,status='ok',expiries=[(now.astimezone()+datetime.timedelta(days=12)).isoformat()]))
+        provider['quotas'][0].update(label='每周额度',reset=(now.astimezone()+datetime.timedelta(days=3)).isoformat())
         summary=provider['days'][0]['summary']
         summary.update(cost=10.37,unpriced=2)
         day=now.date().isoformat()
@@ -165,14 +158,15 @@ def run(output):
                            for hour,cost in ((2,2.17),(8,1.20),(13,3.80),(19,3.20))]
         service.deck.accept(dict(type='ai',providers=[provider]))
         window.select_page('ai')
-        shot(window,'readme-ai-cost.png',640,484)
+        assert window.ai_view.summary.reset_buttons[0].subscription.value not in ('', '填写日期', '账户暂未提供')
+        shot(window,'readme-ai-cost.png',640,500)
 
         gib=2**30
         service.latest['traffic']=dict(day=(3*gib,800*2**20),month=(30*gib,8*gib),year=(300*gib,80*gib))
         live=[('示例浏览器',3600000,210000),('云盘同步',950000,1200000),('示例播放器',220000,8000)]
         with patch.object(service,'app_traffic_snapshot',return_value={'live':live}):
             window.select_page('traffic')
-            shot(window,'readme-traffic-cards.png',640,378)
+            shot(window,'readme-traffic-cards.png',640,448)
         window.hide()
 
         daily=DailyPictureCard(runtime)
@@ -197,7 +191,7 @@ def run(output):
             items=entries[:3]+[{'sep':True}]+entries[3:6]+[{'sep':True}]+entries[6:]
             cfg=copy.deepcopy(api.DEFAULT_CONFIG)
             cfg.update(items=items,icon_size=64,theme='light',theme_color='#b8dff5',dock_material='liquid',dock_highlight=36,transparency=DEMO_TRANSPARENCY,clear_background=False,glass=True,blur_px=9,
-                running_dots=False,hide_tray=True,check_updates_on_start=False,screen_corners=False,desktop_middle_toggle=False,
+                running_dots=False,hide_tray=True,check_updates_on_start=False,screen_corners=False,desktop_middle_toggle=False,dock_app_search=True,
                 panel_enabled=True,panels_visible=True,panel_auto_hide=False,panel_locked=False,panel_opacity=DEMO_OPACITY,panel_blur=10,panel_highlight=40,panel_theme='light',panel_material='liquid',
                 panel_color='#cee9fc',desktop_auto_sort=False,desktop_icon_mode='both',card_scale=100,settings_size='medium',card_design='aurora',
                 merged_panels=True,merge_initialized=True,merged_active='apps',merged_geometry=[100,100,740,370],merged_compact=False,merged_collapsed=False,
@@ -210,7 +204,11 @@ def run(output):
                 if key in icons:return icons[key]
                 if str(path).lower().endswith('.png') and Path(path).parent==root:return QPixmap(str(path))
                 return base_get(provider,path,pixels,*args,**kwargs)
-            with patch.object(api.IconProvider,'get',icon_get):
+            wallpaper=root/'public-background.png'
+            background(1152,648).save(str(wallpaper))
+            screen=app.primaryScreen().geometry()
+            with patch.object(api.IconProvider,'get',icon_get), patch('wallpaper_source._source_for_monitor',
+                    return_value=(str(wallpaper),4,QColor('#8dbde9'),screen,screen)):
                 dock=api.Dock(cfg,preview=True);tray=api.DockTray(dock);dock.tray=tray
                 tray.importer=BatchImporter(dock,tray,api.save_config)
                 runtime=tray.runtime=RuntimeController(dock,tray,api)
@@ -226,17 +224,8 @@ def run(output):
                         appearance_source='custom',appearance=dict(material='liquid',theme='light',opacity=DEMO_OPACITY,blur=10,highlight=26),
                         html=html,text=title,body_font_size=16,body_font_scale=1.0)
                     runtime.notes.flush();note=runtime.notes.windows[identity];note.loading=True;note.title.setText(title);note.editor.setHtml(html);note.loading=False;note.apply_style();notes.append(note)
-                # Desktop overview, close to the user's reference composition.
-                scene=background(1920,1080)
-                clock_on(scene,520,48,880,305)
-                widget_on(scene,notes[0],105,452,(315,295))
-                widget_on(scene,panel,480,396,(820,390))
-                clock_on(scene,1370,426,420,342,'calendar_card')
                 dock.resize(dock.total_size());dock._recalc(uniform=True)
-                widget_on(scene,dock,(1920-dock.width())//2,830,None)
-                save(scene,'readme-desktop.png')
-                shell_preview()
-                shell_preview(search=True)
+                app_search_shot(dock,entries)
                 scene=background(1440,230);widget_on(scene,dock,(1440-dock.width())//2,63)
                 save(scene,'readme-dock.png')
                 # Collections and a separate real thumbnail panel.
@@ -258,16 +247,21 @@ def run(output):
                 label(scene,600,560,'圆球收起',18);widget_on(scene,fold,620,610)
                 save(scene,'readme-panels.png')
                 component_previews(runtime,Path(image_rows[1]['path']))
-                # Notes retain native text layout, title controls and their three materials.
-                scene=background(1440,550)
-                for i,note in enumerate(notes):
-                    widget_on(scene,note,65+i*460,90,(390,350))
+                # The tabs belong to one real note window.
+                scene=background(540,392)
+                widget_on(scene,notes[-1],22,22,(496,348))
                 save(scene,'readme-notes.png')
                 scene=background(1440,900)
                 for title,x,y,w,h,style in [('时光进度',45,30,865,300,'orbit'),('独立日历',980,30,410,365,'calendar_card'),
                     ('现代数字',45,465,410,240,'digital'),('现代表盘',515,465,410,240,'analog'),('纵向时间',985,465,410,300,'stacked')]:
                     label(scene,x+8,y,title,19);clock_on(scene,x,y+58,w,h,style)
                 save(scene,'readme-clocks.png')
+                calendar=runtime.calendar
+                cfg.update(calendar_style='almanac',calendar_enabled=True)
+                calendar.sync()
+                calendar.view_day=datetime.date(2026,12,7);calendar.follow_today=False;calendar.place_controls()
+                scene=background(512,316);widget_on(scene,calendar,22,22,(468,272))
+                save(scene,'readme-calendar-almanac.png')
                 # Real settings and real quick grid, not hand-drawn UI replicas.
                 scene=background(1440,920);main=SettingsDialog(tray,api);main.reveal();main.resize(855,690);settle()
                 widget_on(scene,main,40,100,None,False)
@@ -283,7 +277,7 @@ def run(output):
                     scene=background(1440,820);label(scene,285,35,'批量管理 · 常用应用',22);widget_on(scene,dialog,285,100,(870,630),False)
                     save(scene,'readme-apps.png');dialog.reject();dialog.worker.wait(3000);dialog.worker.deleteLater();dialog.deleteLater()
                 runtime.close();runtime=None;dock.hide();dock.deleteLater();dock=None;settle()
-        (output/'result.json').write_text(json.dumps(dict(passed=True,images=generated,transparency=DEMO_TRANSPARENCY,source='native Qt components, illustrated shell layouts and original synthetic wallpaper',limits='documentation rendering only; no production configuration changes'),ensure_ascii=False,indent=2),encoding='utf-8')
+        (output/'result.json').write_text(json.dumps(dict(passed=True,images=generated,transparency=DEMO_TRANSPARENCY,source='isolated native Qt widgets, public icons, demo records and original wallpaper'),ensure_ascii=False,indent=2),encoding='utf-8')
     except Exception:
         import traceback
         (output/'result.json').write_text(json.dumps(dict(passed=False,error=traceback.format_exc()),ensure_ascii=False,indent=2),encoding='utf-8');raise

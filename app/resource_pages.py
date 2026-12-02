@@ -171,7 +171,7 @@ class TrafficView(QWidget):
         self.app_status.setVisible(bool(status))
 
     def refresh_totals(self):
-        self.summary.update()
+        self.summary.fit_cards()
         sync_note_controls(self.remarks, self.note, self.owner.colors)
         error = (self.owner.service.latest.get('traffic') or {}).get('error') or ''
         self.total_status.setText(error)
@@ -280,16 +280,73 @@ class TrafficHistory(QDialog):
 
 
 class TrafficReadout(QWidget):
-    gap=6
-    periods=(('day','今日','ice'),('month','本月','lavender'),('year','本年','mint'))
+    gap=7
+    periods=(('day','今日流量','ice'),('month','本月流量','lavender'),('year','本年流量','mint'))
 
     def __init__(self,window):
-        super().__init__();self.owner=window
+        super().__init__();self.owner=window;self._layout_key=None
         self.fit_cards()
 
     def fit_cards(self):
         self.columns=page_columns(self.owner)
-        self.setFixedHeight(65+self.gap+75 if self.columns==2 else 65+2*(53+self.gap))
+        data=self.owner.service.latest.get('traffic') or {}
+        readings=tuple(tuple(data[key]) if data.get(key) is not None else None for key,_,_ in self.periods)
+        signature=(self.width(),self.columns,self.font().key(),readings)
+        if signature==self._layout_key:
+            self.update()
+            return
+        self._layout_key=signature
+        self.cards=[]
+        top=0
+        for i,((_,title,tint),values) in enumerate(zip(self.periods,readings)):
+            paired=self.columns==2 and i>0
+            width=(self.width()-self.gap)/2 if paired else self.width()
+            x=(width+self.gap) if paired and i==2 else 0
+            y=self.cards[1][0].top() if paired and i==2 else top
+            total=amount(sum(values)) if values is not None else '—'
+            details=[(label,amount(values[j]) if values is not None else '—') for label,j in (('↑ 上传',1),('↓ 下载',0))]
+            card,lines=self.layout_period(x,y,width,title,total,details,23 if i==0 else 19,paired)
+            self.cards.append((card,tint,lines))
+            top=max(top,card.bottom()+self.gap)
+        self.setFixedHeight(round(top-self.gap))
+        self.update()
+
+    def layout_period(self,x,y,width,title,total,details,total_size,paired):
+        def metrics(size,bold):
+            font=QFont(self.font());font.setPixelSize(size)
+            font.setWeight(QFont.DemiBold if bold else QFont.Normal)
+            return QFontMetrics(font)
+
+        heading=metrics(12,True);number=metrics(total_size,True)
+        direction=metrics(11,False);detail=metrics(11,True)
+        title_h=max(18,heading.height()+2);total_h=max(26,number.height()+2)
+        row_h=max(17,direction.height()+2,detail.height()+2)
+        heading_block=title_h+3+total_h;detail_block=2*row_h+3
+        padding=14;inner=max(1,width-2*padding)
+        name_w=max(direction.horizontalAdvance(name) for name,_ in details)+2
+        val_w=max(detail.horizontalAdvance(v) for _,v in details)+2
+        detail_w=name_w+8+val_w
+        total_w=max(heading.horizontalAdvance(title),number.horizontalAdvance(total))+2
+        inline=not paired and inner>=total_w+12+detail_w
+        content_h=max(heading_block,detail_block) if inline else heading_block+8+detail_block
+        height=max(88,content_h+24)
+        left=x+padding
+        if inline:
+            title_y=y+(height-heading_block)/2
+            detail_y=y+(height-detail_block)/2
+            detail_x=left+max(total_w+12,min((width+self.gap)/2,inner-detail_w))
+            heading_w=detail_x-left-9
+        else:
+            title_y=y+12;detail_y=title_y+heading_block+8
+            detail_x=left;heading_w=inner
+        lines=[(QRectF(left,title_y,heading_w,title_h),title,'muted',12,True),
+               (QRectF(left,title_y+title_h+3,heading_w,total_h),total,'ink',total_size,True)]
+        for row,(label,value) in enumerate(details):
+            row_y=detail_y+row*(row_h+3)
+            lines.append((QRectF(detail_x,row_y,name_w,row_h),label,'muted',11,False))
+            value_x=detail_x+name_w+8
+            lines.append((QRectF(value_x,row_y,max(1,x+width-padding-value_x),row_h),value,'ink',11,True))
+        return QRectF(x,y,width,height),lines
 
     def resizeEvent(self,event):
         self.fit_cards()
@@ -299,26 +356,9 @@ class TrafficReadout(QWidget):
         c=self.owner.colors
         if not c:return
         p=QPainter(self);p.setRenderHints(QPainter.Antialiasing|QPainter.TextAntialiasing)
-        data=self.owner.service.latest.get('traffic') or {}
-        for i,(key,label,tint) in enumerate(self.periods):
-            paired=self.columns==2 and i>0
-            width=(self.width()-self.gap)/2 if paired else self.width()
-            height=65 if i==0 else 75 if paired else 53
-            x=(i-1)*(width+self.gap) if paired else 0
-            y=0 if i==0 else 65+self.gap+(0 if paired else (i-1)*(53+self.gap))
-            values=data.get(key)
-            paint_capsule_card(p,QRectF(x,y,width,height),c,tint,self.owner.background)
-            text(p,QRectF(x+11,y+5,width-22,16),label,c['muted'],11,True)
-            total=amount(sum(values)) if values is not None else '—'
-            text(p,QRectF(x+11,y+21,width-22 if paired else width/2-12,30),total,c['ink'],21 if i==0 else 17,True)
-            detail_x=x+10 if paired else x+width/2
-            detail_width=x+width-10-detail_x
-            detail_y=y+44 if paired else y+(15 if i==0 else 10)
-            for offset,(title,direction) in enumerate((('上传',1),('下载',0))):
-                top=detail_y+15*offset
-                text(p,QRectF(detail_x,top,detail_width,14),title,c['muted'],10)
-                text(p,QRectF(detail_x,top,detail_width,14),amount(values[direction]) if values is not None else '—',
-                     c['ink'],10,True,Qt.AlignRight)
+        for card,tint,lines in self.cards:
+            paint_capsule_card(p,card,c,tint,self.owner.background)
+            for area,label,ink,size,bold in lines:text(p,area,label,c[ink],size,bold)
 
 
 def reset_text(value, *, compact=False):

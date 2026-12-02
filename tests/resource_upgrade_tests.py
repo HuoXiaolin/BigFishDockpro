@@ -194,9 +194,11 @@ def run(api,runtime,root,app,output,checks):
             readings = w.sensor_columns
             assert set(SENSOR_UNITS) <= {key for key, *_ in readings.cells}
             assert (readings.cells[0][3].top() == readings.cells[1][3].top()) == (width>360), (width, readings.width(), readings.cells[:2])
+            value_starts={}
             for _, label, value, label_area, value_area in readings.cells:
                 assert label and '…' not in value and not label_area.intersects(value_area), (width,label,value,label_area,value_area)
                 assert QRectF(readings.rect()).contains(label_area.united(value_area))
+                assert value_starts.setdefault(label_area.left(),value_area.left())==value_area.left()
             w.scroll.verticalScrollBar().setValue(w.scroll.verticalScrollBar().maximum())
             app.processEvents();w.grab().save(str(output/f'resource-sensor-grid-{width}.png'))
         cfg['resource_expanded_width'], cfg['resource_expanded_height'] = expanded

@@ -85,6 +85,7 @@ class Placement(QObject):
         self.closed=False;self.process=None;self.waiting=None;self.checked=False;self.retry_at=0.;self.hook=None;self.callback=None;self.deferred=None
         self.request=None
         self.shell_missing=False;self.fullscreen=False
+        self.recheck_after_cover=False
         self.debounce=QTimer(self);self.debounce.setSingleShot(True);self.debounce.setInterval(600)
         self.debounce.timeout.connect(self.check);self.layout_changed.connect(self.schedule_check,Qt.QueuedConnection)
         self.shell_timer=QTimer(self);self.shell_timer.setInterval(2500);self.shell_timer.timeout.connect(self.shell_changed)
@@ -110,6 +111,9 @@ class Placement(QObject):
         anchor=self.anchor
         previous=getattr(self,'ratio',None);self.ratio=self.configured_ratio()
         bars=self.bars()
+        if self.keep_fullscreen_slot(bars, fullscreen_window()):
+            if previous != self.ratio:self.checked = False
+            return
         current=next((r for r in bars if r['screen']==anchor.get('screen')),bars[0] if bars else None)
         self.shell_missing=current is None
         self.fullscreen=bool(current and same_monitor(fullscreen_window(),current['hwnd']))
@@ -118,6 +122,27 @@ class Placement(QObject):
         if not self.shell_timer.isActive():self.shell_timer.start()
     def bars(self):
         return [] if self.window.service.runtime.dock.preview else taskbars()
+
+    def keep_fullscreen_slot(self, bars, cover):
+        # Explorer may briefly move or hide its bar during a fullscreen switch.
+        # The last verified slot still belongs to this monitor and shell window.
+        bar = self.slot_bar
+        if self.capsule or self.slot is None or not bar or bar != self.target:
+            return False
+        if self.anchor.get('screen') not in ('', None, bar['screen']):
+            return False
+        current = next((entry for entry in bars if entry['screen'] == bar['screen']), None)
+        if current and (current['hwnd'] != bar['hwnd'] or current['map'] != bar['map']):
+            return False
+        if not current and not any(s.name() == bar['screen'] for s in QApplication.screens()):
+            return False
+        if not same_monitor(cover, bar['hwnd']):
+            return False
+        self.fullscreen = True
+        self.shell_missing = current is None
+        if self.debounce.isActive():self.recheck_after_cover=True
+        self.debounce.stop()
+        return True
     def suppressed(self):
         if self.layer=='bottom':
             return self.shell_missing or self.fullscreen
@@ -130,30 +155,47 @@ class Placement(QObject):
         hidden=self.suppressed()
         anchor=self.anchor
         bars=self.bars()
+        cover=fullscreen_window()
+        if self.keep_fullscreen_slot(bars, cover):
+            if hidden != self.suppressed():self.window.reposition()
+            self.window.restore_input_layer(cover)
+            return
         screen=anchor.get('screen') or (self.slot_bar or {}).get('screen')
         bar=next((b for b in bars if b['screen']==screen),None)
+        retain = False
         if bar is None:
             # A fullscreen app can slide its taskbar offscreen. Keep the top
             # readout in the last checked slot on that display while it returns.
-            retain=(self.layer=='top' and self.slot_bar
+            retain=((self.layer=='top' or not self.capsule and self.fullscreen) and self.slot_bar
                     and self.slot_bar['screen']==screen and any(s.name()==screen for s in QApplication.screens()))
             if not retain:bar=bars[0] if bars else None
-        cover=fullscreen_window()
         self.shell_missing=bar is None
-        self.fullscreen=bool(bar and same_monitor(cover,bar['hwnd']))
+        if not retain:
+            self.fullscreen=bool(bar and same_monitor(cover,bar['hwnd']))
         if hidden!=self.suppressed():
-            self.window.placement_changed()
+            if not self.capsule and self.slot is not None and self.target == bar:
+                self.window.reposition()
+            else:
+                self.window.placement_changed()
             if self.closed:return
         if bar and not self.suppressed() and (self.target!=bar or not self.checked or (self.slot is None and time.monotonic()>=self.retry_at)):
             changed = self.target != bar
             self.target=bar;self.query(bar,self.ratio)
             if changed:self.window.reposition()
+        elif bar and not self.fullscreen and self.recheck_after_cover:
+            self.schedule_check()
+        if bar and not self.fullscreen:
+            self.recheck_after_cover = False
         self.window.restore_input_layer(cover)
     def schedule_check(self):
         if not self.closed:
+            if not self.capsule and self.slot is not None and self.fullscreen:
+                self.recheck_after_cover = True
+                return
             self.window.restore_input_layer()
             if not self.debounce.isActive():self.debounce.start()
     def check(self):
+        if not self.capsule and self.slot is not None and self.fullscreen:return
         if self.target and not self.proposal and not self.shell_missing and not self.suppressed():self.query(self.target,self.ratio)
     def query(self,bar,ratio):
         from probe_lifecycle import allowed, start as start_probe
@@ -184,6 +226,8 @@ class Placement(QObject):
         if not start_probe(process,binary('DesktopResourceProbe.exe'),['--taskbar',str(bar['hwnd'])]):
             self.process=None;deadline.stop();process.deleteLater()
     def accept_probe(self, bar, ratio, data):
+        if not self.capsule and self.slot is not None and self.target == self.slot_bar == bar and self.fullscreen:
+            return
         try:
             if not isinstance(data, dict) or data.get('ok') is not True:
                 raise ValueError('Taskbar controls unavailable')
@@ -207,6 +251,7 @@ class Placement(QObject):
     def accept(self,bar,ratio,slot):
         if self.window.press is not None:
             self.deferred=(bar,ratio,slot);return
+        same_slot = not self.capsule and self.target == self.slot_bar == bar and slot is not None and slot == self.slot
         proposal=self.proposal;self.proposal=False;self.slot=slot;self.slot_bar=bar if slot is not None else None
         self.checked=True
         if proposal and slot is not None:
@@ -222,7 +267,7 @@ class Placement(QObject):
         self.retry_at=time.monotonic()+20
         self.watch(bar['hwnd'])
         if not self.shell_timer.isActive():self.shell_timer.start()
-        self.window.placement_changed()
+        if not same_slot:self.window.placement_changed()
     def resume(self):
         pending,self.deferred=self.deferred,None
         if pending and not self.closed and pending[:2]==(self.target,self.ratio):self.accept(*pending)

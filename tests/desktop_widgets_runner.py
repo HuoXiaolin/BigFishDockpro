@@ -20,7 +20,7 @@ def run(output,checks):
     assert_isolated()
     import dock as api
     from PyQt5.QtCore import QDate,QEvent,QPoint,QPointF,QRectF,Qt,QProcess
-    from PyQt5.QtGui import QColor,QFont,QImage,QLinearGradient,QMouseEvent,QPainter,QPixmap,QRegion
+    from PyQt5.QtGui import QColor,QFont,QFontMetrics,QImage,QLinearGradient,QMouseEvent,QPainter,QPixmap,QRegion
     from PyQt5.QtWidgets import QApplication,QInputDialog,QWidget
     from runtime_controller import RuntimeController
     from ui_style import apply_theme,shutdown_ui
@@ -593,8 +593,17 @@ def run(output,checks):
             window.select_page('traffic');pump()
             assert window.traffic.summary.columns==1 and window.view('traffic').verticalScrollBar().maximum()>0
             service.set_options(resource_expanded_width=520,resource_expanded_height=310);pump()
-            assert window.traffic.summary.columns==2 and window.view('traffic').verticalScrollBar().maximum()==0
+            assert window.traffic.summary.columns==2
             summary=window.traffic.summary
+            today,month,year=summary.cards
+            assert today[0].height()>=88 and month[0].height()==year[0].height()>=108
+            assert [card[2][0][1] for card in summary.cards]==['今日流量','本月流量','本年流量']
+            assert [area.top() for area,*_ in month[2]]==[area.top() for area,*_ in year[2]]
+            for card,_,lines in summary.cards:
+                for rect,label,_,size,bold in lines:
+                    font=QFont(summary.font());font.setPixelSize(size);font.setWeight(QFont.DemiBold if bold else QFont.Normal)
+                    assert card.contains(rect) and QFontMetrics(font).horizontalAdvance(label)<=int(rect.width()),(rect,label)
+            assert window.view('traffic').horizontalScrollBar().maximum()==0
             gradient_pixels(summary,(summary.width()-summary.gap)//2)
             grab(window,'readme-traffic-cards')
             checks.append('Media and traffic use native card surfaces, retain controls and period totals, and fit without horizontal scrolling at 260 pixels.')

@@ -1,5 +1,5 @@
 """Layout for an explicitly ordered row of readings, controls and reminders."""
-from math import lcm
+from math import ceil,lcm
 from typing import NamedTuple
 
 from PyQt5.QtCore import QRectF, Qt
@@ -47,6 +47,42 @@ def aligned_span(widths, gap):
     if middle and wing:
         return middle+2*(wing+gap)
     return sum(widths.values())+gap*max(0,len(widths)-1)
+
+
+def share_space(needs, room):
+    """Split spare pixels between titles, returning unused room from short titles."""
+    room=max(0,int(room))
+    growth={}
+    for key in sorted(needs,key=needs.get):
+        extra=min(needs[key],room//(len(needs)-len(growth)))
+        growth[key]=extra
+        room-=extra
+    return growth
+
+
+def grow_slots(slots,zones,targets,capacity):
+    """Distribute spare room among visible titles and readings, preserving the center."""
+    needs={p.slot.key:targets[p.slot.key]-p.width for p in slots if targets.get(p.slot.key,0)>p.width}
+    if not needs:return slots
+    totals={}
+    for p in slots:
+        z=zones[p.slot.key]
+        totals[z]=totals[z]+GAP+p.width if z in totals else p.width
+    middle=totals.get('center',0)
+    spare=capacity-aligned_span(totals,GAP)
+    if not middle or len(totals)==1:
+        growth=share_space(needs,spare)
+    else:
+        by_zone={z:{k:v for k,v in needs.items() if zones[k]==z} for z in ZONES}
+        wings=('left','right')
+        widest=max(totals.get(z,0) for z in wings)
+        target=max(totals.get(z,0)+sum(by_zone[z].values()) for z in wings)
+        budget=share_space({'center':sum(by_zone['center'].values()),'sides':2*(target-widest)},spare)
+        growth=share_space(by_zone['center'],budget['center'])
+        side_room=(capacity-middle-sum(growth.values()))//2-GAP
+        for z in wings:
+            growth.update(share_space(by_zone[z],side_room-totals.get(z,0)))
+    return [p._replace(width=p.width+growth.get(p.slot.key,0)) for p in slots]
 
 
 def page_group(slots, capacity, urgent):
@@ -127,8 +163,8 @@ def zone_pages(ordered, zones, capacity, urgent):
 
 def make_plan(window, limit, height=None):
     from compact_clock import capsule_clock_width, capsule_headers
-    from resource_compact import (MAIL_STEP, almanac_badge_lines, badge_slots, cell_width, compact_badges, compact_face_width,
-                                  grouped_values, status_values)
+    from resource_compact import (MAIL_STEP, almanac_badge_lines, badge_slots, cell_gap, cell_width, compact_badges, compact_face_width,
+                                  grouped_values, info_width, status_values)
     cfg = window.service.cfg
     height = content_size(window).height() if height is None else height
     side = compact_tile_height(cfg,height)
@@ -136,9 +172,14 @@ def make_plan(window, limit, height=None):
     dense = cfg['resource_compact_density']=='dense' or limit<420 or window.height()<38
     items = {}
     component_counts = {}
+    growth_targets = {}
     for key, rows in grouped_values(window).items():
         row_widths=tuple(cell_width(row,dense,window,side) for row in rows)
         if key == 'resources':
+            if cfg.get('resource_compact_readout_mode')=='multi' and len(rows)>1:
+                items[key]=Slot(key,'readings',max(row_widths),tuple(zip(rows,row_widths)))
+                growth_targets[key]=ceil(sum(row_widths)+cell_gap(dense)*(len(rows)-1))
+                continue
             component_counts[key] = len(rows)
             row = rows[window.component_pages[key] % len(rows)]
             items[key] = Slot(key,'value',max(row_widths),row)
@@ -162,7 +203,11 @@ def make_plan(window, limit, height=None):
         active = index < active_count
         key = badge_key(badge[0],active)
         chip = badge_slots(window,[badge],max(25,inner),limit)[0][0]
-        items[key] = Slot(key,'badge',chip[2],chip)
+        width=chip[2]
+        if info_width(cfg,*badge)==0:
+            growth_targets[key]=width
+            width=min(width,44)
+        items[key] = Slot(key,'badge',width,chip)
         if badge[0] == 'almanac':
             component_counts[key] = len(almanac_badge_lines(cfg))
         if active:
@@ -179,6 +224,10 @@ def make_plan(window, limit, height=None):
     ordered = [items[key] for key in order if key in items]
     zones = item_zones(cfg, order)
     groups, widths, bands, natural = zone_pages(ordered, zones, inner, urgent)
+    if growth_targets:
+        totals={zone:span(group.slots)+sum(growth_targets.get(s.key,s.width)-s.width for s in group.slots)
+                for zone,group in groups.items()}
+        natural=aligned_span(totals,GAP)
     periods = {}
     clock_stride = 1
     for zone, group in groups.items():
@@ -192,12 +241,15 @@ def make_plan(window, limit, height=None):
         periods[zone] = period
     layout = dict(width=max(1,min(limit,max(96,16+natural))), dense=dense, pages=range(len(bands)*lcm(*periods.values())),
                   groups=groups, zones=zones, zone_widths=widths, clock_stride=clock_stride, clock_zone=zones['clock'],
-                  bands=bands, zone_periods=periods,
+                  bands=bands, zone_periods=periods, growth_targets=growth_targets,
+                  resources_page=window.component_pages['resources'],reading_gap=cell_gap(dense),
                   clock=(), clock_width=0, runner_width=0, face=0, active_badges=[], routine_badges=[])
     layout['positions'] = positions(layout,window.page_turns,limit)
     layout['component_counts'] = component_counts
     for key,placed in layout['positions'].items():
-        if key=='clock':
+        if placed.slot.kind=='readings':
+            component_counts['resources']=placed.data[1]
+        elif key=='clock':
             layout['clock'],layout['clock_width'] = placed.data,placed.width
         elif key=='runner':layout['runner_width'] = placed.width
         elif key=='face':layout['face'] = placed.width
@@ -221,6 +273,19 @@ def align_slots(slots, zones, width, margin, gap):
     return result
 
 
+def reading_page(entries,width,gap,page):
+    pages=[[]]
+    used=0
+    for row,natural in entries:
+        size=min(natural,width)
+        if pages[-1] and used+gap+size>width:
+            pages.append([])
+            used=0
+        used+=size+(gap if pages[-1] else 0)
+        pages[-1].append((row,size))
+    return pages[page%len(pages)],len(pages)
+
+
 def positions(layout,turns,width):
     slots = []
     bands = layout['bands']
@@ -238,6 +303,13 @@ def positions(layout,turns,width):
                 if zone=='center':
                     size=min(size,slot.page_widths[page])
             slots.append(Placed(slot,0,size,data))
+    if layout.get('growth_targets'):
+        slots=grow_slots(slots,layout['zones'],layout['growth_targets'],width-16)
+    for i,p in enumerate(slots):
+        if p.slot.kind=='badge':
+            slots[i]=p._replace(data=(p.data[0],p.data[1],p.width,p.data[3]))
+        elif p.slot.kind=='readings':
+            slots[i]=p._replace(data=reading_page(p.data,p.width,layout['reading_gap'],layout['resources_page']))
     return align_slots(slots,layout['zones'],width,8,GAP)
 
 
@@ -248,6 +320,9 @@ def paint_item(window,p,placed,mid,dense,overlays,clip,clock_turn=0):
     rect = QRectF(x,mid-height/2,width,height)
     if slot.kind=='value':
         window.compact_bounds.extend(paint_values(window,p,[data],x,mid,width,dense,[width],clip,overlays))
+    elif slot.kind=='readings':
+        rows,sizes=zip(*data[0])
+        window.compact_bounds.extend(paint_values(window,p,rows,x,mid,width,dense,sizes,clip,overlays))
     elif slot.kind=='badge':
         kind,label,_,wanted = data
         paint_badges(window,p,[(kind,label,width,wanted)],x+width,mid,overlays)

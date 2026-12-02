@@ -25,13 +25,33 @@ TOOL_FILES = [('explorer','文件管理','explorer.exe'), ('hyperv','Hyper-V 管
               ('taskmgr','任务管理器',r'System32\Taskmgr.exe'), ('calculator','计算器',r'System32\calc.exe'),
               ('notepad','记事本',r'System32\notepad.exe'), ('paint','画图',r'System32\mspaint.exe'),
               ('cmd','命令提示符',r'System32\cmd.exe'), ('powershell','PowerShell',r'System32\WindowsPowerShell\v1.0\powershell.exe')]
+QUICK_SYSTEM_FILES = [
+    ('control', '控制面板', r'System32\control.exe'), ('devmgmt', '设备管理器', r'System32\devmgmt.msc'),
+    ('compmgmt', '计算机管理', r'System32\compmgmt.msc'), ('diskmgmt', '磁盘管理', r'System32\diskmgmt.msc'),
+    ('resmon', '资源监视器', r'System32\resmon.exe'), ('msinfo', '系统信息', r'System32\msinfo32.exe'),
+    ('snipping', '截图工具', r'System32\SnippingTool.exe'),
+]
+TOOL_BY_PATH = {os.path.normcase(path): key for key, _, path in TOOL_FILES + QUICK_SYSTEM_FILES}
+TOOL_BY_PATH[os.path.normcase(r'ImmersiveControlPanel\SystemSettings.exe')] = 'settings'
+TOOL_BY_PATH[os.path.normcase(r'System32\CompMgmtLauncher.exe')] = 'compmgmt'
 STORE_TOOLS = {'microsoft.windowscalculator':'calculator', 'microsoft.windowsnotepad':'notepad',
                'microsoft.paint':'paint', 'microsoft.windowsterminal':'terminal',
-               'microsoft.windowsstore':'store', 'microsoft.screensketch':'snipping'}
+               'microsoft.windowsstore':'store', 'microsoft.screensketch':'snipping',
+               'windows.immersivecontrolpanel':'settings'}
+
+
+def windows_relative_path(path):
+    if not os.path.isabs(path):
+        return ''
+    windir = os.path.normcase(os.path.abspath(os.environ.get('WINDIR', r'C:\Windows'))) + os.sep
+    absolute = os.path.normcase(os.path.abspath(path))
+    return absolute[len(windir):] if absolute.startswith(windir) else ''
 
 
 def windows_tool_id(path):
     lower = path.casefold()
+    if lower == 'ms-settings:': return 'settings'
+    if lower == 'shell:controlpanelfolder': return 'control'
     for identity, _, value in SHELL_TOOLS:
         if lower == value.casefold(): return identity
     if lower.startswith('shell:appsfolder\\'):
@@ -41,11 +61,7 @@ def windows_tool_id(path):
     if 'windowsapps' in parts:
         index = parts.index('windowsapps')+1
         if index < len(parts): return STORE_TOOLS.get(parts[index].split('_',1)[0])
-    windir = os.environ.get('WINDIR', r'C:\Windows')
-    for identity, _, relative in TOOL_FILES:
-        if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.join(windir,relative)):
-            return identity
-    return None
+    return TOOL_BY_PATH.get(windows_relative_path(path))
 
 
 def launch_identity(path):
@@ -75,12 +91,19 @@ def _launch_identity(path, stamp,extra=''):
         arguments = (args+' '+arguments).strip()
     apps_folder = 'shell:::{4234d49b-0245-4df3-b780-3893943456e1}\\'
     if target.casefold().startswith(apps_folder): target = 'shell:AppsFolder\\'+target[len(apps_folder):]
+    if not arguments or (target.casefold().endswith('.msc') and arguments.casefold() == '/s'):
+        tool = windows_tool_id(target)
+        if tool: return ('windows', tool)
     if is_reference(target) and not target.casefold().startswith('shell:'):return ('url',target,arguments)
-    tool = windows_tool_id(target)
-    if Path(target).name.casefold() == 'mmc.exe':
-        management = arguments.strip('"')
-        if windows_tool_id(management) == 'hyperv': return ('windows','hyperv')
-    if tool and not arguments: return ('windows', tool)
+    relative = windows_relative_path(target) if arguments else ''
+    if relative == r'system32\perfmon.exe' and arguments.casefold() == '/res':
+        return ('windows', 'resmon')
+    if relative in (r'system32\mmc.exe', r'syswow64\mmc.exe'):
+        from shell_appid import arguments_list
+        documents = [arg for arg in arguments_list(arguments) if arg.casefold() not in ('/s', '/32', '/64')]
+        if len(documents) == 1 and documents[0].casefold().endswith('.msc'):
+            console = windows_tool_id(os.path.expandvars(documents[0]))
+            if console: return ('windows', console)
     if is_shortcut_file(target, '.url'):
         from configparser import ConfigParser, Error
         try:
@@ -112,12 +135,20 @@ def unique_apps(rows):
     return result
 
 
-def common_windows_tools():
-    rows = [dict(name=name, path=path, column='windows', source='Windows 常用工具') for _,name,path in SHELL_TOOLS]
-    for _, name, relative in TOOL_FILES:
-        path = os.path.join(os.environ.get('WINDIR',r'C:\Windows'),relative)
-        if os.path.isfile(path): rows.append(dict(name=name,path=path,column='windows',source='Windows 常用工具'))
-    return rows
+def common_windows_tools(*, applications_only=False):
+    windir = os.environ.get('WINDIR', r'C:\Windows')
+    if applications_only:
+        rows = [dict(name='Windows 设置', path='ms-settings:', icon=os.path.join(windir, r'ImmersiveControlPanel\SystemSettings.exe'))]
+        files = TOOL_FILES + QUICK_SYSTEM_FILES
+    else:
+        rows = [dict(name=name, path=path) for _, name, path in SHELL_TOOLS]
+        files = TOOL_FILES
+    for key, name, relative in files:
+        path = os.path.join(windir, relative)
+        if os.path.isfile(path):
+            name = '文件资源管理器' if applications_only and key == 'explorer' else name
+            rows.append(dict(name=name, path=path))
+    return [dict(row, column='windows', source='Windows 常用工具') for row in rows]
 
 
 def path_key(path):

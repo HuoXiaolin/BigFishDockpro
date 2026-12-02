@@ -39,6 +39,8 @@ def native():
         user.GetWindowThreadProcessId.restype = W.DWORD
         user.GetAncestor.argtypes = [W.HWND, W.UINT]
         user.GetAncestor.restype = W.HWND
+        user.WindowFromPoint.argtypes = [W.POINT]
+        user.WindowFromPoint.restype = W.HWND
         user.GetWindowRgnBox.argtypes = [W.HWND,C.POINTER(W.RECT)]
         user.GetWindowRgn.argtypes = [W.HWND,W.HRGN]
         user.GetLayeredWindowAttributes.argtypes = [W.HWND,C.POINTER(W.DWORD),C.POINTER(W.BYTE),C.POINTER(W.DWORD)]

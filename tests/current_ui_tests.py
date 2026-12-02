@@ -68,6 +68,8 @@ def run(output):
         from glass_motion_tests import check_dock_motion, check_glass_feedback
         check_dock_motion(api, checks)
         check_glass_feedback(checks)
+        from weather_warning_tests import run as check_weather_warnings
+        check_weather_warnings(api,runtime,app,output,checks)
         check_zero_crystal(api,runtime,output,checks)
         from component_navigation_tests import run as check_component_navigation
         check_component_navigation(runtime,app,output,checks)

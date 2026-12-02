@@ -41,7 +41,7 @@ def width(strip):return layout(strip)['width']
 def paint(strip,p,area,ink,plan):
     bridge=strip.service.deck;track=bridge.media.get('track') or {};mid=area.center().y();left=area.left();s=plan['scale']
     colorful=strip.service.cfg.get('resource_task_music_colorful',False)
-    palette=('#087eab','#2464cf','#704acc','#b32687','#bd4c25') if getattr(strip,'system_mode',1)!=0 else ('#54e7ee','#6aa9ff','#b893ff','#ff8bd3','#ffc875')
+    palette=('#087eab','#2464cf','#704acc','#b32687','#bd4c25') if ink.lightness()<128 else ('#54e7ee','#6aa9ff','#b893ff','#ff8bd3','#ffc875')
     strip.media_actions={};strip.media_bounds=[];strip.media_parts_shown=[];p.setRenderHint(p.SmoothPixmapTransform)
     for key,size in plan['items']:
         strip.media_parts_shown.append(key)

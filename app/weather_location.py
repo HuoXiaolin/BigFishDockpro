@@ -124,6 +124,12 @@ def load_location(directory):
     return None
 
 
+def reverse_address(coords,lookup):
+    lat,lon=coords
+    return lookup('https://api.bigdatacloud.net/data/reverse-geocode-client?'+
+                  urlencode(dict(latitude=lat,longitude=lon,localityLanguage='zh')))
+
+
 def location_name(previous,coords,lookup,*,refresh=False):
     """Reuse a district-aware label for an unchanged Windows position."""
     from resource_weather import WEATHER_ERRORS
@@ -132,10 +138,8 @@ def location_name(previous,coords,lookup,*,refresh=False):
         cached=previous['name']
     if not refresh and cached!=_CURRENT_LOCATION:
         return cached
-    lat,lon=coords
     try:
-        address=lookup('https://api.bigdatacloud.net/data/reverse-geocode-client?'+
-                       urlencode(dict(latitude=lat,longitude=lon,localityLanguage='zh')))
+        address=reverse_address(coords,lookup)
         name = address_name(address)
         return name if name!=_CURRENT_LOCATION else cached
     except WEATHER_ERRORS:

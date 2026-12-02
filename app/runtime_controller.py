@@ -231,7 +231,7 @@ class RuntimeController:
             self.sync_spectrum()
             self.sync_daily_picture()
             self.sync_custom_cards()
-            self.resources.sync()
+            self.resources.sync(fullscreen_transition=not manual_changed)
         elif manual_changed:self.resources.sync()
         self.refresh_corners()
 

@@ -31,9 +31,8 @@ def compact_place_name(row):
     return name.rpartition(' · ')[2] if row.get('located') else name
 
 
-def fetch_json(url,headers=None):
+def fetch_json(url,headers=None,*,limit=256*1024):
     from urllib.request import Request,urlopen
-    limit=256*1024
     request=Request(url,headers={'User-Agent':'BigFishDockpro/1.1 (weather)','Accept':'application/json'})
     for name,value in (headers or {}).items():request.add_unredirected_header(name,value)
     with urlopen(request,timeout=6) as response:
@@ -282,13 +281,38 @@ def moon_phase(stamp):
 class WeatherJob(BackgroundWorker):
     ready=pyqtSignal(object)
     location_ready=pyqtSignal(object,str)
-    def __init__(self,cities,source='auto',connection=('', ''),location_dir=None,*,location_session=None,refresh_location=False):
+    def __init__(self,cities,source='auto',connection=('', ''),location_dir=None,*,location_session=None,refresh_location=False,
+                 previous_weather=(),area_cache=None,warning_hours=8):
         super().__init__();self.cities=list(cities);self.source=source;self.connection=connection
         self.location_dir=location_dir;self.refresh_location=refresh_location;self.location_status='disabled'
         if location_dir and location_session is None:
             from weather_location import WeatherLocation
             location_session=WeatherLocation()
         self.location_session=location_session
+        self.previous_weather={row['name']:row for row in previous_weather}
+        self.area_cache=dict(area_cache or {})
+        self.warning_hours=warning_hours
+
+    def read_warnings(self,rows,locations):
+        from weather_alerts import active_alerts,china_area,read_warnings
+        from weather_warning_icons import official_png,symbol_for
+        regions={}
+        for row in rows:
+            if self.cancelled.is_set():return
+            name=row['name']
+            regions[name]=china_area(name,locations.get(name),self.area_cache,fetch_json,row.get('located',False))
+        by_city=read_warnings(regions,fetch_json,self.cancelled.is_set,previous=self.previous_weather,hours=self.warning_hours)
+        icons={}
+        for row in rows:
+            row.update(by_city[row['name']])
+            for alert in active_alerts(row,hours=self.warning_hours):
+                if self.cancelled.is_set():return
+                if not alert['symbol'] or alert.get('icon_png') or symbol_for(alert['label'])!='warning':continue
+                key=alert['symbol'],alert['source']
+                if key not in icons:
+                    try:icons[key]=official_png(*key)
+                    except (ValueError,OSError):icons[key]=None
+                if icons[key]:alert['icon_png']=icons[key]
 
     def read_air(self,locations):
         if self.source=='qweather':
@@ -330,6 +354,8 @@ class WeatherJob(BackgroundWorker):
             except WEATHER_ERRORS:row=dict(name=city,error='暂时无法更新')
             if located and city==located[0]:row['located']=True
             rows.append(row)
+        if self.cancelled.is_set():return
+        self.read_warnings(rows,locations)
         if self.cancelled.is_set():return
         air,error=self.read_air(locations)
         for row in rows:

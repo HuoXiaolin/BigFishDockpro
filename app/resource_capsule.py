@@ -131,7 +131,8 @@ class ResourceCapsule(QObject):
         self.traffic_reset_pending=False
         self.traffic_reset_error=''
         self.history=None;self.latest={};self.observed={};self.signature=None;self.closed=False
-        self.sensors=self.fps=None;self.auto_compact=None;self.deck=None;self.ai_tray=None
+        self.sensors=self.fps=self.screen_fps=None;self.auto_compact=None;self.deck=None;self.ai_tray=None
+        self.hardware_peaks=None
         self.runners = {}
         self.hardware = {}
         self.hardware_times = {}
@@ -151,6 +152,7 @@ class ResourceCapsule(QObject):
         self.desktop_cards={}
         self.dependency_prompts=None
         self.options_dialog = None
+        self.task_edit_sensor=None
 
     @property
     def cfg(self):return self.runtime.dock.cfg
@@ -215,11 +217,15 @@ class ResourceCapsule(QObject):
         with scope:
             previous = self.options_dialog
             options = self.options_dialog = ResourceOptions(self)
+            def inspect_sensors(index):
+                self.sync_sensors(self.needs())
+            options.tabs.currentChanged.connect(inspect_sensors)
             try:
                 if type(page) is int and 0<=page<options.tabs.count():options.tabs.setCurrentIndex(page)
                 exec_dialog(options)
             finally:
                 self.options_dialog = previous
+                self.sync_sensors(self.needs())
 
     def detached(self,key):
         return self.desktop_cards.get(key)
@@ -502,7 +508,7 @@ class ResourceCapsule(QObject):
         self.hardware_times.clear()
         sampled = self.signature[0] if self.signature else ()
         devices = set(self.sensors.scopes) if self.sensors else set()
-        if self.fps and self.fps.display_key:devices.add('display')
+        if self.screen_fps or self.fps and self.fps.display_key:devices.add('display')
         if self.editing:devices.update(self.hardware)
         if self.job and set(DEVICE_SAMPLE_KEYS.values()).intersection(sampled):
             self.job.rescan_hardware()
@@ -545,7 +551,9 @@ class ResourceCapsule(QObject):
         return entry.name if entry else f'已选{DEVICE_SOURCES[metric][1]}（未检测到）'
 
     def monitor_scope(self, metric):
+        if metric in ('disk_read','disk_write'):metric='disk_activity'
         device = self.cfg[MONITOR_DEVICES[metric]]
+        if metric=='network' and device=='active':return '最活跃的已连接网卡'
         if device:
             return self.hardware_name(metric, device)
         return '已连接网卡汇总' if metric == 'network' else DEVICE_SOURCES[metric][2]
@@ -563,7 +571,7 @@ class ResourceCapsule(QObject):
             self.sync_runners()
             self.sync_monitor()
 
-    def needs(self):
+    def needs(self,include_taskbar=True):
         if self.closed:return set()
         desktop=set()
         detailed=self.detached('resources')
@@ -585,7 +593,7 @@ class ResourceCapsule(QObject):
         if self.indicators:
             if 'brightness' in self.indicators.selected:desktop.add('brightness')
             if 'network_link' in self.indicators.selected:desktop.add('network_links')
-        if self.strip and self.strip.isVisible():desktop.update(self.cfg['resource_task_metrics'])
+        if include_taskbar and self.strip and self.strip.monitoring():desktop.update(self.cfg['resource_task_metrics'])
         custom=getattr(self.runtime,'custom_cards',None)
         if custom:desktop.update(custom.needs())
         desktop.update(runner.metric for runner in self.runners.values())
@@ -593,11 +601,11 @@ class ResourceCapsule(QObject):
 
     def active_keys(self):
         return self.needs() & {'cpu','cpu_cores','gpu','memory','network','rank','traffic','system_status',
-                               'battery','connection','volume','microphone','network_links','disk_activity','network_utilization'}
+                               'battery','connection','volume','microphone','network_links','disk_activity','disk_read','disk_write','network_utilization'}
 
     def strip_allowed(self):
         return not self.runtime.game_active or (
-            self.runtime.auto_game and not self.cfg['game_mode'] and self.cfg['resource_taskbar_layer']=='top')
+            self.runtime.auto_game and not self.cfg['game_mode'])
 
     def make_strip(self):
         if self.strip is None:
@@ -619,7 +627,7 @@ class ResourceCapsule(QObject):
             changes['resource_layout']=capture(list(rect.getRect()),screen_records())
         self.set_options(**changes)
 
-    def sync(self):
+    def sync(self, *, fullscreen_transition=False):
         if self.closed or self.runtime.session_ending:return
         if self.mail or self.cfg['resource_mail']:self.get_mail().sync()
         if self.reminder_audio and (self.runtime.game_active or not self.cfg['resource_reminder_sound']):
@@ -650,11 +658,16 @@ class ResourceCapsule(QObject):
             self.extras.sync()
         elif self.extras:self.extras.close();self.extras=None
         strip_allowed=self.strip_allowed()
+        preserve_strip=fullscreen_transition and self.strip is not None
         if self.cfg['resource_taskbar'] and (self.cfg['resource_task_metrics'] or self.cfg['resource_task_music']) and strip_allowed:
             fresh=self.strip is None
             strip=self.make_strip()
-            if fresh or getattr(strip.placement,'ratio',None)!=strip.placement.configured_ratio():strip.placement.restore()
-            strip.reposition();strip.sync_style()
+            if preserve_strip:
+                strip.placement.shell_changed()
+            else:
+                if fresh or getattr(strip.placement,'ratio',None)!=strip.placement.configured_ratio():strip.placement.restore()
+                strip.reposition()
+            if fresh:strip.sync_style()
         elif self.strip:
             strip,self.strip=self.strip,None;strip.dispose()
         self.sync_runners()
@@ -691,17 +704,18 @@ class ResourceCapsule(QObject):
             self.get_app_traffic().configure(True)
         elif self.app_traffic:
             self.app_traffic.configure(False)
-        from resource_options import SENSOR_UNITS
-        sensors=frozenset(demand & SENSOR_UNITS.keys())
-        if 'system_status' in demand or 'brightness' in demand:sensors=sensors|{'brightness'}
         self.check_dependencies(want_media or bool(want_ai and self.cfg['resource_ai_providers']))
-        if self.sensors:
-            if not sensors:self.sensors.close();self.sensors=None
-            else:self.sensors.reconfigure(sensors)
-        if sensors and not self.sensors:
-            from resource_probes import SensorRead
-            self.sensors=SensorRead(self,sensors)
-        want_fps='fps' in demand
+        self.sync_sensors(demand)
+        from resource_options import task_device_policy
+        screen_fps=(self.strip and self.strip.monitoring() and 'fps' in self.cfg['resource_task_metrics']
+                    and task_device_policy(self.cfg,'fps')[0]!='normal')
+        if screen_fps:
+            if not self.screen_fps:
+                from taskbar_screen_fps import ScreenRates
+                self.screen_fps=ScreenRates(self)
+            self.screen_fps.sync()
+        elif self.screen_fps:self.screen_fps.close();self.screen_fps=None
+        want_fps='fps' in demand and (not screen_fps or 'fps' in self.needs(include_taskbar=False))
         if want_fps and not self.fps:
             from resource_fps import FrameMonitor
             self.fps=FrameMonitor(self)
@@ -731,7 +745,21 @@ class ResourceCapsule(QObject):
         elif agenda_enabled and (self.cfg['resource_agenda_events'] or self.calendar_sync and self.calendar_sync.states):
             self.get_agenda()
         self.check_battery_alert()
-        self.display()
+        self.display(refresh_strip=not preserve_strip)
+
+    def sync_sensors(self,demand):
+        from resource_options import SENSOR_UNITS, HOST_FAN_ROLES
+        sensors=frozenset(demand & SENSOR_UNITS.keys())
+        if 'system_status' in demand or 'brightness' in demand:sensors=sensors|{'brightness'}
+        if self.options_dialog and self.options_dialog.tabs.currentIndex()==5:
+            sensors=sensors.union(HOST_FAN_ROLES,('gpu_fan','board_temp'))
+        if self.task_edit_sensor:sensors=sensors|{self.task_edit_sensor}
+        if self.sensors:
+            if not sensors:self.sensors.close();self.sensors=None
+            else:self.sensors.reconfigure(sensors)
+        if sensors and not self.sensors:
+            from resource_probes import SensorRead
+            self.sensors=SensorRead(self,sensors)
 
     def check_dependencies(self,deck_needed):
         if self.runtime.dock.preview:return
@@ -759,10 +787,15 @@ class ResourceCapsule(QObject):
             for row in self.history:
                 for key in changed:
                     row.pop(key, None)
-        keys.update(DEVICE_SAMPLE_KEYS[key] for key in sources if key in keys)
+        keys.update(DEVICE_SAMPLE_KEYS[key] for key in sources if key in keys and sources[key]!='active')
+        if self.strip and self.strip.monitoring():
+            from resource_options import TASK_DEVICE_TYPES, task_device_policy
+            for metric in self.cfg['resource_task_metrics']:
+                if metric in TASK_DEVICE_TYPES and metric in DEVICE_SAMPLE_KEYS and task_device_policy(self.cfg,metric)[0]!='normal':
+                    keys.add(DEVICE_SAMPLE_KEYS[metric])
         keys.update(DEVICE_SAMPLE_KEYS[runner.metric] for runner in self.runners.values() if runner.device)
         interval=max(self.cfg['resource_interval'],2 if self.compact and not self.detached('resources') else 1)
-        network_device = sources.get('network', '') if keys.intersection(('system_status','connection')) else ''
+        network_device = sources.get('network', '') if keys.intersection(('system_status','connection')) or sources.get('network')=='active' else ''
         signature=(frozenset(keys),interval,network_device) if keys else None
         if signature==self.signature:return
         self.signature=signature
@@ -829,7 +862,7 @@ class ResourceCapsule(QObject):
             if key=='traffic' and self.traffic_reset_pending:continue
             if key in ('connection','system_status') and data.get('connection_device', network_device) != network_device:continue
             device = self.monitor_sources.get(key)
-            value = device_reading(self.device_readings, key, device) if device else data.get(key)
+            value = device_reading(self.device_readings, key, device) if device and device!='active' else data.get(key)
             if self.indicators and key=='network_links':
                 self.indicators.observe('network_link',value)
             if value is not None and (key!='cpu_cores' or value):
@@ -958,10 +991,10 @@ class ResourceCapsule(QObject):
         card=self.desktop_cards.get('resources')
         if card:card.refresh_battery_rows()
 
-    def display(self):
+    def display(self, *, refresh_strip=True):
         if self.window:self.window.refresh()
         for card in self.desktop_cards.values():card.refresh()
-        if self.strip:self.strip.refresh()
+        if self.strip and refresh_strip:self.strip.refresh()
         custom=getattr(self.runtime,'custom_cards',None)
         if custom:custom.redraw(metrics_only=True)
     def reposition(self):
@@ -971,6 +1004,7 @@ class ResourceCapsule(QObject):
         if self.strip:self.strip.placement.restore();self.strip.reposition()
     def suspend_session(self):
         """Release collectors early; settings and desktop geometry remain intact."""
+        if self.screen_fps:self.screen_fps.close();self.screen_fps=None
         if self.indicators:self.indicators.configure(())
         self.signature=None
         if self.job:
@@ -1003,6 +1037,7 @@ class ResourceCapsule(QObject):
         if self.app_traffic:self.app_traffic.close();self.app_traffic=None
         if self.sensors:self.sensors.close();self.sensors=None
         if self.fps:self.fps.close();self.fps=None
+        if self.screen_fps:self.screen_fps.close();self.screen_fps=None
         if self.window:self.window.dispose();self.window=None
         for card in self.desktop_cards.values():card.dispose()
         self.desktop_cards.clear()

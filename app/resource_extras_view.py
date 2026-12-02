@@ -1,10 +1,11 @@
 """Compact weather cards with a local forecast and source notes."""
 import time
+from html import escape
 from datetime import datetime,timedelta
 from math import floor,log10
 from PyQt5.QtCore import Qt,QPointF,QRectF,QTimer
 from PyQt5.QtGui import QColor,QPainter,QPainterPath,QPen
-from PyQt5.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QToolButton
+from PyQt5.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QToolButton,QSizePolicy
 from ui_style import ModernComboBox
 from resource_compact import text
 from resource_charts import sync_note_controls
@@ -379,9 +380,10 @@ class WeatherCards(QWidget):
 
 
 class WeatherAction(QToolButton):
-    def __init__(self, owner):
+    def __init__(self, owner,alert=None):
         super().__init__()
         self.owner=owner
+        self.alert=alert
 
     def paintEvent(self,event):
         colors=self.owner.colors
@@ -390,12 +392,63 @@ class WeatherAction(QToolButton):
         active=self.isChecked() or self.isDown()
         ink=QColor(colors['ink'] if self.isEnabled() else colors['muted'])
         fill=QColor(colors['hover']);fill.setAlpha(79 if active else 42 if self.underMouse() else 8)
+        if self.alert:
+            from weather_warning_icons import warning_ink,warning_tones
+            fill=QColor(warning_tones(self.alert)[0])
+            fill.setAlpha(64 if active else 48 if self.underMouse() else 31)
+            ink=QColor(warning_ink(self.alert,colors['light']))
         edge=QColor(ink);edge.setAlpha(145 if self.hasFocus() else 65)
         painter.setPen(QPen(edge,1) if active or self.hasFocus() else Qt.NoPen)
         painter.setBrush(fill)
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5,.5,-.5,-.5),6,6)
         painter.setPen(ink);painter.setFont(self.font())
-        painter.drawText(self.rect(),Qt.AlignCenter,self.text())
+        if self.alert:
+            from weather_warning_icons import paint_warning
+            rect=QRectF(self.rect())
+            paint_warning(painter,QRectF(6,(rect.height()-17)/2,17,17),self.alert,ink)
+            area=rect.adjusted(29,0,-24,0)
+            painter.drawText(area,Qt.AlignVCenter|Qt.AlignLeft,painter.fontMetrics().elidedText(self.text(),Qt.ElideRight,max(0,int(area.width()))))
+            y=rect.center().y();x=rect.right()-13;direction=-1 if self.isChecked() else 1
+            painter.setPen(QPen(ink,1.35,Qt.SolidLine,Qt.RoundCap))
+            painter.drawLine(QPointF(x-3,y-direction),QPointF(x,y+2*direction))
+            painter.drawLine(QPointF(x,y+2*direction),QPointF(x+3,y-direction))
+        else:painter.drawText(self.rect(),Qt.AlignCenter,self.text())
+
+
+class WeatherWarnings(QWidget):
+    def __init__(self,owner):
+        super().__init__()
+        self.owner=owner;self.signature=None;self.buttons={}
+        self.box=QVBoxLayout(self);self.box.setContentsMargins(0,0,0,0);self.box.setSpacing(2)
+        self.hide()
+
+    def update_row(self,row,alerts):
+        from weather_alerts import BEIJING,CMA
+        signature=(alerts,row.get('warning_status'))
+        if signature==self.signature:return
+        expanded={key for key,widget in self.buttons.items() if widget.isChecked()}
+        self.signature=signature;self.buttons={}
+        while self.box.count():
+            widget=self.box.takeAt(0).widget();widget.hide();widget.deleteLater()
+        for alert in alerts:
+            issued=datetime.fromtimestamp(alert['issued'],BEIJING)
+            source=alert['source'];identifier=alert['id']
+            url=(f'https://weather.cma.cn/web/alarm/{identifier}.html' if source==CMA else
+                 f'https://www.nmc.cn/publish/alarm/{identifier}.html')
+            summary=f"{alert['label']} · {alert['area']}" if alert['area'] else alert['label']
+            button=WeatherAction(self.owner,alert);button.setText(summary);button.setAccessibleName(summary)
+            button.setCheckable(True);button.setChecked(identifier in expanded)
+            button.setFixedHeight(26);button.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+            meta=f'{source} · {issued:%m/%d %H:%M} 发布（北京时间）'
+            if row.get('warning_status')=='unavailable':meta+=' · 上次更新'
+            button.setToolTip(meta)
+            self.box.addWidget(button);self.buttons[identifier]=button
+            detail=QLabel();detail.setWordWrap(True);detail.setTextFormat(Qt.RichText);detail.setOpenExternalLinks(True)
+            detail.setContentsMargins(9,2,8,5)
+            body=escape(alert['description'] or alert['title']).replace('\n','<br>')
+            detail.setText(f'{body}<br>{escape(meta)} · <a href="{url}">查看原文</a>')
+            self.box.addWidget(detail);detail.setVisible(button.isChecked());button.toggled.connect(detail.setVisible)
+        self.setVisible(bool(alerts))
 
 
 class WeatherView(QWidget):
@@ -413,8 +466,11 @@ class WeatherView(QWidget):
         self.week.clicked.connect(self.set_range);head.addWidget(self.week)
         self.refresh_button=WeatherAction(owner);self.refresh_button.setText('刷新');self.refresh_button.clicked.connect(self.refresh_weather);head.addWidget(self.refresh_button)
         self.week.setFixedHeight(22);self.refresh_button.setFixedHeight(22)
-        box.addWidget(self.weather_head);self.cards=WeatherCards(owner);box.addWidget(self.cards)
+        box.addWidget(self.weather_head)
+        self.warning_list=WeatherWarnings(owner);box.addWidget(self.warning_list)
+        self.cards=WeatherCards(owner);box.addWidget(self.cards)
         self.city.currentIndexChanged.connect(self.cards.set_city)
+        self.city.currentIndexChanged.connect(self.refresh_warnings)
         self.remarks_button=QToolButton();self.remarks_button.setText('备注');self.remarks_button.setCheckable(True);self.remarks_button.toggled.connect(self.toggle_notes)
         box.addWidget(self.remarks_button,0,Qt.AlignLeft);self.notes=QLabel();self.notes.setTextFormat(Qt.RichText);self.notes.setOpenExternalLinks(True)
         self.notes.setWordWrap(True);self.notes.setObjectName('Subtle');box.addWidget(self.notes);self.notes.hide()
@@ -428,6 +484,10 @@ class WeatherView(QWidget):
     def select_city(self,name):
         index=self.city.findText(name)
         if index>=0:self.city.setCurrentIndex(index)
+    def refresh_warnings(self):
+        row=self.cards.selected_row()
+        from weather_alerts import active_alerts
+        self.warning_list.update_row(row,active_alerts(row,hours=self.owner.service.cfg['resource_weather_warning_hours']))
     def refresh(self):
         service=self.owner.service;extra=service.extras
         self.setVisible(service.cfg['resource_weather'])
@@ -447,9 +507,13 @@ class WeatherView(QWidget):
         self.city.setToolTip(tip)
         self.week.setChecked(service.cfg['resource_weather_days']==7)
         self.cards.refresh()
+        self.refresh_warnings()
         stamp=max((r.get('updated',0) for r in extra.weather),default=0) if extra else 0
         sync_note_controls(self.remarks_button, self.notes, self.owner.colors)
-        self.notes.setText('查看所选城市的天气、空气质量、日出日落和月相。天气来自 <a href="https://open-meteo.com/">Open-Meteo</a>，每 15 分钟刷新。天气持续时间由逐时预报估算。'
+        row=self.cards.selected_row()
+        status={'unavailable':'本次预警查询未成功。','uncovered':'官方预警来源暂未覆盖或无法确认该地区。'}.get(row.get('warning_status'),'')
+        self.notes.setText('天气来自 <a href="https://open-meteo.com/">Open-Meteo</a>，每 15 分钟刷新。天气持续时间由逐时预报估算。'
+                           '国内气象预警优先查询中国气象局天气预报网，缺少本地公告时查询中央气象台。'+status+
                            '逐时天气使用城市当地时间，雨雪量为截至该时的前一小时累计值。空气质量卡标注来源和 AQI 口径。'
                            +('更新于 '+time.strftime('%H:%M',time.localtime(stamp))+'。' if stamp else ''))
         self.notes.setVisible(self.remarks_button.isChecked())

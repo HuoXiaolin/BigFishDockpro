@@ -28,6 +28,15 @@ INSTALLER_NAME = re.compile(r'^(?:setup|install|vc_?redist|vcruntime)(?:$|[_. -]
 PACKAGE_ID = re.compile(r'[A-Za-z0-9][.A-Za-z0-9-]*_[A-Za-z0-9]+![.A-Za-z0-9_-]+')
 UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 APP_PATHS_KEY = r'Software\Microsoft\Windows\CurrentVersion\App Paths'
+SYSTEM_SEARCH_NAMES = {
+    'control': 'Control Panel', 'settings': '系统设置 Windows Settings ms-settings',
+    'explorer': '文件管理 File Explorer explorer', 'taskmgr': 'Task Manager taskmgr',
+    'devmgmt': 'Device Manager devmgmt', 'compmgmt': 'Computer Management compmgmt',
+    'diskmgmt': 'Disk Management diskmgmt', 'msinfo': 'System Information msinfo32',
+    'resmon': 'Resource Monitor resmon', 'snipping': '截图工具 Snipping Tool',
+    'calculator': '计算器 Calculator calc', 'notepad': '记事本 Notepad', 'paint': '画图 Paint mspaint',
+    'cmd': 'Command Prompt cmd', 'terminal': '终端 Windows Terminal wt', 'store': '微软商店 Microsoft Store',
+}
 
 # Use the same current-user catalog as Start, and query package metadata in the
 # same cancellable PowerShell process. A failure in one source leaves the others.
@@ -179,12 +188,28 @@ def argument_targets(item):
     return arguments_list(arguments) if arguments else ()
 
 
+def registered_shell_command(subkey):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, subkey) as key:
+            for name in ('', 'DelegateExecute'):
+                try:
+                    if winreg.QueryValueEx(key, name)[0]:
+                        return True
+                except FileNotFoundError:
+                    continue
+    except OSError:
+        pass
+    return False
+
+
 def launchable(item, registered_ids):
     path = item['path']
     if DEPENDENCY_NAME.match(item['name'].strip()) or is_uninstall_entry(item):
         return False
     if path.casefold().startswith(APPS_FOLDER.casefold()):
         return path[len(APPS_FOLDER):].casefold() in registered_ids
+    if path.casefold() == 'ms-settings:':
+        return not item.get('arguments') and registered_shell_command(r'ms-settings\shell\open\command')
     binary = PureWindowsPath(path)
     suffix = binary.suffix.casefold()
     if (not os.path.isabs(path) or suffix not in APPLICATION_EXTENSIONS or not os.path.isfile(path)
@@ -192,14 +217,23 @@ def launchable(item, registered_ids):
         return False
     if suffix in ELEVATED_EXTENSIONS and not executable(path):
         return False
+    if suffix == '.msc' and not os.path.isfile(os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'System32', 'mmc.exe')):
+        return False
     arguments = argument_targets(item)
+    # Settings is opened through its registered protocol or packaged app. Shell
+    # hosts with arguments can represent documents, folders or individual applets.
+    if binary.name.casefold() in ('systemsettings.exe', 'explorer.exe', 'control.exe'):
+        host = launch_identity(path)
+        if host == ('windows', 'settings') or (arguments and host in (('windows', 'explorer'), ('windows', 'control'))):
+            return False
     if arguments and binary.name.casefold() in WRAPPERS:
         return False
     for argument in arguments:
         if argument.startswith(('-', '/')) and not argument.startswith('//'):
             continue
         argument = os.path.expandvars(argument)
-        if is_reference(argument) or (os.path.isabs(argument) and PureWindowsPath(argument).suffix.casefold() != '.msc'):
+        if is_reference(argument) or (os.path.isabs(argument) and
+                (PureWindowsPath(argument).suffix.casefold() != '.msc' or not os.path.isfile(argument))):
             # A browser or file viewer shortcut can point to content instead of an application.
             return False
     return True
@@ -253,8 +287,10 @@ def assemble(shortcuts, shell, installs, cancelled, programs=()):
         elif os.path.isabs(app_id):
             start_apps.append({'name': name, 'path': app_id})
 
+    system_apps = common_windows_tools(applications_only=True)
+    system_entries = {launch_identity(row): row for row in system_apps}
     candidates = []
-    for source, rows in enumerate((shortcuts, start_apps, programs, common_windows_tools())):
+    for source, rows in enumerate((shortcuts, start_apps, programs, system_apps)):
         for row in rows:
             if cancelled():
                 return []
@@ -267,9 +303,19 @@ def assemble(shortcuts, shell, installs, cancelled, programs=()):
             if not launchable(item, known_ids):
                 continue
             decorated = decorate(item, packages, by_name, by_binary, by_directory)
+            identity = decorated['_identity']
+            if identity[0] == 'windows':
+                system_entry = system_entries.get(identity, item)
+                name = system_entry['name']
+                launcher = system_entry['path']
+                command = '' if is_reference(launcher) else PureWindowsPath(launcher).name
+                aliases = SYSTEM_SEARCH_NAMES.get(identity[1], '')
+                decorated['_search'] = search_form(' '.join((name, decorated['name'], aliases, command)))
+                decorated['name'] = name
             label = name_key(decorated['name'])
             standard = label in by_name or source == 1
-            preferred = (not standard, len(label), -decorated['_installed'], source, label, path.casefold())
+            system_launcher = identity in system_entries and (source == 3 or path.casefold().startswith(APPS_FOLDER.casefold()))
+            preferred = (not system_launcher, not standard, len(label), -decorated['_installed'], source, label, path.casefold())
             candidates.append((preferred, decorated))
 
     result, seen = [], set()
@@ -290,15 +336,24 @@ def decorate(item, packages, by_name, by_binary, by_directory):
         package = packages.get(family, {})
         item['_installed'] = install_date(package.get('installed'))
         item['_directory'] = package.get('directory') or ''
+    elif path.casefold() == 'ms-settings:':
+        icon = item.get('icon', '')
+        if os.path.isfile(icon):
+            item['_directory'] = str(PureWindowsPath(icon).parent)
     elif local:
         parent = PureWindowsPath(path).parent
-        record = (by_binary.get(path_token(path)) or
-                  next((by_directory[path_token(str(folder))] for folder in PureWindowsPath(path).parents
-                        if path_token(str(folder)) in by_directory), None) or
-                  by_name.get(name_key(item['name'])))
-        item['_installed'] = record[1] if record else 0
-        item['_directory'] = (record[3] if record else '') or str(parent)
-    item['_elevated'] = local and PureWindowsPath(path).suffix.casefold() in ELEVATED_EXTENSIONS
+        item['_directory'] = str(parent)
+        if item['_identity'][0] != 'windows':
+            record = (by_binary.get(path_token(path)) or
+                      next((by_directory[path_token(str(folder))] for folder in PureWindowsPath(path).parents
+                            if path_token(str(folder)) in by_directory), None) or
+                      by_name.get(name_key(item['name'])))
+            if record:
+                item['_installed'] = record[1]
+                item['_directory'] = record[3] or str(parent)
+    suffix = PureWindowsPath(path).suffix.casefold()
+    item['_elevated'] = local and (suffix in ELEVATED_EXTENSIONS or
+                                   (suffix == '.msc' and registered_shell_command(r'MSCFile\shell\runas\command')))
     if not os.path.isdir(item['_directory']):
         item['_directory'] = str(PureWindowsPath(path).parent) if local else ''
     return item

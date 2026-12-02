@@ -106,6 +106,22 @@ def render(dock, cfg, output):
         with patch.dict(dock.cfg,resource_almanac_countdown=False):
             assert '发薪日18天' not in almanac_badge_lines(dock.cfg,now)
     folder=Path(output);folder.mkdir(parents=True,exist_ok=True)
+    # Compare the same edition and glyph-free pixels on paper, berries and leaves.
+    faces=[]
+    for mode in ('light','dark'):
+        image=QImage(421,237,QImage.Format_ARGB32_Premultiplied);image.fill(Qt.transparent)
+        painter=QPainter(image)
+        try:
+            ink=draw_clock(painter,QRectF(0,0,421,237),dock,dict(cfg,content_mode=mode,
+                _now=datetime(2026,12,2,12,0),_almanac_controls='calendar'),'almanac')
+        finally:painter.end()
+        assert ink in ('#252f29','#202923') and image.save(str(folder/f'almanac-december-{mode}.png'))
+        faces.append(image)
+    for x in (10,170,290,330,380):
+        for y in (40,81,123,190):
+            if x<275 and y!=40:continue
+            before,after=(im.pixelColor(x,y).getRgb()[:3] for im in faces)
+            assert all(abs(b*223/255-a)<=2 for b,a in zip(before,after)),(x,y,before,after)
     for name, day, size, minute, term in [
             ('editorial',date(2026,11,27),(421,237),0,False),('normal',date(2026,11,19),(360,235),0,False),('snow',date(2026,11,22),(360,235),0,False),
             ('moon',date(2026,9,25),(360,235),0,False),('moon-print',date(2026,9,25),(360,235),10,False),

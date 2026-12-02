@@ -14,7 +14,10 @@ from resource_pomodoro import duration_text, elapsed_text, water_amount
 from resource_status import BATTERY_WARNING_LEVEL, low_battery_ink
 
 
-def reminder_ink(kind,light,battery_level=None):
+def reminder_ink(kind,light,battery_level=None,warning=None):
+    if kind=='weather_notice' and warning:
+        from weather_warning_icons import warning_ink
+        return warning_ink(warning,light)
     if kind=='battery':
         return low_battery_ink(BATTERY_WARNING_LEVEL if battery_level is None else battery_level,light)
     palette={'agenda':('#6246a2','#c8b6ff'), 'almanac':('#356551','#a4dbb2'),
@@ -27,7 +30,11 @@ def reminder_ink(kind,light,battery_level=None):
     return palette[kind.removesuffix('_done')][0 if light else 1]
 
 
-def reminder_icon(p,rect,kind,ink):
+def reminder_icon(p,rect,kind,ink,warning=None):
+    if kind=='weather_notice':
+        from weather_warning_icons import paint_warning
+        paint_warning(p,rect,warning or {'label':'天气预警'},ink)
+        return
     p.save()
     try:
         p.translate(rect.topLeft());p.scale(rect.width()/16,rect.height()/16)
@@ -54,15 +61,6 @@ def reminder_icon(p,rect,kind,ink):
             p.drawPath(path)
             if kind=='mail_new':
                 p.setPen(Qt.NoPen);p.setBrush(color);p.drawEllipse(QPointF(13.1,3.1),2.7,2.7)
-        elif kind=='weather_notice':
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(ink),1.4,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
-            path.moveTo(1.5,8)
-            path.cubicTo(2,1,14,1,14.5,8)
-            path.closeSubpath()
-            path.moveTo(8,8);path.lineTo(8,12)
-            path.cubicTo(8,15,11.5,15,11.5,12.5)
-            p.drawPath(path)
         elif kind=='agenda':
             p.setBrush(Qt.NoBrush);p.setPen(QPen(QColor(ink),1.5,Qt.SolidLine,Qt.RoundCap))
             p.drawRoundedRect(QRectF(2,3,12,11),2,2)
