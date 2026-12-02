@@ -70,7 +70,9 @@ def display_values(service,compact=None):
         if key in ('cpu','gpu','disk_activity') and value is not None:display=f'{value:.0f}%'
         elif key in ('disk_read','disk_write') and value is not None:display=rate(value)
         elif key=='memory' and value:
-            display=f'{value[0]:.0f}%';tip=f'{value[1]/2**30:.1f} / {value[2]/2**30:.1f} GB'
+            from resource_status import memory_capacity,memory_text
+            display=memory_text(value,cfg)
+            tip=f'{value[1]/2**30:.1f} / {memory_capacity(value[2])}'
         elif key=='network' and value:
             up,down=(readout_label(cfg,'net_up'),readout_label(cfg,'net_down')) if compact else ('上传','下载')
             display=f'{up} {rate(value[1])}   {down} {rate(value[0])}'

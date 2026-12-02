@@ -98,6 +98,18 @@ def threshold(value,maximum=100,light=False):
     return band_ink(ratio, 0, .6, 'green', light)
 
 
+def memory_capacity(byte_count):
+    return f'{byte_count / 2**30:.1f} GB'
+
+
+def memory_text(record,cfg,*,percent_digits=0):
+    if not record:
+        return '—'
+    if cfg.get('resource_memory_format','percent')=='used':
+        return memory_capacity(record[1])
+    return f'{record[0]:.{percent_digits}f}%'
+
+
 def metric_number(service,key):
     if key in ('net_down','net_up'):
         pair=service.latest.get('network')

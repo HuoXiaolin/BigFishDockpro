@@ -184,7 +184,7 @@ def page_columns(owner):
 DEFAULTS=dict(resource_enabled=False,resource_layer='bottom',resource_click_through=False,resource_auto_hide=True,resource_air_source='auto',
               resource_fold='pill',resource_collapsed=True,resource_layout={},resource_delay=3,
               resource_capsule_taskbar=False,resource_capsule_taskbar_position='custom',resource_capsule_taskbar_anchor={},
-              resource_interval=2,resource_gpu_memory_format='used',resource_taskbar=False,resource_taskbar_position='right',resource_taskbar_layer='bottom',resource_task_content_mode='auto',
+              resource_interval=2,resource_memory_format='percent',resource_gpu_memory_format='used',resource_taskbar=False,resource_taskbar_position='right',resource_taskbar_layer='bottom',resource_task_content_mode='auto',
               resource_taskbar_anchor={},resource_taskbar_click_through=False,resource_task_metrics=TASK_DEFAULT,resource_background='global',resource_content_mode='auto',resource_backdrop_mode='dynamic',resource_appearance={},resource_palette='theme',resource_tints={},resource_bt_tray=False)
 DEFAULTS.update({'resource_'+key:key in ('cpu','memory','network','gpu','rank',*FAN_METRICS) for key in METRICS})
 DEFAULTS.update(resource_system_status=True,resource_peripheral_profiles=[],resource_pomodoro=True,resource_focus_minutes=25,resource_break_minutes=5,
@@ -431,6 +431,7 @@ def normalize(cfg,strict=False):
     from appearance_presets import CONTENT_MODES
     cfg.setdefault('resource_content_mode','auto')
     cfg.setdefault('resource_task_content_mode','auto')
+    cfg.setdefault('resource_memory_format',DEFAULTS['resource_memory_format'])
     cfg.setdefault('resource_gpu_memory_format','used')
     cfg.setdefault('resource_device_palette','classic')
     for key in ('resource_compact_readout_mode','resource_task_readout_mode'):
@@ -469,7 +470,7 @@ def normalize(cfg,strict=False):
     options={'resource_content_mode':tuple(v for _,v in CONTENT_MODES),'resource_background':('global','app','custom'),'resource_backdrop_mode':tuple(value for _,value in BACKDROP_MODES),
              'resource_layer':('top','bottom'),'resource_fold':('pill','ball','bar'),'resource_app_fold':('off','light','ball'),
              'resource_palette':('theme','vivid','custom'),'resource_interval':(1,2,5),
-             'resource_task_content_mode':tuple(v for _,v in CONTENT_MODES),'resource_gpu_memory_format':('used','percent'),
+             'resource_task_content_mode':tuple(v for _,v in CONTENT_MODES),'resource_memory_format':('percent','used'),'resource_gpu_memory_format':('used','percent'),
              'resource_music_text':('wave','title','lyrics'),'resource_equalizer':('flow','spectrum'),
              'resource_ai_tray_mode':('auto','fixed'),
              'resource_runner_animal':tuple(RUNNER_ANIMALS),'resource_tray_runner_animal':tuple(RUNNER_ANIMALS),

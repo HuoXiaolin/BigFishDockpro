@@ -189,6 +189,7 @@ def daily_picture_wallpaper_checks(runtime,app,output,wallpapers,checks):
 
 def run(api,runtime,app,output,checks):
     from run_isolated_test import assert_isolated
+    from desktop_panel_tests import wait_for
     assert_isolated()
     from resource_options import DEFAULTS,migrate_docked
     from feature_config import normalize
@@ -259,8 +260,10 @@ def run(api,runtime,app,output,checks):
         peer.show()
         try:
             with patch.object(runtime,'daily_picture',peer):
-                w.setGeometry(near);assert w.liquid.drop(near.center());pump(.28)
-                assert w.pos()==near.topLeft()+QPoint(4,0) and cfg['resource_edge']=='free'
+                w.setGeometry(near);assert w.liquid.drop(near.center())
+                wait_for(app,lambda:not w.liquid.landing)
+                expected=near.topLeft()+QPoint(4,0)
+                assert w.pos()==expected and cfg['resource_edge']=='free',(w.pos(),expected,cfg['resource_edge'])
                 local=w.rect().center()
                 with patch.object(AlignedMenu,'exec_',edge_menu):
                     w.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse,local,w.mapToGlobal(local)))

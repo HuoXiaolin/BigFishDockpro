@@ -161,7 +161,7 @@ class ResourceOptions(QDialog):
          *('resource_info_'+option+'_'+kind for kind in INFO_REMINDERS for option in ('auto','width'))},
         {'resource_ai','resource_ai_tray','resource_ai_tray_mode','resource_ai_tray_provider','resource_ai_tray_metric','resource_quota_alert'},
         {'resource_halo','resource_halo_speed','resource_halo_color_mode','resource_halo_mono_color','resource_background','resource_backdrop_mode','resource_content_mode','resource_palette','resource_card_transparency','resource_badge_strength'},
-        {'resource_'+key for key in METRICS}|{'resource_interval','resource_gpu_memory_format','resource_bt_tray','resource_hide_unavailable','resource_fan_channel', *MONITOR_DEVICES.values(),
+        {'resource_'+key for key in METRICS}|{'resource_interval','resource_memory_format','resource_gpu_memory_format','resource_bt_tray','resource_hide_unavailable','resource_fan_channel', *MONITOR_DEVICES.values(),
                                               *('resource_'+role+'_sensor' for role in (*HOST_FAN_ROLES,'board_temp'))},
         {'resource_geometry_locked','resource_edge_snap','resource_edge_hide','resource_app_fold','resource_peer_snap','resource_liquid'},
         {'resource_weather','resource_weather_days','resource_weather_warning_hours','resource_air_source','resource_weather_location','resource_weather_alert_sound'},
@@ -630,6 +630,7 @@ class ResourceOptions(QDialog):
             readouts=section(layout,'资源读数')
             form=QFormLayout();readouts.addLayout(form)
             combo(form,'resource_interval','采样间隔',[(str(s)+' 秒',s) for s in (1,2,5)],cfg['resource_interval'],self.fields)
+            combo(form,'resource_memory_format','内存显示',[('占用率（%）','percent'),('已用容量（GB）','used')],cfg['resource_memory_format'],self.fields)
             combo(form,'resource_gpu_memory_format','显存显示',[('已用容量','used'),('占用率','percent')],cfg['resource_gpu_memory_format'],self.fields)
             self.fields['resource_hide_unavailable']=check('隐藏未提供读数的传感器',cfg['resource_hide_unavailable'])
             readouts.addWidget(self.fields['resource_hide_unavailable'])

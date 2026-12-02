@@ -100,12 +100,17 @@ def columns(service,variants=None,turn=0):
             if service.fps:
                 number=service.fps.value;tip=service.fps.name
                 if number is not None:value=f'{number:.0f}'
+        elif key=='memory':
+            from resource_status import memory_text
+            entry=data.get(key)
+            value=memory_text(entry,service.cfg,percent_digits=1)
+            if entry:number=entry[0]
         else:
             entry=data.get(key)
             if key in MONITOR_DEVICES:tip=service.monitor_scope(key)
             if entry is not None:
-                number=entry[0] if key=='memory' else entry
-                value=f'{number:.1f}%' if key=='memory' else f'{number:.0f}%'
+                number=entry
+                value=f'{number:.0f}%'
         return (label,value,key,number,tip)
     groups = {
         'cpu_temp': [(cell('cpu_temp'),cell('cpu_power'))],
@@ -257,7 +262,8 @@ class TaskbarReadout(QWidget):
         from taskbar_media import spacing
         # A small per-column high-water mark avoids movement on every numeric tick.
         signature=(tuple(self.service.cfg['resource_task_metrics']),fm.fontDpi(),fm.height(),self.service.cfg['resource_task_font'],
-                   tuple(self.service.cfg.get('resource_readout_labels',{}).items()),self.service.cfg.get('resource_gpu_memory_format','used'))
+                   tuple(self.service.cfg.get('resource_readout_labels',{}).items()),
+                   self.service.cfg.get('resource_memory_format','percent'),self.service.cfg.get('resource_gpu_memory_format','used'))
         if signature!=getattr(self,'width_signature',None):self.width_signature=signature;self.widths={}
         result=[]
         for pair in pairs:

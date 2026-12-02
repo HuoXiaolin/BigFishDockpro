@@ -299,12 +299,12 @@ def visible_component_count(layout, key):
 
 
 @lru_cache(maxsize=256)
-def reading_width(key,label,dense,panel_height,side):
+def reading_width(key,label,dense,panel_height,side,load_sample='100%'):
     caption, value = readout_fonts(panel_height,dense)
     names, numbers = QFontMetrics(caption), QFontMetrics(value)
     if key in ('cpu','gpu','memory'):
         ring_room=side+2 if side and not dense else 0
-        return max(26,ring_room+max(numbers.horizontalAdvance('100%'),names.horizontalAdvance(label))+2)
+        return max(26,ring_room+max(numbers.horizontalAdvance(load_sample),names.horizontalAdvance(label))+2)
     sample = READING_SAMPLES.get(SENSOR_UNITS.get(key,key),'999')
     return max(26,min(names.horizontalAdvance(label),caption.pixelSize()*9)+2,numbers.horizontalAdvance(sample)+2)
 
@@ -348,7 +348,13 @@ def cell_width(row,dense,window,tile_height=None):
         fields,gap=network_fields(primary,network_rows(window.service,compact=True))
         return max(26,fields.total(gap,gap))
     side=badge_height(window) if tile_height is None else tile_height
-    width=reading_width(key,row[1],dense,window.height(),side if window.service.cfg['resource_compact_rings'] else 0)
+    cfg=window.service.cfg
+    load_sample='100%'
+    if key=='memory' and cfg.get('resource_memory_format')=='used':
+        from resource_status import memory_capacity
+        record=window.service.latest.get('memory')
+        if record:load_sample=memory_capacity(record[2])
+    width=reading_width(key,row[1],dense,window.height(),side if cfg['resource_compact_rings'] else 0,load_sample)
     if key not in ('cpu','gpu','memory','network'):
         actual=QFontMetrics(readout_fonts(window.height(),dense)[1]).horizontalAdvance(row[2])
         width=max(width,actual+2)

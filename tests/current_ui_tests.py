@@ -143,14 +143,18 @@ def run(output):
             test_options=dict(optical,text_color=foreground,show_date=True,theme='dark' if name=='dark' else 'light')
             painter=QPainter(image);draw_clock(painter,QRectF(0,0,354,195),dock,test_options,'analog',backdrop);painter.end()
             image.save(str(output/('clock-contrast-'+name+'.png')))
-        # The reported transparent white clock may have no screen capture available.
-        fallback_options=dict(optical,text_color='#ffffff',show_date=True,theme='auto',material='clear')
-        fallback=QImage(354,195,QImage.Format_ARGB32_Premultiplied);fallback.fill(QColor('#2477d7'))
-        painter=QPainter(fallback);draw_clock(painter,QRectF(0,0,354,195),dock,fallback_options,'analog',None);painter.end()
-        white_pixels=sum(1 for y in range(45,150) for x in range(200,338) if min(fallback.pixelColor(x,y).red(),fallback.pixelColor(x,y).green(),fallback.pixelColor(x,y).blue())>200)
-        assert white_pixels>300,white_pixels
-        fallback.save(str(output/'clock-transparent-white-no-capture.png'))
-        checks.append('transparent white clock without screen capture: rendered time remains bright on a saturated blue background')
+        # Automatic contrast falls back to the system palette when capture is unavailable.
+        fallback_options=dict(optical,source='custom',text_color='#ffffff',show_date=True,theme='auto',material='clear')
+        for system_light,bg,filename in [(False,'#2477d7','clock-transparent-white-no-capture.png'),
+                                         (True,'#e6edf5','clock-transparent-dark-no-capture.png')]:
+            fallback=QImage(354,195,QImage.Format_ARGB32_Premultiplied);fallback.fill(QColor(bg))
+            with patch.object(dock,'_sys_light',system_light):
+                painter=QPainter(fallback);draw_clock(painter,QRectF(0,0,354,195),dock,fallback_options,'analog',None);painter.end()
+            pixels=(fallback.pixelColor(x,y).getRgb()[:3] for y in range(45,150) for x in range(200,338))
+            visible=sum(max(rgb)<110 if system_light else min(rgb)>200 for rgb in pixels)
+            assert visible>300,(system_light,visible)
+            fallback.save(str(output/filename))
+        checks.append('Transparent clock without screen capture renders bright time for a dark system palette and dark time for a light palette.')
         checks.append('clock contrast: transparent clock rendered over light, dark and saturated blue test backgrounds, including custom green text')
         dialog=ClockOptions(clock);dialog.show();app.processEvents()
         dialog.fields['style'].setCurrentIndex(dialog.fields['style'].findData('stacked'))

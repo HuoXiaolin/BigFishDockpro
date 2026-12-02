@@ -170,6 +170,40 @@ def run(api,runtime,root,app,output,checks):
         service.accept_sample(data)
         assert set(SENSOR_UNITS)<=set(row[0] for row in display_values(service))
         from taskbar_readout import columns
+        from resource_status import memory_text, metric_number
+        from resource_charts import text as chart_text
+        from resource_compact import cell_width
+        from compact_text import readout_fonts
+        from PyQt5.QtGui import QFontMetrics
+        painted_labels=[]
+        def record_text(painter,area,label,*style):
+            painted_labels.append(label)
+            return chart_text(painter,area,label,*style)
+        w.select_page('resources')
+        with patch.dict(cfg,resource_memory=True,resource_compact_metrics=['memory'],resource_task_metrics=['memory']):
+            for mode,card_text,task_text in [('percent','42%','42.0%'),('used','6.7 GB','6.7 GB')]:
+                cfg['resource_memory_format']=mode
+                for folded in (False,True):
+                    row=next(r for r in display_values(service,folded) if r[0]=='memory')
+                    assert row[2]==card_text and '16.0 GB' in row[3]
+                w.refresh()
+                painted_labels.clear()
+                with patch('resource_charts.text',record_text):
+                    w.graph.grab()
+                assert card_text in painted_labels
+                assert columns(service)[0][0][1:4]==(task_text,'memory',42.)
+                assert metric_number(service,'memory')==42.
+            assert memory_text((50,8*2**30,16*2**30),cfg)=='8.0 GB'
+            assert memory_text((0,0,16*2**30),cfg)=='0.0 GB'
+            with patch.dict(service.latest,memory=(99.8,127.75*2**30,128*2**30)):
+                row=display_values(service,True)[0]
+                assert row[2]=='127.8 GB'
+                for dense in (False,True):
+                    font=readout_fonts(w.height(),dense)[1]
+                    assert cell_width(row,dense,w)>=QFontMetrics(font).horizontalAdvance(row[2])
+            with patch.dict(service.latest,memory=None):
+                assert display_values(service,True)[0][2]=='—' and columns(service)[0][0][1:4]==('—','memory',None)
+        checks.append('System RAM format reaches the resource card painter, folded capsule and taskbar. GB retains one decimal, wide readings fit, and colors and gauges keep the measured percentage.')
         from resource_probes import valid_reading
         assert valid_reading('gpu_memory',dict(value=None,used_bytes=0)) and not valid_reading('gpu_memory',dict(value=None))
         with patch.dict(cfg,resource_gpu_memory=True,resource_compact_metrics=['gpu_memory'],resource_task_metrics=['gpu_memory'],resource_task_devices={}):
@@ -291,11 +325,17 @@ def run(api,runtime,root,app,output,checks):
         mode.setCurrentIndex(mode.findData('app'))
         dialog.fields['resource_task_font'].setValue(18)
         dialog.tabs.setCurrentIndex(5)
+        ram_format=dialog.fields['resource_memory_format']
+        assert ram_format.currentData()=='percent' and ram_format.count()==2
+        ram_format.setCurrentIndex(ram_format.findData('used'))
         memory_format=dialog.fields['resource_gpu_memory_format']
         memory_format.setCurrentIndex(memory_format.findData('percent'))
         assert dialog.commit()
         saved=api.load_config()
+        assert saved['resource_memory_format']=='used'
         assert saved['resource_task_font']==18 and saved['resource_task_content_mode']=='app' and saved['resource_gpu_memory_format']=='percent'
+        ram_format.setCurrentIndex(ram_format.findData('percent'))
+        assert dialog.commit() and api.load_config()['resource_memory_format']=='percent'
         dialog.tabs.setCurrentIndex(2);app.processEvents();dialog.grab().save(str(output/'upgrade-settings-compact.png'))
         dialog.tabs.setCurrentIndex(3);app.processEvents();dialog.grab().save(str(output/'upgrade-settings-media.png'));dialog.reject()
         dialog.tabs.setCurrentIndex(4);dialog.show();app.processEvents()

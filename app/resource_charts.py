@@ -241,13 +241,10 @@ class MetricDisplay(DashboardCard):
             y = self.load_height * (2 if both and not paired else 1)
         if 'memory' in self.rows:
             record = service.latest.get('memory')
-            value = '—'
-            if record:
-                total = f'{record[2]/2**30:.1f}'.removesuffix('.0')
-                value = f'{record[1]/2**30:.1f} / {total} GB'
+            label,value,_ = self.rows['memory']
             value_font=QFont('Segoe UI');value_font.setPixelSize(12);value_font.setWeight(QFont.DemiBold)
             split=max(0,w-QFontMetrics(value_font).horizontalAdvance(value)-5)
-            text(p,QRectF(0,y,split,17),self.rows['memory'][0],cfg['muted'],11)
+            text(p,QRectF(0,y,split,17),label,cfg['muted'],11)
             text(p,QRectF(split,y,w-split,17),value,cfg['ink'],12,QFont.DemiBold,Qt.AlignRight)
             gauge = QRectF(0,y+18,w,3)
             fill(p,gauge,track,2)
