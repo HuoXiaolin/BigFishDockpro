@@ -55,6 +55,8 @@ def run(output):
         run_desktop_shortcut(app,api,runtime,root.name,checks)
         from update_source_tests import run as run_update_sources
         run_update_sources(api,runtime,output,checks)
+        from compact_face_art_tests import run as check_compact_art
+        check_compact_art(output,checks)
         from usage_stats_tests import run as run_usage_stats
         run_usage_stats(api,runtime,root.name,output,checks)
         from shell_appearance_tests import run as run_shell_appearance

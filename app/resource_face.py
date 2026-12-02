@@ -3,7 +3,9 @@
 import math,time
 from PyQt5 import QtCore,QtGui
 from PyQt5.QtCore import Qt
+from face_geometry import EYE_HEIGHT, EYE_OFFSET, EYE_WIDTH, MOUTH_STROKE, MOUTH_WIDTH, MOUTH_Y, SMILE_DEPTH
 from resource_spring import clamp
+from face_moods import ANIMALS, MOOD_NAMES
 
 class PetFace:
     """Wisland 小表情，适配本应用主题。
@@ -13,7 +15,7 @@ class PetFace:
       开心 · 眨眼 · 爱心 · 星星眼 · 害羞 · 嘟嘴 · 眯眼
     s 为缩放（灵动岛上 1.0，主页上更大）。"""
 
-    MOODS = ["happy", "wink", "love", "star", "shy", "pout", "squint"]
+    MOODS = tuple(key for key in MOOD_NAMES if key != 'default')
 
     def __init__(self):
         from resource_spring import Spring
@@ -75,7 +77,7 @@ class PetFace:
             gap = 2.4 + (math.sin(now * 12.9898) * 0.5 + 0.5) * 3.2
             self.blink_at = now + gap * (1.6 if self.tired.x > 0.3 else 1.0)
         b = 0.0
-        if self.blink_at <= now < self.blink_at + dur and m in ("default", "pout", "shy", "star"):
+        if self.blink_at <= now < self.blink_at + dur and (m in ("default", "pout", "shy", "star") or m in ANIMALS):
             b = math.sin((now - self.blink_at) / dur * math.pi)
         return b
 
@@ -109,13 +111,17 @@ class PetFace:
             for sp in (self.ex,self.ey,self.lh,self.rh,self.tired,self.wide,self.morph,self.blush):sp.x=sp.target;sp.v=0
         b = self._step(look, near, s) if animate else 0
         m = getattr(self, "_m", "default")
+        if m in ANIMALS:
+            from animal_face import paint_animal
+            paint_animal(p,self,m,cx,cy,s,a,b,colors,anchors,animate)
+            return
         now = time.monotonic()
         tired = clamp(self.tired.x, 0, 1)
         wide = clamp(self.wide.x, -0.3, 1.0)
         morph = clamp(self.morph.x, 0, 1)
         lx, ly = self.ex.x, self.ey.x
         bounce = math.sin(now * 16) * 1.6 * s if m == "laugh" else 0.0
-        base_w, base_h, gap = 11.0 * s, 15.0 * s, 15.0 * s
+        base_w, base_h = EYE_WIDTH * s, EYE_HEIGHT * s
         eye_col = ink(0.95 * a)
         glow_col = QtGui.QColor(colors["ink"]) if not colors["light"] else QtGui.QColor(0, 0, 0, 0)
         pink = QtGui.QColor(255, 92, 138)
@@ -124,7 +130,7 @@ class PetFace:
             p.save()
             try:
                 # 被按压时两只眼睛各自向外倾斜（按在中间时最明显）
-                x, y = anchors[index] if anchors else (cx + side * (gap / 2 + base_w / 2), cy)
+                x, y = anchors[index] if anchors else (cx + side * EYE_OFFSET * s, cy)
                 _ex0 = x + side * self.spread * s / 2 + lx * 5.0 * s
                 _ey0 = y + ly * 3.0 * s
                 if abs(self.tilt) > 0.05:
@@ -213,17 +219,17 @@ class PetFace:
                 p.setBrush(c)
                 p.drawEllipse(QtCore.QPointF(ex + side * 7.5 * s, ey + base_h * 0.55), 4.4 * s, 2.4 * s)
         # 嘴
-        x, y = anchors[2] if anchors else (cx, cy + base_h * 0.66)
+        x, y = anchors[2] if anchors else (cx, cy + MOUTH_Y * s)
         mx = x + lx * 5.0 * s
         my = y + ly * 3.0 * s + bounce
         mc = ink(0.9 * a)
         p.setBrush(Qt.NoBrush)
-        pen = QtGui.QPen(mc, 1.8 * s, Qt.SolidLine, Qt.RoundCap)
+        pen = QtGui.QPen(mc, MOUTH_STROKE * s, Qt.SolidLine, Qt.RoundCap)
         if m in ("happy", "wink", "love", "shy") or (anchors and m == "default"):
             path = QtGui.QPainterPath()
-            mw = 7.0 * s
+            mw = MOUTH_WIDTH * s
             path.moveTo(mx - mw / 2, my)
-            path.quadTo(mx, my + 4.2 * s, mx + mw / 2, my)
+            path.quadTo(mx, my + SMILE_DEPTH * s, mx + mw / 2, my)
             p.setPen(pen)
             p.drawPath(path)
         elif m == "laugh":

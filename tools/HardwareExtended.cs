@@ -64,10 +64,10 @@ internal static class HardwareExtended {
                     channels.Add(provider,id,name,value);
                     return;
                 }
-                if(type=="Load" && gpu && (label.Contains("memory") || label.Contains("vram"))){key="gpu_memory";title="显存占用";}
+                if(type=="Load" && gpu && (label=="gpu memory" || label=="gpu memory usage" || label=="dedicated memory usage" || label=="vram usage") && value<=100){key="gpu_memory";title="显存占用";}
                 if(type=="Temperature") {
                     if(wanted.Contains("board_temp")) channels.AddTemperature(provider,id,name,value);
-                    if(id.Contains("hdd/") || id.Contains("nvme/") || id.Contains("ssd/")){key="disk_temp";title="磁盘温度";}
+                    if((id.Contains("hdd/") || id.Contains("nvme/") || id.Contains("ssd/")) && !label.Contains("critical") && !label.Contains("warning") && !label.Contains("threshold")){key="disk_temp";title="磁盘温度";}
                     else if(label.Contains("chassis") || label.Contains("case") || label.Contains("ambient")){key="case_temp";title="机箱温度";}
                 }
                 if(key!=null && wanted.Contains(key))put(key,value,provider+" · "+name,title);

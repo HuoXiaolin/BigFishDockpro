@@ -255,6 +255,31 @@ internal static class HardwareFans {
         }
     }
 
+    internal static void ReadStorageTemperatures(HashSet<uint> disks,Action<uint,double,string> read) {
+        AppDomain.CurrentDomain.AssemblyResolve += ResolveFanAssembly;
+        try { ReadStorageHardware(disks,read); }
+        finally { AppDomain.CurrentDomain.AssemblyResolve -= ResolveFanAssembly; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ReadStorageHardware(HashSet<uint> disks,Action<uint,double,string> read) {
+        var computer=new Computer {IsStorageEnabled=true};
+        try {
+            computer.Open();
+            foreach(var disk in computer.Hardware.OfType<LibreHardwareMonitor.Hardware.Storage.StorageDevice>()) {
+                if(disk.Storage==null || disk.Storage.DriveNumber<0)continue;
+                uint number=(uint)disk.Storage.DriveNumber;
+                if(disks.Count!=0 && !disks.Contains(number))continue;
+                try {disk.Update();} catch(IOException) {continue;} catch(UnauthorizedAccessException) {continue;}
+                var sensor=disk.Sensors.Where(s=>s.SensorType==SensorType.Temperature && s.Value>0 && s.Value<=150 &&
+                    !Regex.IsMatch(s.Name,"critical|warning|threshold|maximum|minimum",RegexOptions.IgnoreCase))
+                    .OrderByDescending(s=>s.Name.Equals("Temperature",StringComparison.OrdinalIgnoreCase) ||
+                        s.Name.IndexOf("composite",StringComparison.OrdinalIgnoreCase)>=0).ThenBy(s=>s.Index).FirstOrDefault();
+                if(sensor!=null)read(number,sensor.Value.Value,sensor.Name);
+            }
+        } finally {computer.Close();}
+    }
+
     internal static void ReadMissing(HashSet<string> wanted, Channels channels) {
         if (wanted.Count == 0)
             return;

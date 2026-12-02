@@ -64,23 +64,53 @@ def fullscreen_round_trip(runtime, app, bar, checks):
     checks.append('Taskbar monitor preserves the native window, verified slot, selected page, readings and sampling demand across two fullscreen applications and return. Both layers, a second display and Explorer recreation checked.')
 
 
+def check_column_limit(strip, checks):
+    from taskbar_media import spacing
+    from taskbar_readout import parameter_pages
+    assert parameter_pages([74]*13,500,4)==[(0,6,464),(6,12,464),(12,13,74)]
+    assert parameter_pages([247,249,3,525],500,4)==[(0,2,500),(2,3,3),(3,4,500)]
+    original=strip.geometry(),strip.cells,strip.page,strip.page_count,strip.device_variants
+    try:
+        with patch.dict(strip.service.cfg,resource_task_music=False,resource_task_threshold=False,resource_task_font=11), \
+             patch.object(strip,'vertical',return_value=False):
+            strip.device_variants={}
+            strip.cells=[((f'P{i}','12%','cpu',12,''),None) for i in range(13)]
+            strip.resize(640,44);strip.page=0
+            strip.grab();assert strip.page_count==3 and len(strip.text_bounds)==6
+            strip.page=2;strip.grab();assert len(strip.text_bounds)==1
+            strip.page=0;strip.resize(94,44);strip.grab()
+            assert strip.page_count>3 and 0<len(strip.text_bounds)<6
+            strip.cells=[(('Wide'*60,'12%','cpu',12,''),None)]
+            pad=spacing(strip.service.cfg,4)
+            assert strip.preferred_width(strip.cells)==500+2*pad
+            strip.resize(640,44);strip.grab()
+            assert len(strip.text_bounds)==1 and strip.text_bounds[0].width()==500
+    finally:
+        bounds,strip.cells,strip.page,strip.page_count,strip.device_variants=original
+        strip.setGeometry(bounds)
+    checks.append('Horizontal taskbar: real paints cap the parameter area at 500 logical pixels and six columns; 13 short columns make 6/6/1 and narrower slots paginate earlier.')
+
+
 def check_background_ink(strip,bar,output):
     from background_contrast import contrast
-    from resource_status import value_shade, threshold
-    from taskbar_readout import readable_accent
+    from resource_status import value_shade, threshold, transfer_inks
+    from taskbar_readout import light_readout_accent, readable_accent
     dock=strip.service.runtime.dock
     frames={int(strip.winId()):(2050,42,300,40),bar['hwnd']:(1800,40,1200,44)}
     original=strip.geometry(),strip.cells,strip.surface_rgb,strip.surface_bar
     try:
-        with patch.object(dock,'preview',False),patch.dict(strip.service.cfg,adaptive_text_material=True,
-                resource_task_font=14,resource_limits={}),patch('window_layers.client_frame',side_effect=frames.get), \
+        with patch.object(dock,'preview',False),patch.dict(strip.service.cfg,adaptive_text_material=True,resource_task_content_mode='auto',taskbar_mode='system',
+                resource_task_font=14,resource_limits={},resource_rate_bands={}),patch('window_layers.client_frame',side_effect=frames.get), \
                 patch('window_layers.native') as native,patch('taskbar_surface.composed_samples') as sample:
             native.return_value.WindowFromPoint.return_value=bar['hwnd']
             native.return_value.GetAncestor.return_value=bar['hwnd']
             strip.resize(300,40)
-            strip.cells=[(('CPU','50%','cpu',50,''),('GPU','65%','gpu',65,'')),
-                         (('内存','90%','memory',90,''),('↑','12K/s','net_up',12*1024,''))]
-            for label,rgb,ink in (('dark',(30,31,62),'#ffffff'),('light',(223,226,247),'#000000')):
+            upload=round(1.3*2**20)
+            strip.cells=[(('CPUT','70.4°C','cpu_temp',70.4,''),('GPUT','53.5°C','gpu_temp',53.5,'')),
+                         (('MEM','90%','memory',90,''),('FPS','44','fps',44,'')),
+                         (('↑','1.3M/s','net_up',upload,''),('↓','11K/s','net_down',11*1024,''))]
+            snapshots=[]
+            for label,rgb,ink in (('dark',(67,49,151),'#ffffff'),('light',(223,226,247),'#000000')):
                 light=label=='light'
                 sample.return_value=(rgb,)*18
                 strip.refresh_surface()
@@ -90,18 +120,51 @@ def check_background_ink(strip,bar,output):
                 with patch.dict(strip.service.cfg,resource_task_threshold=False):
                     plain=strip.grab().toImage()
                     assert strip.foreground_ink==ink
-                shades=[threshold(n,100,light) for n in (50,65,90)]
-                shades.append(value_shade(strip.service,'net_up',12*1024,light))
+                shades=[threshold(n,100,light) for n in (70.4,53.5,90)]
+                arrow,number=transfer_inks(strip.service,'net_up',upload,light)
+                assert arrow==number and QColor(number).hslHue()-QColor(shades[0]).hslHue()>15
+                assert number!=transfer_inks(strip.service,'net_up',upload,light,False)[1]
+                shades.extend((number,value_shade(strip.service,'net_down',11*1024,light)))
                 colored=strip.grab().toImage()
                 pixels={colored.pixelColor(x,y).name() for x in range(colored.width()) for y in range(colored.height())
                         if colored.pixelColor(x,y).alpha()>245}
                 for shade in shades:
-                    adapted=readable_accent(shade,rgb,light)
-                    assert contrast(rgb,adapted)>=4.5 and adapted in pixels,(label,shade,adapted)
+                    if light:
+                        adapted=light_readout_accent(shade)
+                        source,actual=QColor(shade),QColor(adapted)
+                        assert abs(source.hsvHue()-actual.hsvHue())<=1
+                        assert actual.saturationF()>.9 and actual.valueF()>source.valueF()+.2
+                    else:
+                        adapted=readable_accent(shade,rgb,False)
+                        assert contrast(rgb,adapted)>=4.5
+                    assert adapted in pixels,(label,shade,adapted)
                 assert colored!=plain and ink in pixels
+                colored.setDevicePixelRatio(1.)
                 canvas=QPixmap(colored.size());canvas.fill(QColor(*rgb));p=QPainter(canvas)
                 p.drawImage(0,0,colored);p.end()
                 assert canvas.save(str(output/f'taskbar-contrast-{label}.png'))
+                snapshots.append(canvas)
+            comparison=QPixmap(snapshots[0].width(),sum(image.height() for image in snapshots));p=QPainter(comparison)
+            for idx,image in enumerate(snapshots):p.drawPixmap(0,idx*image.height(),image)
+            p.end();assert comparison.save(str(output/'taskbar-upload-colors.png'))
+            cfg=strip.service.cfg
+            for mode,theme,ink in [('dark','light','#ffffff'),('light','dark','#000000'),
+                                   ('app','dark','#ffffff'),('app','light','#000000')]:
+                with patch.dict(cfg,resource_task_content_mode=mode,theme=theme):
+                    sample.reset_mock()
+                    strip.refresh_surface()
+                    image=strip.grab().toImage()
+                    assert strip.foreground_ink==ink
+                    expected=threshold(90,100,ink=='#000000')
+                    if ink=='#000000':expected=light_readout_accent(expected)
+                    assert any(image.pixelColor(x,y).name()==expected for x in range(image.width()) for y in range(image.height()))
+                    sample.assert_not_called()
+            with patch.dict(cfg,taskbar_mode='color',taskbar_color='#181c22',taskbar_opacity=90):
+                strip.refresh_surface()
+                assert strip.surface_rgb==(24,28,34)
+                with patch.dict(cfg,adaptive_text_material=False),patch('desktop_underlay.underlay_samples',return_value=[(241,240,239)]*9):
+                    strip.refresh_surface()
+                    assert strip.surface_rgb==(241,240,239)
     finally:
         bounds,strip.cells,strip.surface_rgb,strip.surface_bar=original
         strip.setGeometry(bounds)
@@ -184,7 +247,10 @@ def run(api,runtime,app,output,checks):
             strip.grab();app.processEvents();native=wintypes.RECT();assert user.GetWindowRect(int(strip.winId()),ctypes.byref(native))
             target=strip.media_actions['PlayPause'].center()
             hit=wintypes.POINT(native.left+round(target.x()*(native.right-native.left)/strip.width()),native.top+round(target.y()*(native.bottom-native.top)/strip.height()))
-            assert user.WindowFromPoint(hit)==int(strip.winId()),'The native music hit target belongs to another window'
+            actual=user.WindowFromPoint(hit)
+            if actual!=int(strip.winId()):
+                from window_layers import window_class
+                raise AssertionError(f'Music hit ({hit.x}, {hit.y}) belongs to {window_class(actual) if actual else "no window"}; strip bounds {native.left,native.top,native.right,native.bottom}')
             # Reproduce Explorer becoming topmost over an otherwise visible strip.
             from PyQt5.QtWidgets import QWidget
             from taskbar_input import place_layer, restore_input_layer
@@ -230,7 +296,9 @@ def run(api,runtime,app,output,checks):
                 service.latest['memory']=(value,12,16);strip.refresh();img=strip.grab().toImage();images.append(img)
                 assert any(img.pixelColor(x,y).name()==threshold(value,100,strip.system_mode!=0) for x in range(img.width()) for y in range(img.height()))
             assert all(first!=second for first,second in zip(images,images[1:]))
+            check_column_limit(strip,checks)
             check_background_ink(strip,bar,output)
+            checks.append('Taskbar black/white text, original-color threshold readings and upload color render on both backgrounds; manual modes and follow-app bypass sampling. Material priority and background-only modes verified.')
             from resource_display_mode_tests import check_taskbar
             check_taskbar(strip,output)
             checks.append('Taskbar metrics keep their slots during independent GPU and per-monitor FPS rotation. Fixed monitor, measured zero, missing and reconnected display, fullscreen pause and device selection dialog verified.')

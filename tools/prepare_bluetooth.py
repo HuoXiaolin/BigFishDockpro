@@ -10,6 +10,7 @@ SOURCE=ROOT/'tools'/'BluetoothBattery.cs'
 PERIPHERALS=ROOT/'tools'/'PeripheralBattery.cs'
 CUSTOM_PERIPHERALS=ROOT/'tools'/'PeripheralBattery.Custom.cs'
 SENSORS=ROOT/'tools'/'HardwareSensors.cs'
+GPU_MEMORY=ROOT/'tools'/'HardwareMemory.cs'
 CPU=ROOT/'tools'/'CpuSensors.cs'
 EXTENDED=ROOT/'tools'/'HardwareExtended.cs'
 FANS=ROOT/'tools'/'HardwareFans.cs'
@@ -26,7 +27,7 @@ def prepare(dotnet: Path = SHARED_DOTNET):
     import prepare_fan_monitor
     libraries=prepare_fan_monitor.prepare()
     fan_monitor=next(p for p in libraries if p.name=='LibreHardwareMonitorLib.dll')
-    sources=(SOURCE,PERIPHERALS,CUSTOM_PERIPHERALS,SENSORS,CPU,EXTENDED,FANS,TASKBAR,APP_TRAFFIC,LOCATION,TOUCHPAD)
+    sources=(SOURCE,PERIPHERALS,CUSTOM_PERIPHERALS,SENSORS,GPU_MEMORY,CPU,EXTENDED,FANS,TASKBAR,APP_TRAFFIC,LOCATION,TOUCHPAD)
     inputs=(*sources,*MODULES,*libraries,Path(__file__),Path(prepare_fan_monitor.__file__))
     if TARGET.is_file() and TARGET.stat().st_mtime_ns>=max(p.stat().st_mtime_ns for p in inputs):return TARGET
     dotnet=dotnet.resolve()
@@ -45,6 +46,7 @@ def prepare(dotnet: Path = SHARED_DOTNET):
     refs += [fx/'WPF'/(n+'.dll') for n in ('WindowsBase','UIAutomationClient','UIAutomationTypes')]
     refs += [metadata/(n+'.winmd') for n in ('Windows.Devices','Windows.Foundation','Windows.Security','Windows.Storage','Windows.System')]
     refs.append(fan_monitor)
+    refs.append(next(p for p in libraries if p.name=='DiskInfoToolkit.dll'))
     TARGET.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=TARGET.parent) as folder:
         output=Path(folder)/TARGET.name

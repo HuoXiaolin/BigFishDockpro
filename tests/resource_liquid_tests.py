@@ -319,11 +319,12 @@ def run(api,runtime,app,output,checks):
         assert cfg['resource_layout']==old and cfg['resource_edge']==old_edge and w.geometry()==old_rect
         service.set_options(motion_enabled=False);assert not w.liquid.watch.isActive() and not w.liquid.frames.isActive()
         w.move(w.x(),w.y()+30);w.liquid.drop(w.geometry().center());assert not w.liquid.landing
-        # Seven vector expressions, both app themes, no widget/layout changes.
+        # Keep the original expression gallery; animal expressions have their own gallery.
+        from face_moods import ANIMALS
         montage=QImage(7*90,144,QImage.Format_ARGB32_Premultiplied);montage.fill(Qt.transparent);p=QPainter(montage);p.setRenderHint(QPainter.Antialiasing)
         for row,light in enumerate((True,False)):
             p.fillRect(0,row*72,630,72,QColor('#f3f7fa' if light else '#202532'))
-            for i,mood in enumerate(PetFace.MOODS):
+            for i,mood in enumerate(m for m in PetFace.MOODS if m not in ANIMALS):
                 face=PetFace();face.mood=mood;face._near=True;face.blink_at=time.monotonic()+100
                 for _ in range(70):face._t=time.monotonic()-.05;face._step(QPointF(),True,.9)
                 colors=dict(ink='#172836' if light else '#e1edf3',light=light)

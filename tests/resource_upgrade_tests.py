@@ -163,11 +163,35 @@ def run(api,runtime,root,app,output,checks):
         service.sync();w=service.window;assert service.deck and service.deck.process.state()==0
         sensors={key:dict(value=84 if key.endswith('temp') else 72 if key=='gpu_memory' else 1300 if key.endswith(('fan','pump')) else 3100 if key.endswith('frequency') else 1.2 if key.endswith('voltage') else 32,
                          label=METRICS[key],source='隔离测试数据') for key in SENSOR_UNITS}
+        sensors['gpu_memory'].update(used_bytes=432*2**20,total_bytes=600*2**20)
         service.sensors.values=sensors
         data=dict(time=time.monotonic(),cpu=62.,gpu=84.,memory=(42.,6.72*2**30,16*2**30),network=(2**20,220*1024),cpu_cores=[20,40,61,80]*4,
             traffic=dict(day=(3*2**30,800*2**20),month=(30*2**30,8*2**30),year=(300*2**30,80*2**30),days={'2026-11-07':[3*2**30,800*2**20]},error=''))
         service.accept_sample(data)
         assert set(SENSOR_UNITS)<=set(row[0] for row in display_values(service))
+        from taskbar_readout import columns
+        from resource_probes import valid_reading
+        assert valid_reading('gpu_memory',dict(value=None,used_bytes=0)) and not valid_reading('gpu_memory',dict(value=None))
+        with patch.dict(cfg,resource_gpu_memory=True,resource_compact_metrics=['gpu_memory'],resource_task_metrics=['gpu_memory'],resource_task_devices={}):
+            for mode,capacity,strip_value in [('used','432 MB','432MB'),('percent','72 %','72%')]:
+                cfg['resource_gpu_memory_format']=mode
+                for folded in (True,False):
+                    row=next(r for r in display_values(service,folded) if r[0]=='gpu_memory')
+                    assert row[2]==capacity and '600 MB' in row[3]
+                assert columns(service)[0][0][1:4]==(strip_value,'gpu_memory',72)
+            from taskbar_devices import choices_for
+            a,b='gpu:'+'1'*32,'gpu:'+'2'*32
+            from resource_devices import Device
+            per_gpu={a:sensors['gpu_memory'],b:dict(value=0,used_bytes=0,total_bytes=2**30,source='独显')}
+            with patch.dict(service.hardware,gpu={a:Device('核显',1),b:Device('独显',2)}),patch.dict(service.sensors.task_devices,gpu_memory=per_gpu):
+                cfg['resource_gpu_memory_format']='used'
+                slots=choices_for(service,'gpu_memory','rotate',[],str)['gpu_memory']
+                assert [(c[1],c[3]) for c in slots]==[('432MB',72),('0MB',0)]
+                pinned=choices_for(service,'gpu_memory','fixed',[b],str)['gpu_memory'][0]
+                assert pinned[:2]==('GPUM','0MB')
+                del per_gpu[b]
+                assert choices_for(service,'gpu_memory','fixed',[b],str)['gpu_memory'][0][1]=='—'
+        checks.append('VRAM capacity and occupancy reach the expanded card, compact capsule and taskbar, including per-adapter rotation, a measured zero and a missing pinned GPU.')
         bridge=service.deck
         # The detail dialog opens on the last seven days.
         now=datetime.now().astimezone()
@@ -260,7 +284,18 @@ def run(api,runtime,root,app,output,checks):
         w.select_page('music');app.processEvents();w.grab().save(str(output/'upgrade-music-light.png'))
         cfg['resource_appearance']['theme']='dark';w.sync_window()
         dialog=ResourceOptions(service);dialog.show();app.processEvents()
-        dialog.fields['resource_task_font'].setValue(18);assert dialog.commit() and api.load_config()['resource_task_font']==18
+        from appearance_presets import CONTENT_MODES
+        dialog.tabs.setCurrentIndex(1)
+        mode=dialog.fields['resource_task_content_mode']
+        assert [(mode.itemText(i),mode.itemData(i)) for i in range(mode.count())]==CONTENT_MODES
+        mode.setCurrentIndex(mode.findData('app'))
+        dialog.fields['resource_task_font'].setValue(18)
+        dialog.tabs.setCurrentIndex(5)
+        memory_format=dialog.fields['resource_gpu_memory_format']
+        memory_format.setCurrentIndex(memory_format.findData('percent'))
+        assert dialog.commit()
+        saved=api.load_config()
+        assert saved['resource_task_font']==18 and saved['resource_task_content_mode']=='app' and saved['resource_gpu_memory_format']=='percent'
         dialog.tabs.setCurrentIndex(2);app.processEvents();dialog.grab().save(str(output/'upgrade-settings-compact.png'))
         dialog.tabs.setCurrentIndex(3);app.processEvents();dialog.grab().save(str(output/'upgrade-settings-media.png'));dialog.reject()
         dialog.tabs.setCurrentIndex(4);dialog.show();app.processEvents()

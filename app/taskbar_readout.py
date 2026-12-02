@@ -9,13 +9,52 @@ from ui_style import AlignedMenu
 from resource_labels import readout_label
 from resource_rate_text import draw_rate_line, fitted_text, rate_inks, rate_parts, ReadoutWidths
 from resource_options import FAN_METRICS,SENSOR_UNITS,METRICS,MONITOR_DEVICES,TASK_COLUMN_NAMES,TASKBAR_LAYERS
-from taskbar_text import foreground_ink, system_mode
+from background_contrast import content_light
+from taskbar_text import system_mode
+
+HORIZONTAL_PARAMETER_WIDTH = 500
+HORIZONTAL_PARAMETER_COLUMNS = 6
+
+
+def parameter_pages(widths, span, gap, max_columns=HORIZONTAL_PARAMETER_COLUMNS):
+    """Return (start, stop, used width) for each page of whole parameter columns."""
+    pages=[]
+    first=0
+    used=0
+    for index,width in enumerate(widths):
+        if index>first and (index-first>=max_columns or used+gap+width>span):
+            pages.append((first,index,used))
+            first,used=index,0
+        used+=min(width,span)+(gap if index>first else 0)
+    if first<len(widths):pages.append((first,len(widths),used))
+    return pages
 
 
 @lru_cache(maxsize=256)
 def readable_accent(shade, surface, light):
-    from clock_legibility import readable
-    return readable(shade, [QColor(*surface)], polarity=not light).name()
+    from background_contrast import contrast
+    if contrast(surface,shade)>=4.5:return shade
+    hue,saturation,start,_=QColor(shade).getHslF()
+    end=0. if light else 1.
+    best='#000000' if light else '#ffffff'
+    for _ in range(9):
+        mid=(start+end)/2
+        candidate=QColor.fromHslF(hue,saturation,mid).name()
+        if contrast(surface,candidate)>=4.5:
+            best,end=candidate,mid
+        else:start=mid
+    return best
+
+
+@lru_cache(maxsize=256)
+def light_readout_accent(shade):
+    """Keep the metric's hue and its intensity steps on a light taskbar."""
+    hue, saturation, brightness, alpha = QColor(shade).getHsvF()
+    if hue < 0:
+        return shade
+    saturation = min(1., saturation * 1.30 + .12)
+    brightness = min(.99, brightness + .30)
+    return QColor.fromHsvF(hue, saturation, brightness, alpha).name()
 
 
 def transfer(value):
@@ -51,7 +90,11 @@ def columns(service,variants=None,turn=0):
                 if key=='cpu_temp' and reading['label']=='系统温区':
                     label=readout_label(service.cfg,'thermal_zone')
                     tip='系统温区 · '+tip
-                number=reading['value'];value=f'{number:g}'+reading.get('unit',SENSOR_UNITS[key])
+                from resource_status import sensor_text
+                number=reading['value']
+                value,source=sensor_text(key,reading,service.cfg,compact=True)
+                if key=='gpu_memory':tip=source
+                if value=='—' and service.cfg['resource_hide_unavailable']:return None
             elif key in FAN_METRICS or service.cfg['resource_hide_unavailable']:return None
         elif key=='fps':
             if service.fps:
@@ -124,6 +167,7 @@ class TaskbarReadout(QWidget):
         self.rotation.timeout.connect(self.advance_readout)
         self.surface_rgb=None
         self.surface_bar=None
+        self.palette_config=None
         self.placement.shell_timer.timeout.connect(self.refresh_surface)
         self.media_actions={};self.media_bounds=[];self.text_bounds=[];self.wanted=288;self.press_media=None
         self.native_layer = None
@@ -196,7 +240,12 @@ class TaskbarReadout(QWidget):
         pairs=[(item,None) for pair in cells for item in pair if item] if single else cells
         label_gap,unit_gap=field_gaps(cfg,fm)
         widths=[fields.total(label_gap,unit_gap) for fields in self.column_widths(pairs,fm)]
-        metrics=min(420,sum(widths)+spacing(cfg,4)*max(0,len(widths)-1))
+        column_gap=spacing(cfg,4)
+        if self.vertical():
+            metrics=min(420,sum(widths)+column_gap*max(0,len(widths)-1))
+        else:
+            pages=parameter_pages(widths,HORIZONTAL_PARAMETER_WIDTH,column_gap)
+            metrics=max((used for _,_,used in pages),default=0)
         music=natural_width(cfg['resource_task_media_parts'],scale(cfg)) if cfg['resource_task_music'] and bridge and bridge.media.get('track') else 0
         minimum=round((136 if cfg['resource_task_music'] and cfg['resource_task_media_parts'] and cells else 32)*scale(cfg))
         return max(minimum,math.ceil((2*spacing(cfg,4)+metrics+music+(spacing(cfg,6) if metrics and music else 0))/2)*2)
@@ -208,7 +257,7 @@ class TaskbarReadout(QWidget):
         from taskbar_media import spacing
         # A small per-column high-water mark avoids movement on every numeric tick.
         signature=(tuple(self.service.cfg['resource_task_metrics']),fm.fontDpi(),fm.height(),self.service.cfg['resource_task_font'],
-                   tuple(self.service.cfg.get('resource_readout_labels',{}).items()))
+                   tuple(self.service.cfg.get('resource_readout_labels',{}).items()),self.service.cfg.get('resource_gpu_memory_format','used'))
         if signature!=getattr(self,'width_signature',None):self.width_signature=signature;self.widths={}
         result=[]
         for pair in pairs:
@@ -230,6 +279,12 @@ class TaskbarReadout(QWidget):
 
     def refresh(self):
         if not self.isVisible():return
+        cfg=self.service.cfg
+        palette=tuple(cfg.get(key) for key in ('resource_task_content_mode','adaptive_text_material','taskbar_mode','taskbar_color','taskbar_opacity'))
+        if palette!=self.palette_config:
+            self.palette_config=palette
+            self.surface_bar=None
+            self.refresh_surface()
         from taskbar_devices import alternatives
         self.device_variants=alternatives(self.service,transfer)
         self.cells=columns(self.service,self.device_variants,self.device_turn)
@@ -298,13 +353,16 @@ class TaskbarReadout(QWidget):
         font,single=self.readout_font()
         p.setFont(font);fm=QFontMetrics(font)
         self.effective_font=font.pixelSize();self.single_line=single
-        from background_contrast import foreground
-        surface=self.surface_rgb
-        ink=QColor(foreground(surface) if surface is not None else foreground_ink(self.system_mode))
-        light=ink.name()=='#000000'
+        cfg=self.service.cfg
+        mode=cfg.get('resource_task_content_mode','auto')
+        surface=self.surface_rgb if mode=='auto' else None
+        dock=self.service.runtime.dock
+        app_light=dock.base_theme_colors(dock.cfg.get('theme','auto'))['light'] if mode=='app' else False
+        light=content_light(mode,surface,app_light,self.system_mode!=0,dark_ink='#000000')
+        ink=QColor('#000000' if light else '#ffffff')
         self.foreground_ink=ink.name()
         from resource_status import COLOR_RAMPS,value_shade
-        cfg=self.service.cfg;colored=cfg.get('resource_task_threshold',False)
+        colored=cfg.get('resource_task_threshold',False)
         from taskbar_media import layout,paint,spacing
         pad=spacing(cfg,4);gap=spacing(cfg,4);media_gap=spacing(cfg,6)
         media=layout(self);media_width=media['width'];self.media_actions={};self.media_bounds=[];self.text_bounds=[];self.media_parts_shown=[]
@@ -315,16 +373,13 @@ class TaskbarReadout(QWidget):
             self.page_count=1;return
         pairs=[(item,None) for pair in self.cells for item in pair if item] if single else self.cells
         widths=self.column_widths(pairs,fm)
-        pages=[];page=[];total=0;span=area.width()
+        span=area.width() if vertical else min(area.width(),HORIZONTAL_PARAMETER_WIDTH)
         label_gap,unit_gap=field_gaps(cfg,fm)
-        for pair,fields in zip(pairs,widths):
-            w=fields.total(label_gap,unit_gap)
-            if page and (vertical or total+w>span):
-                pages.append(page);page=[];total=0
-            page.append((pair,min(w,span),fields));total+=w+gap
-        if page:pages.append(page)
+        sizes=[fields.total(label_gap,unit_gap) for fields in widths]
+        pages=parameter_pages(sizes,span,gap,1 if vertical else HORIZONTAL_PARAMETER_COLUMNS)
         self.page_count=len(pages);self.page%=self.page_count
-        page=pages[self.page]
+        start,stop,_=pages[self.page]
+        page=[(pairs[i],min(sizes[i],span),widths[i]) for i in range(start,stop)]
         x=area.left();line=fm.height()
         # Center visible glyphs, rather than the font's leading/descent padding.
         glyphs=[fm.tightBoundingRect(item[0]+' '+item[1]) for pair,_,_ in page for item in pair if item]
@@ -335,7 +390,12 @@ class TaskbarReadout(QWidget):
         if not vertical and block_height + 2 <= self.height():
             baseline += 1
         muted=QColor(ink);muted.setAlpha(166)
-        adapt=(lambda shade:readable_accent(shade,surface,light)) if surface is not None else None
+        adapt=light_readout_accent if light else None
+        if surface is not None:
+            from clock_legibility import blend
+            muted=QColor(readable_accent(blend(QColor(*surface),ink,.65).name(),surface,light))
+            if not light:
+                adapt=lambda shade:readable_accent(shade,surface,False)
         for pair,w,fields in page:
             if fields.unit:
                 # Recover one digit of old peak width while keeping this column and both units aligned.
@@ -364,7 +424,7 @@ class TaskbarReadout(QWidget):
                     shade=value_shade(self.service,key,number,light)
                     if key=='traffic' and value!='—':
                         shade=f"#{COLOR_RAMPS['blue'][0 if light else 1][0]:06x}"
-                    if shade:color=QColor(readable_accent(shade,surface,light) if surface is not None else shade)
+                    if shade:color=QColor(adapt(shade) if adapt else shade)
                 if vertical:
                     h=max(1,self.height()//2);y=row*h
                     text_align=Qt.AlignLeft|Qt.AlignVCenter
@@ -380,22 +440,24 @@ class TaskbarReadout(QWidget):
 
     def sync_style(self):
         self.system_mode=system_mode()
-        self.refresh_surface()
+        self.palette_config=None
         self.refresh()
 
     def refresh_surface(self):
         bar=self.placement.slot_bar
-        if not self.isVisible() or not bar or self.service.runtime.dock.preview:
+        if (self.service.cfg.get('resource_task_content_mode','auto')!='auto'
+                or not self.isVisible() or not bar or self.service.runtime.dock.preview):
             return
         from taskbar_surface import readout_surface
         try:
             sample=readout_surface(self,bar)
         except (OSError,ValueError,RuntimeError):
             sample=None
-        if (sample is not None or self.surface_bar!=bar['hwnd']) and sample!=self.surface_rgb:
+        slot=(bar['hwnd'],self.geometry().getRect())
+        if (sample is not None or self.surface_bar!=slot) and sample!=self.surface_rgb:
             self.surface_rgb=sample
             self.update()
-        self.surface_bar=bar['hwnd']
+        self.surface_bar=slot
 
     def nativeEvent(self,event_type,message):
         if event_type in (b'windows_generic_MSG',b'windows_dispatcher_MSG'):

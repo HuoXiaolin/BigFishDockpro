@@ -92,8 +92,12 @@ def run(api,runtime,root,app,output,checks):
         assert backend.process.terminated and backend.process.killed and sum(backend.process.waits)==200
         from update_service import UpdateService
         worker=SimpleNamespace(cancelled=threading.Event(),wait=MagicMock())
-        service=SimpleNamespace(closed=False,generation=1,restart_requested=True,worker=worker)
-        UpdateService.close(service,wait_ms=0);assert worker.cancelled.is_set();worker.wait.assert_not_called()
+        download=SimpleNamespace(cancelled=threading.Event(),wait=MagicMock())
+        service=SimpleNamespace(closed=False,generation=1,restart_requested=True,worker=worker,downloader=download)
+        UpdateService.close(service,wait_ms=0)
+        for job in (worker,download):
+            assert job.cancelled.is_set()
+            job.wait.assert_not_called()
         from desktop_catalog import DesktopScan
         scan=SimpleNamespace(cancelled=threading.Event(),thread=MagicMock())
         DesktopScan.close(scan,wait_ms=0);assert scan.cancelled.is_set();scan.thread.join.assert_not_called()

@@ -1458,7 +1458,8 @@ class PanelOptions(QDialog):
         self.tabs.order_navigation(PANEL_ORDER)
         self.face=ModernCheckBox('显示小表情（展开与收起均保留）');form.addRow(self.face)
         self.face_interactive=ModernCheckBox('表情跟随鼠标与按压互动');form.addRow(self.face_interactive)
-        choice('face_mood','表情样式',[('随机变化','random'),('默认','default'),('开心','happy'),('眨眼','wink'),('爱心','love'),('星星眼','star'),('害羞','shy'),('嘟嘴','pout'),('眯眼','squint')])
+        from face_moods import mood_choices
+        choice('face_mood','表情样式',mood_choices())
         self.face_auto_switch = ModernCheckBox('定时切换表情')
         form.addRow(self.face_auto_switch)
         number('face_switch_minutes', '切换间隔（分钟）', *FACE_SWITCH_RANGE)

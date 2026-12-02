@@ -789,11 +789,12 @@ def paint_values(window,p,rows,x,mid,available,dense=False,widths=None,clip=None
             p.translate(x+side/2,mid);p.scale(side/20,side/20)
             ring(p,QRectF(-8,-8,16,16),metric_number(window.service,key),ink,c['hover'],letter)
             p.restore()
-            draw_stacked_text(p,hit.adjusted(side+2,0,0,0),(label,value),(c['muted'],ink),'reading',(caption,primary))
+            draw_stacked_text(p,hit.adjusted(side+2,0,0,0),(label,value),(c['muted'],ink),'resource',(caption,primary))
         elif key=='network':
             draw_network_pair(p,hit,window.service,c,primary,lambda shade:text_ink(shade,c),compact=True)
         else:
-            draw_stacked_text(p,hit,(label,value),(c['muted'],ink),'reading',(caption,primary))
+            style = 'resource' if key in RESOURCE_READINGS else 'reading'
+            draw_stacked_text(p,hit,(label,value),(c['muted'],ink),style,(caption,primary))
         if clip is not None:
             hit = hit.intersected(clip)
         if not hit.isEmpty():

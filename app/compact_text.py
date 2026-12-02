@@ -34,16 +34,23 @@ def draw_stacked_text(painter, rect, rows, colors, style, fonts):
         return
     height = round(rect.height())
     heights = line_heights(height, style)
-    painter.save()
-    painter.setClipRect(rect, Qt.IntersectClip)
-    for index, (value, color, font, room) in enumerate(zip(rows, colors, fonts, heights)):
+    lines = []
+    for value, color, font, room in zip(rows, colors, fonts, heights):
         metrics = QFontMetricsF(font)
         advance = metrics.horizontalAdvance(value)
         if style != 'clock' and advance > rect.width():
             value = metrics.elidedText(value, Qt.ElideRight, rect.width())
+        lines.append((value, color, font, room, advance, metrics.tightBoundingRect(value)))
+    inset = .5
+    if style == 'resource' and len(lines) == 2 and all(line[0] for line in lines):
+        # Move each line inward by half of 30% of the visible blank gap.
+        blank = rect.height() - 2*inset - sum(line[-1].height() for line in lines)
+        inset += .15 * max(0., blank)
+    painter.save()
+    painter.setClipRect(rect, Qt.IntersectClip)
+    for index, (value, color, font, room, advance, glyphs) in enumerate(lines):
         if not value or room <= 0:
             continue
-        glyphs = metrics.tightBoundingRect(value)
         x = rect.left()
         scale = horizontal = 1.
         if style == 'clock':
@@ -53,8 +60,8 @@ def draw_stacked_text(painter, rect, rows, colors, style, fonts):
             x = rect.center().x()-horizontal*advance/2
         # Anchor the ink, including Chinese fallback glyphs and descenders, at
         # the two outer edges. Font line spacing would leave unequal blank space.
-        baseline = (rect.top()+.5-scale*glyphs.top() if index == 0 else
-                    rect.bottom()-.5-scale*glyphs.bottom())
+        baseline = (rect.top()+inset-scale*glyphs.top() if index == 0 else
+                    rect.bottom()-inset-scale*glyphs.bottom())
         painter.save()
         painter.setFont(font)
         painter.setPen(QColor(color))

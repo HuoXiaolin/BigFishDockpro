@@ -16,6 +16,17 @@ SENSOR_SCOPES = {
 }
 
 
+def valid_reading(key,row):
+    if not isinstance(row,dict):return False
+    value=row.get('value')
+    if key=='gpu_memory':
+        used=row.get('used_bytes')
+        return ((type(value) in (int,float) and 0<=value<=100 or value is None and used is not None)
+                and (used is None or type(used) is int and used>=0)
+                and (row.get('total_bytes') is None or type(row['total_bytes']) is int and row['total_bytes']>0))
+    return type(value) in (int,float) and 0<=value<=(100 if key=='brightness' else 100000)
+
+
 def binary(name):
     if getattr(sys,'frozen',False):return Path(sys._MEIPASS)/'resource-probe'/name
     project=Path(__file__).resolve().parents[1]
@@ -122,8 +133,7 @@ class SensorRead(QObject):
         try:
             raw=bytes(self.process.readAllStandardOutput())
             data=json.loads(raw.decode('utf-8-sig')) if not code and len(raw)<=65536 else {}
-            readings={k:v for k,v in data.items() if k in matched and isinstance(v,dict)
-                      and type(v.get('value')) in (int,float) and 0<=v['value']<=(100 if k=='brightness' else 100000)}
+            readings={k:v for k,v in data.items() if k in matched and valid_reading(k,v)}
         except (ValueError,AttributeError):data={};readings={}
         self.task_devices={}
         device_data=data.get('task_device_readings',{}) if isinstance(data,dict) else {}
@@ -132,8 +142,7 @@ class SensorRead(QObject):
             for metric,devices in device_data.items():
                 if metric not in targets or not isinstance(devices,dict):continue
                 self.task_devices[metric]={k:v for k,v in devices.items() if k in targets[metric]
-                    and self.request_task_devices.get(metric,{}).get(k)==targets[metric][k] and isinstance(v,dict)
-                    and type(v.get('value')) in (int,float) and 0<=v['value']<=100000}
+                    and self.request_task_devices.get(metric,{}).get(k)==targets[metric][k] and valid_reading(metric,v)}
         if self.request_preferences!=self.sensor_preferences:
             for key in (*FAN_METRICS,'cpu_pump','board_temp'):
                 matched.pop(key,None);readings.pop(key,None)

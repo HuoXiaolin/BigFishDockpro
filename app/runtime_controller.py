@@ -341,6 +341,8 @@ class RuntimeController:
         if (changed is None or text_basis_changed or any(key.startswith(('taskbar_', 'shell_notifications_')) for key in changed)
                 or (dock_appearance_changed and taskbar_surfaces_requested(self.dock.cfg))):
             self.taskbar.sync()
+            if self.resources.strip and changed and changed & {'taskbar_mode','taskbar_color','taskbar_opacity'}:
+                self.resources.strip.refresh_surface()
             if self.resources.ai_tray:
                 self.resources.ai_tray.sync_taskbar_text()
         if changed is not None:
@@ -562,12 +564,13 @@ class RuntimeController:
         finally:
             QApplication.instance().quit()
 
-    def request_exit(self):
+    def request_exit(self, *, before_quit=None):
         if not self.flash.save_draft(): return False
         if not self.notes.flush() and not self.notes.backup():
             from PyQt5.QtWidgets import QMessageBox
             QMessageBox.warning(None,'便签尚未保存','无法保存便签或恢复备份。请先复制内容或修复数据目录，再退出。')
             return False
+        if before_quit is not None:before_quit()
         QApplication.instance().quit()
         return True
 

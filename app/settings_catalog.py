@@ -1,5 +1,6 @@
 """Settings navigation and searchable field definitions without Qt widgets."""
 from panel_preferences import FOLD_SIZE_RANGE
+from face_moods import mood_choices
 
 APPEARANCE, COLLECTION, APPS, RUNNING, UPDATES, USAGE, ABOUT, TASKBAR, WIDGETS, CAPSULES, DATA = range(11)
 START_MENU, NOTIFICATIONS, CURSORS = 11, 12, 13
@@ -113,7 +114,7 @@ def field_catalog(api, cfg):
         'panel_expand_mode': (1, '展开方式', 'combo', [('鼠标移入', 'hover'), ('点击展开', 'click')]),
         'panel_face': (1, '显示小表情（展开与收起均保留）', 'check', None),
         'panel_face_interactive': (1, '表情跟随鼠标与按压互动', 'check', None),
-        'panel_face_mood': (1, '表情样式', 'combo', [('随机变化', 'random'), ('默认', 'default'), ('开心', 'happy'), ('眨眼', 'wink'), ('爱心', 'love'), ('星星眼', 'star'), ('害羞', 'shy'), ('嘟嘴', 'pout'), ('眯眼', 'squint')]),
+        'panel_face_mood': (1, '表情样式', 'combo', mood_choices()),
         'panel_face_auto_switch': (1, '定时切换表情', 'check', None),
         'panel_face_switch_minutes': (1, '切换间隔（分钟）', 'number', FACE_SWITCH_RANGE),
         'panel_face_scale': (1, '表情大小（%）', 'number', (60, 130)),
@@ -179,7 +180,7 @@ def field_catalog(api, cfg):
         'fullscreen_detection': (3, '全屏自动暂停', 'check', None),
         'check_updates_on_start': (4, '启动时检查更新', 'check', None),
         'update_use_proxy': (4, '使用系统 / 环境代理', 'check', None),
-        'update_source': (4, '安装包发布 / 更新地址', 'text', None),
+        'update_source': (4, '发布页 / 版本清单地址', 'text', None),
         'dock_reflections': (0, '图标倒影', 'check', None),
         'dock_clock': (0, '时间', 'check', None),
         'dock_clock_seconds': (0, 'Dock 时钟 · 秒数', 'check', None),

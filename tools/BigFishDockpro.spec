@@ -43,6 +43,7 @@ a = Analysis([str(root / 'app/dock.py')], pathex=[str(root/name) for name in ('a
                         (str(root / 'assets/reminder-sounds'), 'assets/reminder-sounds'),
                         (str(root / 'artifacts/deck-bridge/BigFishDeckBridge.exe'), 'deck-bridge'),
                         (str(root / 'artifacts/generated/version.json'), '.'),
+                        (str(root / 'tools/apply_update.ps1'), 'update'),
                         (str(root / 'assets/default_settings.json'), 'assets')] + tls_data + taskbar_data + cursor_data,
     hiddenimports=[], hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=['PyQt5.QtNetwork', 'PyQt5.QtQml', 'PyQt5.QtQuick', 'PyQt5.QtWebEngine',

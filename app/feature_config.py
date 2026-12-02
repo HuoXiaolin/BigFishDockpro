@@ -1,5 +1,6 @@
 """Persisted options and validation shared by startup, settings and panels."""
 import re
+from face_moods import MOOD_IDS
 from update_sources import DEFAULT_SOURCE
 from quick_actions import DEFAULT_ORDER,normalize_order
 import idle_fade_options
@@ -162,7 +163,7 @@ def normalize(cfg):
                          ('dock_material', tuple(value for _,value in MATERIALS)),
                          ('panel_collapse_style', ('bar', 'capsule', 'ball')),
                          ('panel_expand_mode', ('hover','click')),
-                         ('panel_face_mood', ('random','default','happy','wink','love','star','shy','pout','squint')),
+                         ('panel_face_mood', MOOD_IDS),
                          ('panel_theme', ('auto', 'light', 'dark')),
                          ('desktop_icon_mode', ('both', 'hide_all')),
                          ('note_style', ('glass', 'paper', 'plain')),

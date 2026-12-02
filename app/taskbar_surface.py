@@ -109,17 +109,17 @@ def composed_color(points):
 
 def readout_surface(widget, bar):
     """Sample the clear margins of this strip on its own taskbar, in native pixels."""
-    from background_contrast import majority_surface, wallpaper_color
+    from background_contrast import follows_backdrop, majority_surface, native_wallpaper_samples, rgb, text_surface
     from window_layers import client_frame, native
     hwnd = int(widget.winId())
     frame, shell = client_frame(hwnd), client_frame(bar['hwnd'])
     if not frame or not shell:
         return None
     cfg = widget.service.cfg
-    if not cfg.get('adaptive_text_material', True) and cfg.get('taskbar_mode','system') != 'system':
-        rgb = wallpaper_color(widget, widget.rect(), allow_fallback=True)
-        if rgb is not None:
-            return tuple(round(v) for v in rgb)
+    mode=cfg.get('taskbar_mode','system')
+    prefer=cfg.get('adaptive_text_material',True)
+    opacity=0 if mode=='clear' else cfg.get('taskbar_opacity',32)/100
+    tint=cfg.get('taskbar_color','#85c6ed')
     x,y,w,h = frame
     bx,by,bw,bh = shell
     horizontal = bw >= bh
@@ -128,14 +128,29 @@ def readout_surface(widget, bar):
     start,length = (by,bh) if horizontal else (bx,bw)
     if across+size <= start or across >= start+length:
         return None
+    if mode!='system' and not follows_backdrop(opacity,prefer):
+        return rgb(tint)
     rails = (max(start,across-1), min(start+length-1,across+size))
-    user = native()
-    points = []
-    for i in range(9):
-        pos = along + min(span-1, (2*i+1)*span//18)
-        for edge in rails:
-            point = (pos,edge) if horizontal else (edge,pos)
-            hit = user.WindowFromPoint(wintypes.POINT(*point))
-            if hit and user.GetAncestor(hit,2) in (hwnd,bar['hwnd']):
-                points.append(point)
-    return majority_surface(composed_samples(points) or ()) if len(points)>=5 else None
+    positions=[along+min(span-1,(2*i+1)*span//18) for i in range(9)]
+    if prefer:
+        user=native()
+        exposed=[]
+        for pos in positions:
+            for edge in rails:
+                point=(pos,edge) if horizontal else (edge,pos)
+                hit=user.WindowFromPoint(wintypes.POINT(*point))
+                if hit and user.GetAncestor(hit,2) in (hwnd,bar['hwnd']):
+                    exposed.append(point)
+        actual=majority_surface(composed_samples(exposed) or ()) if len(exposed)>=5 else None
+        if actual is not None or mode=='system':return actual
+    # Use the same window/wallpaper readers as the desktop widgets. Start below
+    # Explorer itself so a solid taskbar cannot contaminate background-only mode.
+    from desktop_underlay import underlay_samples
+    middle=across+size//2
+    points=[(pos,middle) if horizontal else (middle,pos) for pos in positions]
+    underneath=underlay_samples(bar['hwnd'],(x,y,x+w,y+h),points) or (None,)*len(points)
+    paper=native_wallpaper_samples(bar['hwnd'],points) if None in underneath else ()
+    colors=[color if color is not None else (paper[i] if paper else None) for i,color in enumerate(underneath)]
+    background=majority_surface(c for c in colors if c is not None)
+    if background is None:return None
+    return tuple(round(v) for v in text_surface(tint,background,opacity,prefer))

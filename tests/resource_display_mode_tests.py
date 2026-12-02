@@ -57,7 +57,8 @@ def check_resource_measurements():
         for light in (True,False):
             for key,(warning,high) in (RATE_BANDS|cfg['resource_rate_bands']).items():
                 low_hue={'net_up':'orange','net_down':'blue'}.get(key,'green')
-                for value,lo,hi,hue in ((0,0,warning,low_hue),(warning,warning,high,'yellow'),(high,high,high*2,'red')):
+                warning_hue='lemon' if key=='net_up' else 'yellow'
+                for value,lo,hi,hue in ((0,0,warning,low_hue),(warning,warning,high,warning_hue),(high,high,high*2,'red')):
                     assert value_shade(service,key,value*2**20,light)==band_ink(value,lo,hi,hue,light)
                 assert value_shade(service,key,None,light) is None
 

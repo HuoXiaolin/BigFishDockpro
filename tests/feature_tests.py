@@ -244,9 +244,9 @@ def run(api, dock, tray, root, output, checks):
     try:
         urllib.request.build_opener = lambda *handlers: (captured.append(handlers) or Opener())
         assert fetch_manifest('https://example.com/version.json', True)['newer']
-        assert captured[-1] == ()
+        assert not any(isinstance(handler,urllib.request.ProxyHandler) for handler in captured[-1])
         assert fetch_manifest('https://example.com/version.json', False)['newer']
-        assert len(captured[-1]) == 1
+        assert [handler.proxies for handler in captured[-1] if isinstance(handler,urllib.request.ProxyHandler)]==[{}]
     finally:
         urllib.request.build_opener = original_opener
     checks.append('updates: own-product/version/HTTPS validation, proxy selection and unconfigured no-network state')

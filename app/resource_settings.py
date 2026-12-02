@@ -6,7 +6,7 @@ from PyQt5.QtGui import QColor, QDesktopServices, QPainter
 from PyQt5.QtWidgets import (QWidget,QDialog,QStackedWidget,QFrame,QLabel,QPushButton,QLineEdit,QColorDialog,QScrollArea,QDoubleSpinBox,
                              QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QListWidget,QListWidgetItem,
                              QAbstractItemView,QSizePolicy)
-from appearance_presets import BACKDROP_MODES,COLOR_MODES,material_choices
+from appearance_presets import BACKDROP_MODES,COLOR_MODES,CONTENT_MODES,material_choices
 from window_backdrop import BACKDROP_HINT
 from component_passthrough import CHOICES,LEGACY,individual,selection_changes
 from content_sources import MAX_NEWS_FEEDS, NEWS_FEED_PRESETS, clean_feeds, web_url
@@ -155,13 +155,13 @@ class ResourceOptions(QDialog):
     field_pages=[
         {'resource_enabled','resource_auto_hide','resource_layer','resource_fold','resource_delay','resource_open_page','resource_click_through','resource_expand_mode',
          'resource_capsule_taskbar','resource_capsule_taskbar_position','resource_idle_fade'},
-        {'resource_taskbar','resource_task_threshold','resource_task_music','resource_task_music_colorful','resource_taskbar_position','resource_taskbar_layer','resource_task_font','resource_taskbar_click_through','resource_task_readout_mode','resource_task_rotate_interval'},
+        {'resource_taskbar','resource_task_threshold','resource_task_music','resource_task_music_colorful','resource_taskbar_position','resource_taskbar_layer','resource_task_content_mode','resource_task_font','resource_taskbar_click_through','resource_task_readout_mode','resource_task_rotate_interval'},
         {'resource_clock','resource_clock_format','resource_clock_weekday','resource_clock_lunar','resource_clock_festival',
          'resource_weather_compact','resource_compact_ai','resource_compact_music','resource_compact_readout_mode',
          *('resource_info_'+option+'_'+kind for kind in INFO_REMINDERS for option in ('auto','width'))},
         {'resource_ai','resource_ai_tray','resource_ai_tray_mode','resource_ai_tray_provider','resource_ai_tray_metric','resource_quota_alert'},
         {'resource_halo','resource_halo_speed','resource_halo_color_mode','resource_halo_mono_color','resource_background','resource_backdrop_mode','resource_content_mode','resource_palette','resource_card_transparency','resource_badge_strength'},
-        {'resource_'+key for key in METRICS}|{'resource_interval','resource_bt_tray','resource_hide_unavailable','resource_fan_channel', *MONITOR_DEVICES.values(),
+        {'resource_'+key for key in METRICS}|{'resource_interval','resource_gpu_memory_format','resource_bt_tray','resource_hide_unavailable','resource_fan_channel', *MONITOR_DEVICES.values(),
                                               *('resource_'+role+'_sensor' for role in (*HOST_FAN_ROLES,'board_temp'))},
         {'resource_geometry_locked','resource_edge_snap','resource_edge_hide','resource_app_fold','resource_peer_snap','resource_liquid'},
         {'resource_weather','resource_weather_days','resource_weather_warning_hours','resource_air_source','resource_weather_location','resource_weather_alert_sound'},
@@ -437,8 +437,9 @@ class ResourceOptions(QDialog):
             from resource_options import TASKBAR_LAYERS
             combo(placement_form,'resource_taskbar_layer','显示层级',[(title,key) for key,title in TASKBAR_LAYERS.items()],cfg['resource_taskbar_layer'],self.fields)
             combo(placement_form,'resource_taskbar_click_through','鼠标穿透',CHOICES,individual(cfg,'taskbar'),self.fields)
+            combo(placement_form,'resource_task_content_mode','文字与方块',CONTENT_MODES,cfg['resource_task_content_mode'],self.fields)
             self.fields['resource_task_threshold']=check('按阈值显示彩色读数',cfg['resource_task_threshold']);bar.addWidget(self.fields['resource_task_threshold'])
-            self.fields['resource_task_threshold'].setToolTip('实时上传用橙色，下载用蓝色。启用后，达到提示或警戒阈值的数值会变色。单位随背景调整明暗。')
+            self.fields['resource_task_threshold'].setToolTip('实时上传用橙色，下载用蓝色。启用后，上传达到提示阈值时箭头和数值变为柠檬黄，达到警戒阈值时数值变红。')
             spin(placement_form,'resource_task_font','字体大小（像素）',2,24,cfg['resource_task_font'],self.fields)
             bar=section(layout,'音乐组件')
             self.fields['resource_task_music']=check('横向任务栏显示音乐（封面、控制与律动）',cfg['resource_task_music']);bar.addWidget(self.fields['resource_task_music'])
@@ -562,7 +563,6 @@ class ResourceOptions(QDialog):
             style_form=QFormLayout();style.addLayout(style_form)
             from appearance_presets import APPEARANCE_SOURCES
             source=combo(style_form,'resource_background','外观来源',[*APPEARANCE_SOURCES, ('跟随桌面收纳','global')],cfg['resource_background'],self.fields)
-            from appearance_presets import CONTENT_MODES
             combo(style_form,'resource_content_mode','文字与方块',CONTENT_MODES,cfg['resource_content_mode'],self.fields)
             backdrop=combo(style_form,'resource_backdrop_mode','玻璃背景',BACKDROP_MODES,cfg['resource_backdrop_mode'],self.fields)
             backdrop.setToolTip(BACKDROP_HINT)
@@ -630,6 +630,7 @@ class ResourceOptions(QDialog):
             readouts=section(layout,'资源读数')
             form=QFormLayout();readouts.addLayout(form)
             combo(form,'resource_interval','采样间隔',[(str(s)+' 秒',s) for s in (1,2,5)],cfg['resource_interval'],self.fields)
+            combo(form,'resource_gpu_memory_format','显存显示',[('已用容量','used'),('占用率','percent')],cfg['resource_gpu_memory_format'],self.fields)
             self.fields['resource_hide_unavailable']=check('隐藏未提供读数的传感器',cfg['resource_hide_unavailable'])
             readouts.addWidget(self.fields['resource_hide_unavailable'])
             metric_groups(readouts,{k:cfg['resource_'+k] for k in METRICS if k!='bluetooth'},self.fields,'resource_')
@@ -821,7 +822,8 @@ class ResourceOptions(QDialog):
             for key,title in [('resource_face','显示表情（收起与展开）'),('resource_face_interactive','表情互动（跟随、眨眼与按压）')]:
                 self.fields[key]=check(title,cfg[key]);interaction.addWidget(self.fields[key])
             face_form=QFormLayout();interaction.addLayout(face_form)
-            combo(face_form,'resource_face_mood','表情样式',list(zip(('靠近随机变化','默认','开心','眨眼','爱心','星星眼','害羞','嘟嘴','眯眼'),('random','default','happy','wink','love','star','shy','pout','squint'))),cfg['resource_face_mood'],self.fields)
+            from face_moods import mood_choices
+            combo(face_form,'resource_face_mood','表情样式',mood_choices('靠近随机变化'),cfg['resource_face_mood'],self.fields)
             auto_switch = check('定时切换表情', cfg['resource_face_auto_switch'])
             self.fields['resource_face_auto_switch'] = auto_switch
             face_form.addRow(auto_switch)

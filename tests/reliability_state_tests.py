@@ -89,7 +89,10 @@ def check_update_generation(app):
         def wait(self, milliseconds): pass
     cfg = {'update_source': 'https://old.example/version.json', 'update_use_proxy': True}
     runtime = SimpleNamespace(dock=SimpleNamespace(cfg=cfg), tray=SimpleNamespace(showMessage=Mock(), icon=lambda: None), api=SimpleNamespace(log=Mock()))
-    service = UpdateService(runtime)
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as config_dir:
+        runtime.api.CONFIG_DIR=config_dir
+        service=UpdateService(runtime)
     result = {'newer': True, 'version': '9.0.0', 'release_url': 'https://old.example/download'}
     with patch('update_service.UpdateWorker', FakeWorker):
         service.check()

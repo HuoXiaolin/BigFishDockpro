@@ -26,7 +26,7 @@ def devices_for(service,metric):
         source=''
         if metric in TASK_SENSOR_DEVICES:
             source=row.get('source','') if row else ''
-            row=row.get('value') if row else None
+            if metric!='gpu_memory':row=row.get('value') if row else None
         elif metric=='network' and row is not None:
             row=row[0]
         tag=str(device.number) if kind=='disk_activity' else str(index)
@@ -64,6 +64,10 @@ def choices_for(service,metric,mode,selected,format_rate):
             elif metric=='fps':
                 value=f'{number:.0f}'
                 source='桌面更新帧率 · DXGI'
+            elif metric=='gpu_memory':
+                from resource_status import sensor_text
+                value,source=sensor_text(metric,raw,service.cfg,compact=True)
+                number=raw.get('value')
             else:
                 value=f'{number:g}'+SENSOR_UNITS[metric]
             detail=' · '.join(dict.fromkeys(s for s in (METRICS[metric],name,source) if s))

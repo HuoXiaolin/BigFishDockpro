@@ -37,9 +37,15 @@ def text_surface(color, backdrop, opacity, prefer_material=True):
     return blend(color, backdrop if follows_backdrop(opacity, prefer_material) else None, opacity)
 
 
-def light_surface(color):
+def light_surface(color, dark_ink='#101b25'):
     # Compare the slate ink actually painted on light surfaces with white.
-    return contrast(color, '#101b25') >= contrast(color, '#ffffff')
+    return contrast(color, dark_ink) >= contrast(color, '#ffffff')
+
+
+def content_light(mode, surface, app_light, fallback_light, *, dark_ink='#101b25'):
+    if mode == 'auto':
+        return light_surface(surface,dark_ink) if surface is not None else fallback_light
+    return app_light if mode == 'app' else mode == 'light'
 
 
 def contrast(color, ink):

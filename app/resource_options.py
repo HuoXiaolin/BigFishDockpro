@@ -1,5 +1,6 @@
 """Portable resource display preferences; live measurements are never stored."""
 import re
+from face_moods import MOOD_IDS
 from resource_labels import clean_labels
 from content_sources import NEWS_FEED_PRESETS, clean_feeds
 from screen_layout import valid_record
@@ -183,7 +184,7 @@ def page_columns(owner):
 DEFAULTS=dict(resource_enabled=False,resource_layer='bottom',resource_click_through=False,resource_auto_hide=True,resource_air_source='auto',
               resource_fold='pill',resource_collapsed=True,resource_layout={},resource_delay=3,
               resource_capsule_taskbar=False,resource_capsule_taskbar_position='custom',resource_capsule_taskbar_anchor={},
-              resource_interval=2,resource_taskbar=False,resource_taskbar_position='right',resource_taskbar_layer='bottom',
+              resource_interval=2,resource_gpu_memory_format='used',resource_taskbar=False,resource_taskbar_position='right',resource_taskbar_layer='bottom',resource_task_content_mode='auto',
               resource_taskbar_anchor={},resource_taskbar_click_through=False,resource_task_metrics=TASK_DEFAULT,resource_background='global',resource_content_mode='auto',resource_backdrop_mode='dynamic',resource_appearance={},resource_palette='theme',resource_tints={},resource_bt_tray=False)
 DEFAULTS.update({'resource_'+key:key in ('cpu','memory','network','gpu','rank',*FAN_METRICS) for key in METRICS})
 DEFAULTS.update(resource_system_status=True,resource_peripheral_profiles=[],resource_pomodoro=True,resource_focus_minutes=25,resource_break_minutes=5,
@@ -429,6 +430,8 @@ def normalize(cfg,strict=False):
     from appearance_presets import BACKDROP_MODES
     from appearance_presets import CONTENT_MODES
     cfg.setdefault('resource_content_mode','auto')
+    cfg.setdefault('resource_task_content_mode','auto')
+    cfg.setdefault('resource_gpu_memory_format','used')
     cfg.setdefault('resource_device_palette','classic')
     for key in ('resource_compact_readout_mode','resource_task_readout_mode'):
         cfg.setdefault(key,DEFAULTS[key])
@@ -466,13 +469,14 @@ def normalize(cfg,strict=False):
     options={'resource_content_mode':tuple(v for _,v in CONTENT_MODES),'resource_background':('global','app','custom'),'resource_backdrop_mode':tuple(value for _,value in BACKDROP_MODES),
              'resource_layer':('top','bottom'),'resource_fold':('pill','ball','bar'),'resource_app_fold':('off','light','ball'),
              'resource_palette':('theme','vivid','custom'),'resource_interval':(1,2,5),
+             'resource_task_content_mode':tuple(v for _,v in CONTENT_MODES),'resource_gpu_memory_format':('used','percent'),
              'resource_music_text':('wave','title','lyrics'),'resource_equalizer':('flow','spectrum'),
              'resource_ai_tray_mode':('auto','fixed'),
              'resource_runner_animal':tuple(RUNNER_ANIMALS),'resource_tray_runner_animal':tuple(RUNNER_ANIMALS),
              'resource_runner_speed':tuple(RUNNER_SPEEDS),'resource_tray_runner_speed':tuple(RUNNER_SPEEDS),
              'resource_runner_metric':tuple(RUNNER_METRICS),'resource_tray_runner_metric':tuple(RUNNER_METRICS),
              'resource_expand_mode':('hover','click'),'resource_open_page':tuple(OPEN_PAGES),
-             'resource_face_mood':('random','default','happy','wink','love','star','shy','pout','squint'),
+             'resource_face_mood':MOOD_IDS,
              'resource_compact_density':('auto','dense'), 'resource_device_palette':tuple(DEVICE_PALETTES),
              'resource_compact_readout_mode':('single','multi'),'resource_task_readout_mode':('single','multi'),
              'resource_clock_format':tuple(COMPACT_CLOCK_FORMATS),

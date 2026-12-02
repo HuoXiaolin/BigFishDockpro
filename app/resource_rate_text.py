@@ -4,7 +4,7 @@ from typing import NamedTuple
 from PyQt5.QtCore import QPointF, Qt
 from PyQt5.QtGui import QColor, QFontMetrics, QFontMetricsF
 from resource_labels import readout_label
-from resource_status import band_ink, value_shade
+from resource_status import transfer_inks
 
 
 @lru_cache(maxsize=256)
@@ -45,9 +45,8 @@ class ReadoutWidths(NamedTuple):
 
 
 def rate_inks(service, key, number, light, ink, muted, use_thresholds, adapt=None):
-    if number is None:return muted, muted, ink
-    base = band_ink(0,0,1,'orange' if key=='net_up' else 'blue',light)
-    shade = value_shade(service,key,number,light) if use_thresholds else base
+    base, shade = transfer_inks(service,key,number,light,use_thresholds)
+    if shade is None:return muted, muted, ink
     accent = adapt(shade) if adapt else shade
     arrow = (adapt(base) if adapt else base) if number>0 else muted
     return arrow, accent, ink

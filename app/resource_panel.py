@@ -83,7 +83,10 @@ def display_values(service,compact=None):
             reading=service.sensors.values.get(key) if service.sensors else None
             if reading:
                 if key=='cpu_temp' and reading['label']=='系统温区':label=readout_label(cfg,'thermal_zone') if compact else '系统温区'
-                tip=' · '.join(dict.fromkeys((reading['label'],reading['source'])));display=f"{reading['value']:g} {reading.get('unit',SENSOR_UNITS[key])}"
+                from resource_status import sensor_text
+                display,source=sensor_text(key,reading,cfg)
+                if display=='—' and cfg['resource_hide_unavailable']:continue
+                tip=' · '.join(dict.fromkeys((reading['label'],source)))
             else:
                 if key in FAN_METRICS or cfg['resource_hide_unavailable']:continue
                 tip='当前传感器未提供读数'

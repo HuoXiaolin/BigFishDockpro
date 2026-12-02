@@ -6,6 +6,7 @@ import math
 COLOR_RAMPS = {
     'green': ((0x26764f, 0x075a37), (0xa0e9be, 0x50cb8a)),
     'yellow': ((0x886305, 0x6c4600), (0xffe4a1, 0xf5bd47)),
+    'lemon': ((0x697006, 0x515600), (0xe9f36b, 0xd4dd37)),
     'orange': ((0xa65019, 0x863305), (0xffca9d, 0xf58d49)),
     'red': ((0xb43a50, 0x8f1229), (0xffa1ac, 0xff6b7c)),
     'cyan': ((0x206b88, 0x135578), (0xa4e7f9, 0x57bee2)),
@@ -110,15 +111,55 @@ def metric_number(service,key):
     return value if isinstance(value,(int,float)) else None
 
 
+def sensor_text(key,reading,cfg,*,compact=False):
+    from resource_options import SENSOR_UNITS
+    value=reading.get('value')
+    source=reading['source']
+    space='' if compact else ' '
+    if key=='gpu_memory':
+        used,total=reading.get('used_bytes'),reading.get('total_bytes')
+        def capacity(size):
+            if size<2**30:return f'{size/2**20:.0f} MB'
+            return f'{size/2**30:.2f} GB'
+        if used is not None:
+            shown=capacity(used)
+            source+=' · '+shown+((' / '+capacity(total)) if total else '')
+            if value is not None:source+=f' · {value:g}%'
+            if cfg.get('resource_gpu_memory_format','used')=='used' or value is None:
+                if value is None:source+=' · 未提供显存总量'
+                return (shown.replace(' ','') if compact else shown),source
+        elif cfg.get('resource_gpu_memory_format','used')=='used':
+            source+=' · 此来源仅提供占用率'
+    if value is None:
+        return '—',source
+    return f"{value:g}{space}{reading.get('unit',SENSOR_UNITS[key])}",source
+
+
+def transfer_inks(service, key, number, light, use_thresholds=True):
+    """Direction and value inks for a transfer rate in bytes per second."""
+    from resource_options import RATE_BANDS
+    if type(number) not in (int,float) or not math.isfinite(number) or number<0:
+        return None, None
+    hue = {'net_up':'orange', 'net_down':'blue'}.get(key,'green')
+    direction = band_ink(0,0,1,hue,light)
+    if not use_thresholds:
+        return direction, direction
+    warn, high = service.cfg.get('resource_rate_bands',{}).get(key,RATE_BANDS[key])
+    speed = number/2**20
+    if speed >= high:
+        return direction, band_ink(speed,high,2*high,'red',light)
+    if speed >= warn:
+        if key=='net_up':
+            lemon = band_ink(speed,warn,high,'lemon',light)
+            return lemon, lemon
+        return direction, band_ink(speed,warn,high,'yellow',light)
+    return direction, band_ink(speed,0,warn,hue,light)
+
+
 def value_shade(service,key,number,light):
     from resource_options import RATE_BANDS
     if key in RATE_BANDS:
-        if type(number) not in (int,float) or not math.isfinite(number) or number<0:return None
-        warn,high=service.cfg.get('resource_rate_bands',{}).get(key,RATE_BANDS[key])
-        speed=number/2**20
-        if speed>=high:return band_ink(speed,high,2*high,'red',light)
-        if speed>=warn:return band_ink(speed,warn,high,'yellow',light)
-        return band_ink(speed,0,warn,{'net_up':'orange','net_down':'blue'}.get(key,'green'),light)
+        return transfer_inks(service,key,number,light)[1]
     from hardware_calibration import effective_limit
     return threshold(number,effective_limit(service,key),light)
 

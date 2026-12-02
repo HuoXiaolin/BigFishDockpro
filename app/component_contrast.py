@@ -6,7 +6,7 @@ from weakref import WeakSet
 from PyQt5.QtCore import QEvent, QObject, QRectF, QTimer, Qt
 from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
 
-from background_contrast import contrast, follows_backdrop, light_surface, majority_surface, text_surface, wallpaper_samples
+from background_contrast import content_light, contrast, follows_backdrop, majority_surface, text_surface, wallpaper_samples
 
 
 _windows = WeakSet()
@@ -131,10 +131,7 @@ class ContentContrast(QObject):
             self.regions.clear()
             self.texture = None
         representative=majority_surface(samples)
-        if mode=='auto':
-            light=light_surface(representative)
-        else:
-            light=app_light if mode=='app' else mode=='light'
+        light=content_light(mode,representative,app_light,fallback_light)
         self.ink_background=representative if self.uses_custom_ink else None
         if diagnostics is not None:
             diagnostics.record_colors(self.widget,sampled,app_cells,paper_source,samples,light,mode,needs_background,self.live,sources)

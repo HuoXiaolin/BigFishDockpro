@@ -8,7 +8,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPalette, QColor
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QFormLayout, QSpinBox, QCheckBox, QComboBox, QScrollArea, QApplication, QLineEdit, QColorDialog,
-    QStackedWidget, QSizePolicy, QFileDialog, QPushButton)
+    QStackedWidget, QSizePolicy, QFileDialog, QPushButton, QProgressBar, QMessageBox)
 from ui_style import (label, button, apply_theme, ModernComboBox, ModernSpinBox,
                       ModernCheckBox, SettingsHeader, SettingsGrip, ThemeSwatches)
 from app_version import VERSION, AUTHOR, PROJECT_URL
@@ -110,6 +110,10 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         'startup_status': RUNNING,
         'update_link': UPDATES,
         'update_status': UPDATES,
+        'update_kind': UPDATES,
+        'update_check': UPDATES,
+        'update_apply': UPDATES,
+        'update_progress': UPDATES,
         'usage_page': USAGE,
         'config_recovery': DATA,
         'config_status': DATA,
@@ -737,18 +741,36 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         animation.play(self.screen())
 
     def build_updates(self, updates):
-        tray, api = self.tray, self.api
         from settings_design import section_marker
+        from update_sources import PACKAGE_LABELS
+        service=getattr(getattr(self.tray,'runtime',None),'updater',None)
+        section_marker(updates,'应用更新')
+        self.update_kind=ModernComboBox()
+        for kind,name in PACKAGE_LABELS.items():
+            if kind=='portable_dotnet' and (not service or service.local_kind!=kind):continue
+            self.update_kind.addItem(name+('（当前）' if service and service.local_kind==kind else ''),kind)
+        if service:self.update_kind.setCurrentIndex(max(0,self.update_kind.findData(service.kind)))
+        self.update_kind.currentIndexChanged.connect(lambda _:service and service.select_kind(self.update_kind.currentData()))
+        updates.addRow('更新版本类型',self.update_kind)
+        self.update_status=label('当前版本 '+VERSION,'muted')
+        self.update_status.setTextFormat(Qt.PlainText)
+        self.update_status.setWordWrap(True)
+        updates.addRow(self.update_status)
+        self.update_progress=QProgressBar()
+        self.update_progress.setAccessibleName('更新下载进度')
+        self.update_progress.hide()
+        updates.addRow(self.update_progress)
+        self.update_check=button('检查更新',self.check_update)
+        self.update_apply=button('下载更新',self.apply_update,'primary')
+        self.update_apply.setEnabled(False)
+        self.update_link=button('查看发布页',self.open_update_link)
+        self.action_row(updates,'更新操作',self.update_check,self.update_apply,self.update_link)
         section_marker(updates,'检查方式')
         self.add_field(updates, 'check_updates_on_start')
         self.add_field(updates, 'update_use_proxy')
         section_marker(updates,'更新来源')
         self.add_field(updates, 'update_source')
-        updates.addRow(label('默认读取本项目 GitHub 正式 Release，优先打开 x64 安装包；也可填写 HTTPS 版本清单。安装更新由你确认。', 'muted'))
-        self.update_status = label('已配置本项目安装包发布源，尚未检查', 'muted')
-        updates.addRow(self.update_status)
-        self.update_link=button('打开安装包 / 发布页',self.open_update_link);self.update_link.setEnabled(bool(getattr(getattr(self.tray,'runtime',None),'updater',None) and self.tray.runtime.updater.release_url))
-        self.action_row(updates,'更新操作',button('检查更新',self.check_update),self.update_link)
+        updates.addRow(label('支持 GitHub 正式发布和 HTTPS 版本清单。安装成功后自动删除本次下载的安装包。','muted'))
 
     def build_usage(self, usage):
         from usage_stats_view import UsagePage
@@ -1164,7 +1186,58 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         if 'update_status' not in self.__dict__:
             return
         self.update_status.setText(message)
-        self.update_link.setEnabled(bool(self.tray.runtime.updater.release_url))
+        service=self.tray.runtime.updater
+        busy=service.phase in ('downloading','cancelling','applying')
+        self.update_link.setEnabled(bool(service.release_url))
+        self.update_kind.setEnabled(not busy)
+        self.update_check.setEnabled(not busy and service.phase!='checking')
+        self.update_progress.setVisible(service.phase in ('downloading','cancelling'))
+        self.update_progress.setRange(0,100 if service.percent>=0 else 0)
+        self.update_progress.setValue(max(0,service.percent))
+        ready=service.phase=='ready'
+        caption='安装并重启' if service.kind=='installer' else '替换并重启'
+        self.update_apply.setText('取消下载' if service.phase in ('downloading','cancelling') else caption if ready else '下载更新')
+        available=(service.result or {}).get('packages',{})
+        self.update_apply.setEnabled(ready or service.phase=='downloading' or
+                                     (service.phase=='available' and service.kind in available and not service.downloader))
+
+    def apply_update(self):
+        from pathlib import Path
+        import sys
+        from update_packages import install_directory
+        from update_sources import PACKAGES, PORTABLE
+        service=self.tray.runtime.updater
+        if service.phase=='downloading':
+            service.cancel_download()
+            return
+        if (self.fields['update_source'].text().strip(),self.fields['update_use_proxy'].isChecked())!=service.source_key():
+            self.update_status.setText('请先保存更新来源和代理设置，再执行更新。')
+            return
+        if service.phase!='ready':
+            service.start_download()
+            return
+        installed=service.kind=='installer'
+        inplace=service.local_kind=='installer' if installed else service.local_kind.startswith('portable')
+        if inplace:
+            target=Path(sys.executable)
+        elif installed:
+            target=install_directory()/PORTABLE
+        else:
+            directory=QFileDialog.getExistingDirectory(self,'选择便携版保存位置')
+            if not directory:return
+            target=Path(directory)/PACKAGES[service.kind]
+        action='安装并重启' if installed else '替换并重启'
+        details=f'版本 {service.package["version"]}\n程序位置：{target}\n\n'
+        details+=('安装成功后自动删除本次下载的安装包。' if installed else '个人设置和桌面布局会保留。')
+        confirm=QMessageBox(QMessageBox.Question,action,details,parent=self)
+        confirm.setTextFormat(Qt.PlainText)
+        accept=confirm.addButton(action,QMessageBox.AcceptRole)
+        cancel=confirm.addButton('取消',QMessageBox.RejectRole)
+        confirm.setDefaultButton(cancel)
+        backup=QCheckBox('额外保留旧版程序备份') if not installed and inplace else None
+        if backup:confirm.setCheckBox(backup)
+        confirm.exec_()
+        if confirm.clickedButton() is accept:service.apply(target,bool(backup and backup.isChecked()))
 
     def open_update_link(self):
         if hasattr(self.tray, 'runtime') and self.tray.runtime.updater.release_url:
