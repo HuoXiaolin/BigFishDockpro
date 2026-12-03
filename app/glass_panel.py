@@ -1102,8 +1102,8 @@ class DesktopPanel(Foldable,QDialog):
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
-        if event.button()==Qt.LeftButton:self.face_tracker.press(True)
         edges = self.resize_edges(event.pos())
+        if event.button()==Qt.LeftButton:self.face_tracker.press(True,None if edges else event.pos())
         if event.button() == Qt.LeftButton and edges:
             self.edge_drag = (self.geometry(), event.globalPos(), edges)
             self.resize_timer.stop()
@@ -1142,7 +1142,9 @@ class DesktopPanel(Foldable,QDialog):
         self.setGeometry(resized_rect(original, edges, point - pointer, (self.minimumWidth(), self.minimumHeight())))
 
     def mouseReleaseEvent(self, event):
-        if event.button()==Qt.LeftButton:self.face_tracker.press(False)
+        if event.button()==Qt.LeftButton:
+            dragged = self.edge_drag is not None or (self.drag_origin is not None and self.dragged)
+            self.face_tracker.press(False,None if dragged else event.pos())
         if event.button() == Qt.LeftButton and self.edge_drag is not None:
             self.resize_from_edge(event.globalPos())
             original, _, _ = self.edge_drag
@@ -1468,7 +1470,12 @@ class PanelOptions(QDialog):
         self.status=label('外观与收起设置由桌面卡片共用。','muted')
         self.status.setWordWrap(True)
         from face_role_controls import add_role_controls
-        self.fields['face_role']=add_role_controls(self,form,panel.runtime,self.status,panel.option('face_role'))
+        from grok_face_model import DEFAULTS as GROK_DEFAULTS
+        role = add_role_controls(self,form,panel.runtime,self.status,panel.option('face_role'),
+                                 grok_values={key:panel.option(key) for key in GROK_DEFAULTS},
+                                 interactive=self.face_interactive.isChecked,standard_mood=self.fields['face_mood'])
+        self.fields['face_role'] = role
+        self.fields.update(role.grok_fields)
         settings_footer(self,body,self.status,self.commit)
         self.refresh_shared()
         self.preset.currentIndexChanged.connect(self.apply_preset)

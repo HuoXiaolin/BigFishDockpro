@@ -1,6 +1,7 @@
 """Portable resource display preferences; live measurements are never stored."""
 import re
 from face_moods import MOOD_IDS
+from grok_face_model import DEFAULTS as GROK_DEFAULTS, normalize as normalize_grok
 from resource_labels import clean_labels
 from content_sources import NEWS_FEED_PRESETS, clean_feeds
 from screen_layout import valid_record
@@ -194,7 +195,8 @@ DEFAULTS.update(resource_agenda=True,resource_agenda_events=[],resource_alert_ag
 DEFAULTS.update(resource_runner_enabled=False, resource_runner_animal='cat', resource_runner_speed='adaptive', resource_runner_metric='cpu',
                 resource_tray_runner_enabled=False, resource_tray_runner_animal='cat', resource_tray_runner_speed='adaptive', resource_tray_runner_metric='cpu')
 DEFAULTS.update(dict.fromkeys((*MONITOR_DEVICES.values(), 'resource_runner_device', 'resource_tray_runner_device'), ''))
-DEFAULTS.update(resource_traffic=True,resource_app_traffic=False,resource_task_font=11,resource_task_threshold=False,resource_threshold=True,resource_halo=True,resource_halo_speed='medium',
+DEFAULTS.update({f'resource_{key}': value for key, value in GROK_DEFAULTS.items()})
+DEFAULTS.update(resource_traffic=True,resource_app_traffic_auto_start=False,resource_task_font=11,resource_task_threshold=False,resource_threshold=True,resource_halo=True,resource_halo_speed='medium',
                 resource_halo_color_mode='rainbow',resource_halo_mono_color='',
                 resource_liquid=True,resource_edge_snap=True,resource_peer_snap=True,resource_edge='free',resource_face=True,
                 resource_expand_mode='hover',resource_open_page='last',resource_face_interactive=True,resource_face_mood='random',resource_face_role='',resource_face_scale=100,
@@ -345,6 +347,8 @@ def migrate_rotation(cfg):
 
 def normalize(cfg,strict=False):
     migrate_rotation(cfg)
+    # The old value came from the manual record button, not an auto-start preference.
+    cfg.pop('resource_app_traffic', None)
     cfg.setdefault('resource_app_fold',DEFAULTS['resource_app_fold'])
     cfg.setdefault('resource_halo_color_mode', DEFAULTS['resource_halo_color_mode'])
     cfg['resource_halo_mono_color'] = clean_halo_color(cfg.get('resource_halo_mono_color', ''), strict)
@@ -359,6 +363,7 @@ def normalize(cfg,strict=False):
         from face_roles import clean_role_id
         role_id=clean_role_id(role_id,strict)
     cfg['resource_face_role']=role_id
+    normalize_grok(cfg,'resource',strict)
     cfg.pop('resource_notifications', None)
     cfg.pop('resource_live_glass', None)
     locations=cfg.get('resource_component_locations',{})
@@ -490,7 +495,7 @@ def normalize(cfg,strict=False):
         if cfg.get(key) not in allowed:
             if strict:raise ValueError('灵动胶囊设置无效：'+key)
             cfg[key]=DEFAULTS[key]
-    for key in ('resource_geometry_locked','resource_edge_hide','resource_alert_stopwatch','resource_alert_alarm','resource_edge_snap','resource_peer_snap','resource_system_status','resource_pomodoro','resource_capsule_taskbar','resource_app_traffic',
+    for key in ('resource_geometry_locked','resource_edge_hide','resource_alert_stopwatch','resource_alert_alarm','resource_edge_snap','resource_peer_snap','resource_system_status','resource_pomodoro','resource_capsule_taskbar','resource_app_traffic_auto_start',
                 'resource_agenda','resource_water_enabled','resource_compact_ai','resource_compact_music','resource_reminder_sound',
                 'resource_face_auto_switch','resource_runner_enabled','resource_tray_runner_enabled',
                 'resource_mail','resource_mail_notifications','resource_mail_icon','resource_weather_location',

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -34,7 +35,16 @@ def _atomic(path, payload):
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        # A Windows reader can briefly hold the old file without delete sharing.
+        retries = 4
+        for attempt in range(retries + 1):
+            try:
+                os.replace(temporary, path)
+                break
+            except OSError as error:
+                if attempt == retries or getattr(error, 'winerror', None) not in (5, 32, 33):
+                    raise
+                time.sleep(0.015 * 2**attempt)
         temporary = None
     finally:
         if temporary is not None:

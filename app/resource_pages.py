@@ -134,14 +134,13 @@ class TrafficView(QWidget):
 
     def toggle_recording(self):
         service=self.owner.service
-        service.set_options(resource_app_traffic=not service.cfg.get('resource_app_traffic',False))
-        self.refresh()
+        service.set_app_traffic_recording(not service.app_traffic_recording)
 
     def refresh(self):
         service=self.owner.service
         colors=self.owner.colors
-        active=service.cfg.get('resource_app_traffic',False)
-        snapshot=service.app_traffic_snapshot(None) if active and hasattr(service,'app_traffic_snapshot') else {}
+        active=service.app_traffic_recording
+        snapshot=service.app_traffic_snapshot(None) if active else {}
         rows=tuple(snapshot.get('live',())[:5])
         if rows and self.live is None:self.live=self.live_table()
         elif not active and self.live is not None:

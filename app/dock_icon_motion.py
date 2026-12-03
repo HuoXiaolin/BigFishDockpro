@@ -5,6 +5,11 @@ from PyQt5.QtCore import QPointF, QRectF, Qt
 from PyQt5.QtGui import QColor, QLinearGradient, QPainterPath, QPen, QRadialGradient
 
 
+def smoothstep(amount):
+    amount = max(0., min(1., amount))
+    return amount * amount * (3. - 2. * amount)
+
+
 class IconFeedback:
     def __init__(self):
         self.hover = self.press = self.release = 0.

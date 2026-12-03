@@ -68,7 +68,7 @@ def motion_parts(dock):
                                  (feedback.hover, feedback.press, feedback.release,
                                   dock.extras.hover == key, dock.selected_item == ('utility', key)) if feedback else ())
 
-    index = dock.hover_index
+    index = dock.label_index
     if dock.cfg.get('show_name', True) and dock.label_alpha > .02 and 0 <= index < len(dock.rects):
         name = dock.items[index]['name']
         metrics = QFontMetrics(QFont('Microsoft YaHei UI', dock.font_pt))

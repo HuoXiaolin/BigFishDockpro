@@ -1,6 +1,7 @@
 """Settings navigation and searchable field definitions without Qt widgets."""
 from panel_preferences import FOLD_SIZE_RANGE
 from face_moods import mood_choices
+from grok_face_model import OPTIONS as GROK_OPTIONS
 
 APPEARANCE, COLLECTION, APPS, RUNNING, UPDATES, USAGE, ABOUT, TASKBAR, WIDGETS, CAPSULES, DATA = range(11)
 START_MENU, NOTIFICATIONS, CURSORS = 11, 12, 13
@@ -119,6 +120,8 @@ def field_catalog(api, cfg):
         'panel_face_switch_minutes': (1, '切换间隔（分钟）', 'number', FACE_SWITCH_RANGE),
         'panel_face_scale': (1, '表情大小（%）', 'number', (60, 130)),
         'panel_face_role': (1, '表情角色', 'face_role', None),
+        'panel_face_grok_color': (1, 'GrokBot 颜色', 'combo', GROK_OPTIONS['face_grok_color']),
+        'panel_face_grok_mood': (1, 'GrokBot 表情', 'combo', GROK_OPTIONS['face_grok_mood']),
         'panel_collapse_style': (1, '收起形状', 'combo', [('胶囊', 'capsule'), ('圆球', 'ball'), ('方条', 'bar')]),
     'panel_capsule_ratio': (1, '胶囊宽度比例（%）', 'number', (30, 100)),
     'panel_ball_diameter': (1, '圆球直径（像素）', 'number', FOLD_SIZE_RANGE),
@@ -212,7 +215,7 @@ def targets(catalog, runtime=None):
                '@visuals':'桌面组件 桌面图片 每日图片 音乐频谱 水印', '@capsules':'胶囊与监控 灵动胶囊 闪念胶囊',
                '@interaction':'全局置顶置底 鼠标穿透 Alt 解锁 空闲淡化 屏幕圆角',
                '@usage':'操作趋势 功能排行 重置统计', '@taskbar':'任务栏效果 监控', '@data':'导入配置 导出配置 恢复默认',
-               '@cursors':'鼠标指针 光标 导入方案 恢复系统默认 cur ani'}
+             '@cursors':'GrokBot 鼠标指针 光标 整体尺寸 大小 缩放 百分比 导入方案 恢复系统默认 cur ani'}
     for key, page in PAGE_TARGETS.items():
         result.append(dict(key=key,title=PAGES[page],page='总设置 › '+groups[page],options=aliases.get(key,'')))
     if runtime is not None:

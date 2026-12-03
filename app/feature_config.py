@@ -1,6 +1,7 @@
 """Persisted options and validation shared by startup, settings and panels."""
 import re
 from face_moods import MOOD_IDS
+from grok_face_model import DEFAULTS as GROK_DEFAULTS, normalize as normalize_grok
 from update_sources import DEFAULT_SOURCE
 from quick_actions import DEFAULT_ORDER,normalize_order
 import idle_fade_options
@@ -21,7 +22,7 @@ DEFAULTS = {
     'flash_palette':'theme', 'flash_side':'right', 'flash_color':'blue',
     'flash_auto_hide':True, 'flash_edge_hide':True, 'flash_delay':2, 'flash_drop':True, 'flash_layout':{}, 'flash_entries':[], 'flash_draft':{},
     'taskbar_text_mode':'system', 'taskbar_text_auto':False, 'layout_profiles':[], 'motion_enabled':True,
-    'card_design':'aurora',
+    'card_design':'aurora', 'cursor_size_percent':100,
     'card_snap': True, 'card_snap_distance': 12, 'card_edge_hide': False,
     'desktop_layer_mode':'custom','desktop_idle_fade_mode':'custom','component_idle_fade':{},'desktop_idle_fade_amount':50,
     'passthrough_mode':'custom','component_passthrough':{},'passthrough_alt_unlock':True,
@@ -75,6 +76,7 @@ DEFAULTS = {
 from resource_options import DEFAULTS as RESOURCE_DEFAULTS, FACE_SWITCH_DEFAULT, FACE_SWITCH_RANGE
 DEFAULTS.update(dict.fromkeys(idle_fade_options.SINGLE_FIELDS.values(), False))
 DEFAULTS.update(RESOURCE_DEFAULTS, panel_face_switch_minutes=FACE_SWITCH_DEFAULT)
+DEFAULTS.update({f'panel_{key}': value for key, value in GROK_DEFAULTS.items()})
 from shell_appearance_model import DEFAULTS as SHELL_DEFAULTS, normalize as normalize_shell
 DEFAULTS.update(SHELL_DEFAULTS)
 
@@ -192,7 +194,7 @@ def normalize(cfg):
     for key in ('theme_color', 'panel_color', 'daily_picture_color', 'spectrum_mono_color'):
         color = str(result.get(key) or '').strip()
         result[key] = color.lower() if re.fullmatch(r'#[0-9a-fA-F]{6}', color) else ''
-    for key,default,low,high in [('card_scale',70,50,150),('settings_custom_density',100,50,150)]:
+    for key,default,low,high in [('card_scale',70,50,150),('settings_custom_density',100,50,150),('cursor_size_percent',100,50,150)]:
         value=result.get(key);result[key]=max(low,min(high,value)) if type(value) is int else default
     size=result.get('settings_manual_size')
     result['settings_manual_size']=list(size) if isinstance(size,list) and len(size)==2 and all(type(v) is int and 200<=v<=10000 for v in size) else []
@@ -253,6 +255,7 @@ def normalize(cfg):
         result['panel_face_role']=clean_role_id(result['panel_face_role'])
     else:
         result['panel_face_role']=''
+    normalize_grok(result,'panel')
     from resource_options import normalize as normalize_resources
     normalize_resources(result)
     result['flash_layout']=valid_record(result.get('flash_layout'))

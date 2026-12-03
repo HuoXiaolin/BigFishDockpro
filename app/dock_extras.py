@@ -802,7 +802,7 @@ class DockExtras(QObject):
         return sum(width+gap for _,width,gap in self.utility_sizes()[1])
 
     def rects(self):
-        d=self.dock;bar=d.bar_rect_f();side,sizes=self.utility_sizes()
+        d=self.dock;bar=d.bar_rect_f(expanded=False);side,sizes=self.utility_sizes()
         x=bar.right()-d.pad_x-sum(width+gap for _,width,gap in sizes)
         cy=bar.top()+d.pad_y+d.icon_size/2;out={}
         for key,width,gap in sizes:

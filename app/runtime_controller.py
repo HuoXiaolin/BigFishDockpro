@@ -52,7 +52,16 @@ class RuntimeController:
         from cursor_styles import CursorStyles
         from cursor_windows import CursorSystem
         system = CursorSystem(enabled=not (self.dock.preview or os.environ.get('FISHDOCK_TEST_DESKTOP')))
-        return CursorStyles(self.api.CONFIG_DIR, system)
+        return CursorStyles(self.api.CONFIG_DIR, system, preferences=self.dock.cfg, save=self.api.save_config)
+
+    def migrate_cursor_styles(self):
+        if self.closed:
+            return
+        from cursor_styles import PACK_ERRORS
+        try:
+            self.cursor_styles.migrate_grokbot()
+        except PACK_ERRORS as error:
+            self.api.log(f'鼠标方案更新失败：{error}')
 
     def refresh_face_roles(self, role_id):
         if self.resources.window is not None and self.dock.cfg['resource_face_role']==role_id:
@@ -139,6 +148,7 @@ class RuntimeController:
         from window_layers import ForegroundLayers
         self.foreground_layers=None if dock.preview else ForegroundLayers(dock,self.refresh_layers)
         if not dock.preview and not os.environ.get('FISHDOCK_TEST_DESKTOP'):
+            QTimer.singleShot(0, self.migrate_cursor_styles)
             status=api.config_status()
             if status.get('message'):
                 QTimer.singleShot(0,lambda:self.tray.showMessage('配置恢复',status['message'],self.tray.icon(),6000) if not self.closed else None)

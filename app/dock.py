@@ -676,7 +676,7 @@ from PyQt5.QtGui import (QColor, QIcon, QImage, QPainter, QPainterPath, QPixmap,
 from PyQt5.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu,
                              QAction, QActionGroup, QMessageBox,
                              QFileIconProvider, QToolTip, QInputDialog)
-from dock_icon_motion import IconFeedback, paint_contact
+from dock_icon_motion import IconFeedback, paint_contact, smoothstep
 from dock_contour import BUMP_LEVELS, bump_height, segment_path
 
 
@@ -839,6 +839,7 @@ class Dock(QWidget):
         self.stretch = 0.0             # 顶边拉伸程度 0~1（带过渡动画）
         self.stretch_target = 0.0
         self.label_alpha = 0.0         # 名称气泡的淡入淡出
+        self.label_index = -1
         self.spec_x = -99999.0
         self.spec_alpha = 0.0
         self.spec_target = 0.0
@@ -1079,9 +1080,9 @@ class Dock(QWidget):
     def side_expand(self):
         return self.side_room() * self.stretch
 
-    def bar_rect_f(self):
+    def bar_rect_f(self, *, expanded=True):
         """当前玻璃条的矩形（会随拉伸向左右外扩，底边固定不动）。"""
-        e = self.side_expand()
+        e = self.side_expand() if expanded else 0.
         left = self.side_room() - e
         return QRectF(left, float(self.head_room()),
                       float(self.width()) - 2.0 * left, float(self.bar_h()))
@@ -1090,7 +1091,7 @@ class Dock(QWidget):
         return EMPTY_DOCK_HINT_EN if LANG['cur']=='en' else EMPTY_DOCK_HINT
 
     def empty_hint_rect(self):
-        return self.bar_rect_f().adjusted(0,0,-self.extras.width(),0)
+        return self.bar_rect_f(expanded=False).adjusted(0,0,-self.extras.width(),0)
 
     def total_size(self):
         n = len(self.items)
@@ -1146,6 +1147,8 @@ class Dock(QWidget):
         n = len(self.items)
         self.cur = []
         self.tgt = []
+        self.label_alpha = 0.
+        self.label_index = -1
         self.icon_feedback = {i:IconFeedback() for i,item in enumerate(self.items) if not item.get('sep')}
         self.icon_feedback.update({key:IconFeedback() for key in ('quick','app_search','add')})
         self.wave_width = float(self.icon_size)
@@ -1164,6 +1167,45 @@ class Dock(QWidget):
         base = os.path.basename(real)
         return base.lower()
 
+    def _measure_rest_layout(self):
+        bar = self.bar_rect_f(expanded=False)
+        utilities = self.extras.width()
+        available = max(0., bar.width() - 2*self.pad_x - utilities)
+        n = len(self.items)
+        widths = [self.item_slot_width(i) for i in range(n)]
+        total = sum(widths)
+        if total > available:
+            scale = available / total
+            widths = [width * scale for width in widths]
+            total = available
+        gap = min(self.icon_size*self.gap_ratio, (available-total)/(n-1)) if n > 1 else 0.
+        x = bar.left() + self.pad_x
+        if n == 1:
+            x += (available - total)/2
+        self._rest_slots = []
+        for width in widths:
+            self._rest_slots.append((x+width/2, width))
+            x += width + gap
+
+        self._rest_gap = gap
+        self._gap_compression = gap * .60
+        self._utility_edge = bar.right() - self.pad_x - utilities if utilities else math.inf
+        self._icon_runs = []
+        start = 0
+        for stop in range(n+1):
+            if stop < n and not self.items[stop].get('sep'):
+                continue
+            if start < stop:
+                # Leave the rounded glass corners clear on both sides of a divider.
+                inner_room = gap*.16
+                left_room = inner_room if start else self.pad_x*.70
+                right_room = inner_room if stop < n else (0. if utilities else self.pad_x*.70)
+                # Borrow a little padding and spacing within this group. The
+                # separators and the trailing utility slots stay in place.
+                room = left_room + right_room + (stop-start-1)*self._gap_compression
+                self._icon_runs.append((start, stop, left_room, room))
+            start = stop+1
+
     def _recalc(self, uniform=False, light=False):
         n = len(self.items)
         if n == 0:
@@ -1171,54 +1213,39 @@ class Dock(QWidget):
             self.cur = []
             self.rects = []
             return
-        S = float(self.icon_size)
-        gap = S * self.gap_ratio
-        sep_idx = [i for i, it in enumerate(self.items) if it.get("sep")]
-        icon_idx = [i for i, it in enumerate(self.items) if not it.get("sep")]
-        m = len(icon_idx)
-        # 图标可用宽度 = 玻璃条宽度 - 左右内边距 - 间距 - 分隔符占用
-        # 注意两件事：
-        #   1) 要先减掉两侧给"外扩"预留的透明边距，否则图标会排到条子外面去
-        #   2) 拉伸时玻璃条会向左右各撑出 side_expand()，这块空间要算给图标，
-        #      否则鼠标滑过时放不下，只能把所有图标整体缩小（看起来就是"图标变小了"）
-        bar_w = (float(self.width()) - self.side_room() * 2
-                 + self.side_expand() * 2.0)
-        sep_total = sum(self.item_slot_width(i) for i in sep_idx)
-        avail = bar_w - self.pad_x * 2 - gap * (n - 1) - sep_total - self.extras.width()
-        avail = max(S * 0.5, avail)
-        # 先算"静止状态"下每个图标的中心，鱼眼放大要按它来算。
-        # 注意起点要和 _layout 里一致（玻璃条左边 + 内边距），
-        # 否则鱼眼的中心会和真实图标错开一段，看起来像"指到 A 却放大了 B"。
-        rest = {}
-        x = (self.side_room() - self.side_expand()) + float(self.pad_x)
-        for i in range(n):
-            w = self.item_slot_width(i)
-            rest[i] = x + w / 2.0
-            x += w + gap
-        if (not uniform) and self.cfg["magnify"] and self.mouse_x > -9000 and m:
-            R = S * 2.35
-            ms = []
-            for i in icon_idx:
-                d = abs(self.mouse_x - rest[i])
-                if d >= R:
-                    ms.append(1.0)
-                else:
-                    t = d / R
-                    ms.append(1.0 + (self.max_scale - 1.0) * 0.5 * (1.0 + math.cos(math.pi * t)))
-        else:
-            ms = [1.0] * m
-        raw = [S * v for v in ms]
-        tot = sum(raw) or 1.0
-        k = min(1.0,avail / tot)
-        tgt = [self.item_slot_width(i) for i in range(n)]
-        for j, i in enumerate(icon_idx):
-            tgt[i] = raw[j] * k
-        self.tgt = tgt
-        if uniform or len(self.cur) != n:
-            self.cur = list(self.tgt)
+        reset = uniform or len(self.cur) != n
+        if reset:
+            self._measure_rest_layout()
+        self.tgt = [width for _, width in self._rest_slots]
+        if not uniform and self.cfg['magnify'] and self.mouse_x > -9000:
+            focus = self.mouse_x
+            reach = self.icon_size * 2.35
+            fade = self.icon_size * .68
+            for start, stop, _, room in self._icon_runs:
+                left, right = -math.inf, self._utility_edge
+                if start:
+                    center, width = self._rest_slots[start-1]
+                    left = center + width/2
+                if stop < n:
+                    center, width = self._rest_slots[stop]
+                    right = center - width/2
+                strength = smoothstep(min(focus-left, right-focus)/fade)
+                if not strength or not room:
+                    continue
+                growth = []
+                for center, width in self._rest_slots[start:stop]:
+                    distance = min(1., abs(focus-center)/reach)
+                    weight = .5 * (1. + math.cos(math.pi*distance))
+                    growth.append(width * (self.max_scale-1.) * weight)
+                wanted = sum(growth)
+                if wanted:
+                    factor = strength * min(1., room/wanted)
+                    for i, extra in enumerate(growth, start):
+                        self.tgt[i] += extra * factor
+        if reset:
+            self.cur = self.tgt.copy()
         if not light:
-            # light=True 时只更新目标值，排版和重绘交给 16ms 的动画帧去做，
-            # 这样鼠标移动时不会一帧算两遍（性能优化）
+            # During animation the frame applies all new widths in one layout.
             self._layout()
             self.update(self.repaint_rect())
 
@@ -1310,8 +1337,7 @@ class Dock(QWidget):
         return ps[0] if ps else QPainterPath()
 
     def _layout(self):
-        n = len(self.items)
-        if n == 0:
+        if not self.items:
             self.rects = []
             return
         bar = self.bar_rect_f()
@@ -1322,47 +1348,20 @@ class Dock(QWidget):
             base_y = bar.top() + self.pad_y
         else:
             base_y = bar.bottom() - self.extras.bottom_space()
-        widths = [self.cur[i] if i < len(self.cur) else self.icon_size for i in range(n)]
-        if n == 1:
-            w = widths[0]
-            cx = bar.left() + (bar.width() - self.extras.width() - w) / 2.0 + w / 2.0
-            self.rects = [(cx, w, w, base_y, bool(self.items[0].get("sep")))]
-            return
-        base_gap = float(self.icon_size) * self.gap_ratio
-        e = self.side_expand()
-        gap = base_gap + 2.*e/(n-1)
-        # 安全网：只有在真的放不下时才压缩（正常动画不会触发），
-        # 保证图标永远不会排到玻璃条外面
-        usable = bar.width() - self.pad_x * 2.0 - self.extras.width()
-        need = sum(widths)
-        if need + gap * (n - 1.0) > usable:
-            gap = max(0.0, (usable - need) / (n - 1.0))
-            if need > 0 and need + gap * (n - 1.0) > usable:
-                k = max(0.0, (usable - gap * (n - 1.0)) / need)
-                widths = [w * k for w in widths]
-        # The lens already consumes most of the extra width. Allocate the
-        # remainder near the pointer: tiny changes in its neighbours must not
-        # shift every distant icon and glass divider on every input frame.
-        spare = max(0., (gap-base_gap)*(n-1))
-        focus = self.mouse_x if self.mouse_smooth < -9000 else self.mouse_smooth
-        local_gaps = None
-        if self.cfg['magnify'] and spare > 0 and focus > -9000:
-            reach = self.icon_size * 3.
-            edge = bar.left()+self.pad_x
-            weights = []
-            for width in widths[:-1]:
-                edge += width + base_gap
-                weight = max(0., 1.-((edge-base_gap*.5-focus)/reach)**2)
-                weights.append(weight*weight)
-            total = sum(weights)
-            if total:
-                local_gaps = [base_gap + spare*weight/total for weight in weights]
-        x = bar.left() + self.pad_x
-        out = []
-        for i, it in enumerate(self.items):
-            w = widths[i]
-            out.append((x + w / 2.0, w, w, base_y, bool(it.get("sep"))))
-            x += w + (local_gaps[i] if local_gaps and i < n-1 else gap)
+        out = [(center, width, width, base_y, bool(item.get('sep')))
+               for (center, width), item in zip(self._rest_slots, self.items)]
+        for start, stop, left_room, room in self._icon_runs:
+            if not room:
+                continue
+            growth = sum(self.cur[i]-self._rest_slots[i][1] for i in range(start, stop))
+            amount = max(0., min(1., growth/room))
+            gap = self._rest_gap - self._gap_compression*amount
+            center, width = self._rest_slots[start]
+            x = center - width/2 - left_room*amount
+            for i in range(start, stop):
+                w = self.cur[i]
+                out[i] = (x+w/2, w, w, base_y, False)
+                x += w + gap
         self.rects = out
 
     # ---------------- 位置 ----------------
@@ -1488,33 +1487,31 @@ class Dock(QWidget):
     # ---------------- 动画 ----------------
     def _tick(self):
         moving = False
-        layout_changed = False
         now = time.perf_counter()
         elapsed = min(.08, max(.001, now - getattr(self, '_motion_tick', now-.016)))
         self._motion_tick = now
         animate = self.cfg.get('motion_enabled', True)
-        # Resolve the latest pointer and the changing bar width together.
+        if not animate:
+            self.stretch_target = 0.
         delta = self.stretch_target - self.stretch
-        if delta or self._hover_layout_pending:
-            layout_changed = bool(delta)
+        if delta:
             if abs(delta) > .004:
                 self.stretch += delta * (1. - math.exp(-elapsed / .092))
             else:
                 self.stretch = self.stretch_target
+            moving = True
+        if self._hover_layout_pending:
             self._recalc(light=True)
             self._hover_layout_pending = False
+        if self.cur != self.tgt:
+            changes = [target-current for current, target in zip(self.cur, self.tgt)]
+            if any(abs(change) > .4 for change in changes):
+                step = 1. - math.exp(-elapsed / .045)
+                self.cur = [width + step*change for width, change in zip(self.cur, changes)]
+            else:
+                self.cur = self.tgt.copy()
+            self._layout()
             moving = True
-        icon_step = 1. - math.exp(-elapsed / .045)
-        for i in range(len(self.cur)):
-            d = self.tgt[i] - self.cur[i]
-            if abs(d) > 0.4:
-                self.cur[i] += d * icon_step
-                moving = True
-                layout_changed = True
-            elif self.cur[i] != self.tgt[i]:
-                self.cur[i] = self.tgt[i]
-                moving = True
-                layout_changed = True
         hovered = self.extras.hover or self.hover_index
         pressed = self.extras.pressed or self.pressed
         for key, feedback in self.icon_feedback.items():
@@ -1529,17 +1526,22 @@ class Dock(QWidget):
         if self.mouse_x > -9000:
             focus = self.mouse_x
             width = float(self.icon_size)
+            pose = None
             if self.extras.hover:
-                rect = self.extras.rects().get(self.extras.hover)
-                if rect is not None:
-                    focus, width = rect.center().x(), rect.width()
+                pose = self.extras.rects().get(self.extras.hover)
             elif 0 <= self.hover_index < len(self.rects):
                 index = self.hover_index
                 cx, w, h, by, sep = self.rects[index]
                 if not sep:
                     pose = self.icon_feedback[index].rect(cx,w,h,by,self.bump_down())
-                    focus, width = pose.center().x(), pose.width()
-            focus += max(-width*.05,min(width*.05,(self.mouse_x-focus)*.16))
+            if pose is not None and pose.width() > 0.:
+                # Hand the crest back to the pointer gradually at the edge
+                # of the icon or button it is leaving.
+                offset = focus - pose.center().x()
+                fraction = smoothstep((1. - 2.*abs(offset)/pose.width())/.30)
+                nudge = max(-pose.width()*.05, min(pose.width()*.05, offset*.16))
+                focus -= (offset-nudge)*fraction
+                width += (pose.width()-width)*fraction
             if abs(width-self.wave_width) > .12:
                 self.wave_width = width - (width-self.wave_width)*math.exp(-elapsed/.045)
                 moving = True
@@ -1552,15 +1554,17 @@ class Dock(QWidget):
             else:
                 self.mouse_smooth = focus
         # 名称气泡淡入淡出
-        lt = 1.0 if (0 <= self.hover_index < len(self.items)) else 0.0
+        lt = float(0 <= self.hover_index < len(self.items))
+        if lt:
+            self.label_index = self.hover_index
         d = lt - self.label_alpha
         if abs(d) > 0.03:
-            self.label_alpha += d * 0.28
+            self.label_alpha += d * (1. - math.exp(-elapsed/.047))
             moving = True
         else:
             self.label_alpha = lt
-        if layout_changed:
-            self._layout()
+            if not lt:
+                self.label_index = -1
         if not moving:
             self.timer.stop()
         from dock_damage import update_motion
@@ -1611,9 +1615,8 @@ class Dock(QWidget):
 
     def mouseMoveEvent(self, e):
         pos = e.pos()
+        previous_utility = self.extras.hover
         utility=self.extras.move(pos)
-        if utility:self.setCursor(Qt.PointingHandCursor)
-        self.mouse_x = float(pos.x())
         self.spec_x = float(pos.x())
         # 拖动排序模式：按住左键移动 = 排序
         if self.drag_idx >= 0 and (e.buttons() & Qt.LeftButton):
@@ -1628,14 +1631,17 @@ class Dock(QWidget):
         # 只有鼠标进到玻璃条附近才触发拉伸；上方留白（放名称的地方）不触发，
         # 免得鼠标从上面路过时整条乱动。
         reach = max(12., self.bump_max() * self.stretch + 6)
-        near = self.bar_rect_f().adjusted(0, -reach, 0, reach).contains(QPointF(pos))
+        idx = -1 if utility else self._hit(pos)
+        near = utility or idx >= 0 or self.bar_rect_f().adjusted(0, -reach, 0, reach).contains(QPointF(pos))
+        if near and self.mouse_x < -9000 and self.stretch <= .04:
+            self.mouse_smooth = float(pos.x())
+        self.mouse_x = float(pos.x()) if near else -99999.0
         self.stretch_target = float(bool((self.items or utility) and near and self.cfg.get('motion_enabled', True)))
-        idx = self._hit(pos)
-        if idx != self.hover_index:
+        if idx != self.hover_index or utility != previous_utility:
             self.hover_index = idx
             QToolTip.hideText()
             # 只有悬停目标变了才设置鼠标形状（SetCursor 是系统调用，别每次都调）
-            self.setCursor(Qt.PointingHandCursor if idx >= 0 else Qt.ArrowCursor)
+            self.setCursor(Qt.PointingHandCursor if utility or idx >= 0 else Qt.ArrowCursor)
         self._hover_layout_pending = True
         self._kick()
         super(Dock, self).mouseMoveEvent(e)
@@ -1996,13 +2002,13 @@ class Dock(QWidget):
         # 悬停时的程序名称：默认画在最上方（图标、拉伸动画的上方），不挡任何东西；
         # 如果 Dock 贴着屏幕顶部，就改画在玻璃条下面，保证看得清。
         if (self.cfg.get("show_name", True) and self.label_alpha > 0.02
-                and 0 <= self.hover_index < len(self.items)):
-            name = self.items[self.hover_index]["name"]
+                and 0 <= self.label_index < len(self.rects)):
+            name = self.items[self.label_index]["name"]
             f = QFont("Microsoft YaHei UI", self.font_pt)
             fm = QFontMetrics(f)
             tw = float(fm.width(name) + 24)
             th = self.label_height()
-            cx = self.rects[self.hover_index][0]
+            cx = self.rects[self.label_index][0]
             lx = min(max(cx - tw / 2.0, 4.0), max(4.0, self.width() - tw - 4.0))
             ly = self.label_top_y(bar)
             lab = QRectF(lx, ly, tw, th)
@@ -2297,6 +2303,7 @@ class Dock(QWidget):
         reposition() 内部已经会算好位置、调整窗口大小并重算图标坐标，
         这里不用再重复一遍。
         """
+        self._compute_split_flags()
         self.reposition()
         self.start_backdrop()
         self._kick()

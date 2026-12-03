@@ -83,6 +83,8 @@ def check_alt_unlock(api, runtime, app, capsule, strip, cover, center, hit, othe
 
 
 def run(api,runtime,app,output,checks):
+    from desktop_panel_tests import wait_for
+
     dock=runtime.dock;cfg=dock.cfg;before=copy.deepcopy(cfg)
     service=runtime.resources
     cover=QWidget(None,Qt.Window|Qt.FramelessWindowHint|Qt.WindowDoesNotAcceptFocus)
@@ -208,7 +210,9 @@ def run(api,runtime,app,output,checks):
             cfg['resource_taskbar_layer']='bottom';service.sync()
             assert not strip.isVisible() and placement.slot==slot
             bars.return_value=[bar];shell.show();cover.hide()
-            with patch('resource_taskbar.fullscreen_window',return_value=None):placement.shell_changed()
+            with patch('resource_taskbar.fullscreen_window',return_value=None):
+                placement.shell_changed()
+                wait_for(app,strip.isVisible)
             assert strip.isVisible() and strip.geometry()==slot
             assert desktop_layer(capsule_id,False,shell_id) and not is_topmost(capsule_id)
             assert desktop_layer(capsule_id,True) and owner_of(capsule_id)==0

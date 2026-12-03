@@ -22,7 +22,7 @@ def layout(strip):
     cfg=strip.service.cfg;factor=scale(cfg);gap=max(1,3*factor)
     parts=cfg['resource_task_media_parts'];sizes={key:size*factor for key,size in {'cover':24,'title':45,'controls':54,'wave':36}.items()}
     # In a narrow verified gap reserve room for at least one resource reading.
-    room=max(0,strip.width()-2*spacing(cfg,4)-(96*factor if cfg['resource_task_metrics'] else 0))
+    room=max(0,strip.width()-2*strip.edge_padding()-(96*factor if cfg['resource_task_metrics'] else 0))
     items=[(key,size) for key,size in sizes.items() if key in parts]
     def total():return sum(size for _,size in items)+gap*max(0,len(items)-1)
     if total()>room and len(items)>1:items=[item for item in items if item[0]!='title']
@@ -86,7 +86,7 @@ def paint(strip,p,area,ink,plan):
         font,single=strip.readout_font()
         content=max(26*s if plan['items'] else 0,QFontMetrics(font).height()*(1 if single else 2) if strip.cells else 0)
         strip.media_parts_shown.append('progress');y=min(strip.height()-1.5,mid+content/2+max(.8,2*s)) if content else mid
-        pad=spacing(strip.service.cfg,4);progress=QRectF(pad,y,strip.width()-2*pad,max(.5,s))
+        pad=strip.edge_padding();progress=QRectF(pad,y,strip.width()-2*pad,max(.5,s))
         color=QColor(ink);color.setAlpha(45);p.fillRect(progress,color)
         progress.setWidth(progress.width()*max(0,min(1,track.get('position',0)/track['duration'])))
         if colorful:

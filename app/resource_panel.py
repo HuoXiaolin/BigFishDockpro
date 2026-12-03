@@ -1646,8 +1646,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
             self.enter_timer.stop();self.outside_since=None;self.press=event.globalPos();self.origin=self.pos()
             self.moved=False;event.accept()
             self.press_locked=self.service.cfg['resource_geometry_locked']
-            if self.press_locked:self.liquid.press(True)
-            else:self.liquid.begin()
+            if self.press_locked:self.liquid.press(True,event.pos())
+            else:self.liquid.begin(event.pos())
         else:super().mousePressEvent(event)
     def mouseMoveEvent(self,event):
         if self.press is not None and not (event.buttons() & Qt.LeftButton):
@@ -1700,7 +1700,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
             self.cancel_pointer_gesture()
             return
         self.press=None
-        self.liquid.released()
+        self.liquid.released(None if self.moved else event.pos())
         try:self.finish_move(event)
         finally:
             if self.taskbar_placement:self.taskbar_placement.resume()

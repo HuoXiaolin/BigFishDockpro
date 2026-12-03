@@ -874,7 +874,13 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
 
     def face_role(self, form, key, title):
         from face_role_controls import add_role_controls
-        self.fields[key] = add_role_controls(self, form, self.tray.runtime, self.status, self._draft[key])
+        from grok_face_model import DEFAULTS as GROK_DEFAULTS
+        role = add_role_controls(self,form,self.tray.runtime,self.status,self._draft[key],
+                                 grok_values={name:self._draft['panel_'+name] for name in GROK_DEFAULTS},
+                                 interactive=self.fields['panel_face_interactive'].isChecked,
+                                 standard_mood=self.fields['panel_face_mood'])
+        self.fields[key] = role
+        self.fields.update(('panel_'+name,field) for name,field in role.grok_fields.items())
 
     def panel_material_changed(self):
         if getattr(self,'_profile_loading',False) or self.applying_dock_preset:return

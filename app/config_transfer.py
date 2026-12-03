@@ -62,6 +62,8 @@ def normalize(data,api):
     if cfg['panel_face_role']:
         from face_roles import clean_role_id
         clean_role_id(cfg['panel_face_role'],strict=True)
+    from grok_face_model import normalize as normalize_grok
+    normalize_grok(cfg,'panel',strict=True)
     if cfg['custom_cards']:
         from custom_card_data import normalize_cards
         cfg['custom_cards']=normalize_cards(cfg['custom_cards'],strict=True)

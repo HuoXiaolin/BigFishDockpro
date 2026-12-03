@@ -116,9 +116,9 @@ class CapsuleMotion(FaceTracker):
         corner=max(3,min(radius,3+max(0,gap)*.55))
         return tuple(corner if at_edge else radius for at_edge in edge_corners(edge))
     def shape(self,rect,radius):return body_path(rect,self.radii(radius))
-    def begin(self):
+    def begin(self,point=None):
         was_landing = self.landing
-        self.snap.stop();self.landing=False;self.press(True)
+        self.snap.stop();self.landing=False;self.press(True,point)
         self.broken=False;self.drag_edge='free'
         self.stop_bridge()
         if not self.can_stretch:return
@@ -146,8 +146,8 @@ class CapsuleMotion(FaceTracker):
         tension=gap/85
         self.bridge.draw(neck_path(edge,line,center,length,gap,tension,1,12,10),edge)
         self.pulse(.25)
-    def released(self):
-        self.down=False;self.pulse(.6);self.drag_edge='free'
+    def released(self,point=None):
+        self.press(False,point);self.pulse(.6);self.drag_edge='free'
         if not self.broken:self.stop_bridge()
     def drop(self,point):
         w=self.window;cfg=w.service.cfg

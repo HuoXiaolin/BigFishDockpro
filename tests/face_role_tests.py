@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from PyQt5.QtCore import QPoint, QPointF, Qt
+from PyQt5.QtCore import QPoint, QPointF, QRectF, Qt
 from PyQt5.QtGui import QCursor, QImage, QPainter
 from PyQt5.QtWidgets import QApplication, QFileDialog, QPushButton
 
@@ -84,6 +84,41 @@ def check_layers(tracker, role):
     assert image.pixelColor(36, 58).name() != image.pixelColor(45, 58).name()
 
 
+def check_grok_center(checks):
+    from grok_face import GrokFace
+    from grok_face_model import SCENES
+
+    now = 0.
+    face = GrokFace(clock=lambda: now)
+    image = QImage(100,100,QImage.Format_ARGB32_Premultiplied)
+
+    def paint():
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.Antialiasing)
+        face.paint(painter,QRectF(0,0,100,100),'black',QPointF(),False)
+        painter.end()
+
+    for state in SCENES:
+        face.choose(state)
+        with patch.object(face,'paint_belts'), patch.object(face,'paint_effect'):
+            for elapsed in (0.,.33):
+                now = face.started + elapsed
+                paint()
+                for vertical in (False,True):
+                    body = [i for i in range(100) if (color:=image.pixelColor(50,i) if vertical
+                            else image.pixelColor(i,50)).alpha()>190 and color.value()<24]
+                    assert abs(body[0]+body[-1]-99)<=2, (state,elapsed,body[0],body[-1])
+        if state in ('humming','loading'):
+            paint()
+            assert any(image.pixelColor(x,y).saturation()>100 for x in range(28,72) for y in range(28,72))
+    face.trigger('hop')
+    now += .23
+    paint()
+    assert image.pixelColor(50,15).alpha()>190  # The explicit click hop lifts the disk.
+    checks.append('GrokBot: all state starts and animated transitions are centered, humming and loading render color, and the user-triggered hop still moves the disk.')
+
+
 def run(api, runtime, app, output, checks):
     from face_roles import RoleLibrary
     from face_role_controls import ROLE_PROMPT
@@ -91,6 +126,7 @@ def run(api, runtime, app, output, checks):
     from resource_settings import ResourceOptions
     from settings_sections import FACE
     from settings_dialog import SettingsDialog
+    check_grok_center(checks)
     cfg = runtime.dock.cfg
     before = copy.deepcopy(cfg)
     service = runtime.resources

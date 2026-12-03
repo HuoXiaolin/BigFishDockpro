@@ -161,14 +161,14 @@ class ResourceOptions(QDialog):
          *('resource_info_'+option+'_'+kind for kind in INFO_REMINDERS for option in ('auto','width'))},
         {'resource_ai','resource_ai_tray','resource_ai_tray_mode','resource_ai_tray_provider','resource_ai_tray_metric','resource_quota_alert'},
         {'resource_halo','resource_halo_speed','resource_halo_color_mode','resource_halo_mono_color','resource_background','resource_backdrop_mode','resource_content_mode','resource_palette','resource_card_transparency','resource_badge_strength'},
-        {'resource_'+key for key in METRICS}|{'resource_interval','resource_memory_format','resource_gpu_memory_format','resource_bt_tray','resource_hide_unavailable','resource_fan_channel', *MONITOR_DEVICES.values(),
+        {'resource_'+key for key in METRICS}|{'resource_interval','resource_memory_format','resource_gpu_memory_format','resource_bt_tray','resource_hide_unavailable','resource_fan_channel','resource_app_traffic_auto_start', *MONITOR_DEVICES.values(),
                                               *('resource_'+role+'_sensor' for role in (*HOST_FAN_ROLES,'board_temp'))},
         {'resource_geometry_locked','resource_edge_snap','resource_edge_hide','resource_app_fold','resource_peer_snap','resource_liquid'},
         {'resource_weather','resource_weather_days','resource_weather_warning_hours','resource_air_source','resource_weather_location','resource_weather_alert_sound'},
         set(),
         {'resource_pomodoro','resource_agenda','resource_alert_agenda','resource_alert_focus','resource_alert_water','resource_alert_almanac','resource_reminder_sound',
          'resource_alert_stopwatch','resource_alert_alarm','resource_almanac_interval',*('resource_almanac_'+k for k in ALMANAC_CATEGORIES)},
-        {'resource_face','resource_face_interactive','resource_face_mood','resource_face_role','resource_face_scale','resource_face_auto_switch','resource_face_switch_minutes',
+        {'resource_face','resource_face_interactive','resource_face_mood','resource_face_role','resource_face_grok_color','resource_face_grok_mood','resource_face_scale','resource_face_auto_switch','resource_face_switch_minutes',
          'resource_runner_enabled','resource_runner_animal','resource_runner_speed','resource_runner_metric','resource_runner_device'},
         {'resource_compact_auto_width','resource_compact_width','resource_compact_height','resource_compact_badge_height','resource_content_scale','resource_expanded_width','resource_expanded_height',
          'resource_compact_density','resource_compact_rings','resource_compact_rotate_interval',*ZONE_ROTATION_KEYS.values()},
@@ -627,6 +627,13 @@ class ResourceOptions(QDialog):
 
         def build_5():
             layout=page(5)
+            traffic = section(layout,'应用实时流量')
+            key = 'resource_app_traffic_auto_start'
+            self.fields[key] = check('启动 Dock 时自动开始记录',cfg[key])
+            traffic.addWidget(self.fields[key])
+            hint = QLabel('下次启动 Dock 时生效。可在「流量」页手动开始或停止本次记录。')
+            hint.setWordWrap(True)
+            traffic.addWidget(hint)
             readouts=section(layout,'资源读数')
             form=QFormLayout();readouts.addLayout(form)
             combo(form,'resource_interval','采样间隔',[(str(s)+' 秒',s) for s in (1,2,5)],cfg['resource_interval'],self.fields)
@@ -835,8 +842,13 @@ class ResourceOptions(QDialog):
             auto_switch.toggled.connect(interval.setEnabled)
             spin(face_form,'resource_face_scale','表情大小（%）',60,130,cfg['resource_face_scale'],self.fields)
             from face_role_controls import add_role_controls
-            self.fields['resource_face_role']=add_role_controls(self,face_form,self.service.runtime,
-                                                               self.status,cfg['resource_face_role'])
+            from grok_face_model import DEFAULTS as GROK_DEFAULTS
+            role = add_role_controls(self,face_form,self.service.runtime,self.status,cfg['resource_face_role'],
+                                     grok_values={key:cfg['resource_'+key] for key in GROK_DEFAULTS},
+                                     interactive=self.fields['resource_face_interactive'].isChecked,
+                                     standard_mood=self.fields['resource_face_mood'])
+            self.fields['resource_face_role'] = role
+            self.fields.update(('resource_'+key,field) for key,field in role.grok_fields.items())
             running=section(layout,'跑步小动物')
             show_runner = check('在收起胶囊显示小动物', cfg['resource_runner_enabled'])
             self.fields['resource_runner_enabled'] = show_runner

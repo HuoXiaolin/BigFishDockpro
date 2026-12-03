@@ -1,5 +1,11 @@
 """Shared settings controls for importing and selecting a face skin."""
-from PyQt5.QtWidgets import QApplication, QFileDialog, QHBoxLayout
+import time
+
+from PyQt5.QtCore import QPointF,QRectF,QTimer,Qt
+from PyQt5.QtGui import QPainter
+from PyQt5.QtWidgets import QApplication, QFileDialog, QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
+
+from grok_face_model import DEFAULTS as GROK_DEFAULTS, GROK_ROLE, OPTIONS as GROK_OPTIONS
 from ui_style import ModernComboBox, button
 
 
@@ -30,7 +36,9 @@ class RolePicker(ModernComboBox):
     def __init__(self, library, selected):
         super().__init__()
         self.library = library
+        self.grok_controls = None
         self.setAccessibleName('表情角色')
+        self.currentIndexChanged.connect(self.sync_grok)
         self.select(selected)
 
     def select(self, role_id):
@@ -38,8 +46,10 @@ class RolePicker(ModernComboBox):
         try:
             self.clear()
             self.addItem('内置表情', '')
+            self.addItem('GrokBot', GROK_ROLE)
             for name, key in self.library.choices():
-                self.addItem(name, key)
+                if key != GROK_ROLE:
+                    self.addItem(name, key)
             index = self.findData(role_id)
             if index < 0 and role_id:
                 index = self.count()
@@ -47,13 +57,103 @@ class RolePicker(ModernComboBox):
             self.setCurrentIndex(max(0, index))
         finally:
             self.blockSignals(blocked)
+        self.sync_grok()
+
+    def sync_grok(self):
+        if self.grok_controls is None:
+            return
+        controls,standard_mood,standard_label = self.grok_controls
+        active = self.currentData()==GROK_ROLE
+        controls.setVisible(active)
+        standard_mood.setVisible(not active)
+        if standard_label is not None:
+            standard_label.setVisible(not active)
 
     def showPopup(self):
         self.select(self.currentData())
         super().showPopup()
 
 
-def add_role_controls(owner, form, runtime, status, selected):
+class GrokPreview(QWidget):
+    def __init__(self, color, mood, interactive):
+        super().__init__()
+        from grok_face import GrokFace
+        self.face = GrokFace()
+        self.color,self.mood,self.interactive = color,mood,interactive
+        self.pointer = None
+        self.until = 0.
+        self.frames = QTimer(self)
+        self.frames.setInterval(33)
+        self.frames.timeout.connect(self.advance)
+        self.setMouseTracking(True)
+        self.setMinimumHeight(84)
+        self.setAccessibleName('GrokBot 表情预览')
+
+    def wake(self, seconds=.95):
+        self.until = max(self.until,time.monotonic()+seconds)
+        if self.isVisible() and not self.frames.isActive():
+            self.frames.start()
+        self.update()
+
+    def advance(self):
+        if not self.isVisible() or time.monotonic()>=self.until:
+            self.frames.stop()
+        self.update()
+
+    def play(self, action):
+        self.face.trigger(action)
+        self.wake(.83)
+
+    def choices_changed(self):
+        self.wake()
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        self.wake()
+
+    def hideEvent(self,event):
+        self.frames.stop()
+        self.face.stop()
+        self.pointer = None
+        super().hideEvent(event)
+
+    def enterEvent(self,event):
+        self.pointer = QPointF(self.rect().center())
+        self.wake()
+
+    def leaveEvent(self,event):
+        self.pointer = None
+        self.wake(.43)
+
+    def mouseMoveEvent(self,event):
+        self.pointer = event.localPos()
+        if self.interactive():
+            self.wake(.43)
+
+    def mouseReleaseEvent(self,event):
+        if event.button()==Qt.LeftButton and self.rect().contains(event.pos()):
+            self.play('all')
+            event.accept()
+
+    def paintEvent(self,event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        area = QRectF(self.rect()).adjusted(0,0,-1,-1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(self.palette().alternateBase())
+        p.drawRoundedRect(area,7.,7.)
+        center = area.center()
+        side = min(area.height(),area.width())
+        rect = QRectF(center.x()-side/2,center.y()-side/2,side,side)
+        choice = self.mood.currentData()
+        self.face.forced_mood = None if choice=='auto' else choice
+        follow = self.pointer is not None and self.interactive()
+        look = self.pointer-center if follow else QPointF()
+        self.face.paint(p,rect,self.color.currentData(),look,follow,
+                        dark=self.palette().alternateBase().color().lightness()<128)
+
+
+def add_role_controls(owner, form, runtime, status, selected, *, grok_values, interactive, standard_mood):
     picker = RolePicker(runtime.face_roles, selected)
     form.addRow('表情角色', picker)
 
@@ -82,4 +182,35 @@ def add_role_controls(owner, form, runtime, status, selected):
     row.addWidget(button('复制提示词', copy_prompt))
     row.addStretch()
     form.addRow(row)
+
+    controls = QWidget()
+    layout = QVBoxLayout(controls)
+    layout.setContentsMargins(0,0,0,0)
+    prefs = QFormLayout()
+    layout.addLayout(prefs)
+    picker.grok_fields = {}
+    for key,title in [('face_grok_color','GrokBot 颜色'),('face_grok_mood','GrokBot 表情')]:
+        field = ModernComboBox()
+        field.setAccessibleName(title)
+        for name,value in GROK_OPTIONS[key]:
+            field.addItem(name,value)
+        field.setCurrentIndex(max(0,field.findData(grok_values.get(key,GROK_DEFAULTS[key]))))
+        picker.grok_fields[key] = field
+        prefs.addRow(title,field)
+    mood = picker.grok_fields['face_grok_mood']
+    mood.setToolTip('选择一个具体表情可将其锁定。轮换模式随鼠标靠近或按定时设置切换。')
+    color = picker.grok_fields['face_grok_color']
+    preview = GrokPreview(color,mood,interactive)
+    picker.grok_preview = preview
+    layout.addWidget(preview)
+    actions = QHBoxLayout()
+    for title,action in [('转一圈','spin'),('跳一下','hop'),('粒子','burst'),('强调','emphasis')]:
+        actions.addWidget(button(title,lambda _=False, action=action:preview.play(action)))
+    actions.addStretch(1)
+    layout.addLayout(actions)
+    form.addRow(controls)
+    picker.grok_controls = (controls,standard_mood,form.labelForField(standard_mood))
+    color.currentIndexChanged.connect(preview.choices_changed)
+    mood.currentIndexChanged.connect(preview.choices_changed)
+    picker.sync_grok()
     return picker

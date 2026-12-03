@@ -176,6 +176,9 @@ class RoleLibrary:
         except (UnicodeError, RecursionError) as error:
             raise ValueError('manifest.json 须为有效的 UTF-8 JSON。') from error
         manifest = parse_manifest(raw)
+        from grok_face_model import GROK_ROLE
+        if manifest['id'] == GROK_ROLE:
+            raise ValueError('该标识已由内置 GrokBot 使用。')
         target = self.path(manifest['id'])
         if not target.exists() and sum(1 for _ in self._records()) >= MAX_ROLES:
             raise ValueError(f'最多可导入 {MAX_ROLES} 个角色。')

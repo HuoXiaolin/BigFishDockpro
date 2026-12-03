@@ -128,6 +128,7 @@ class ResourceCapsule(QObject):
         self.peripherals=None
         self.peripheral_editing=False
         self.app_traffic=None
+        self.app_traffic_recording = self.cfg.get('resource_app_traffic_auto_start', False)
         self.traffic_reset_pending=False
         self.traffic_reset_error=''
         self.history=None;self.latest={};self.observed={};self.signature=None;self.closed=False
@@ -698,12 +699,7 @@ class ResourceCapsule(QObject):
         elif self.bluetooth is not None:
             bt,self.bluetooth=self.bluetooth,None;bt.close()
         self.sync_peripherals()
-        record_apps=(self.cfg.get('resource_app_traffic',False) and self.cfg['resource_traffic'] and
-                     not self.runtime.game_active)
-        if record_apps:
-            self.get_app_traffic().configure(True)
-        elif self.app_traffic:
-            self.app_traffic.configure(False)
+        self.sync_app_traffic()
         self.check_dependencies(want_media or bool(want_ai and self.cfg['resource_ai_providers']))
         self.sync_sensors(demand)
         from resource_options import task_device_policy
@@ -878,6 +874,19 @@ class ResourceCapsule(QObject):
         while self.history and now-self.history[0]['time']>60:self.history.popleft()
         self.history.append(dict(record,time=now));self.display()
         if self.latest.get('traffic')!=traffic_before:self.traffic_updated.emit()
+
+    def set_app_traffic_recording(self, enabled):
+        if self.closed or self.runtime.session_ending or self.app_traffic_recording == enabled:
+            return
+        self.app_traffic_recording = enabled
+        self.sync_app_traffic()
+        self.app_traffic_updated.emit()
+
+    def sync_app_traffic(self):
+        if self.app_traffic_recording and self.cfg['resource_traffic'] and not self.runtime.game_active:
+            self.get_app_traffic().configure(True)
+        elif self.app_traffic:
+            self.app_traffic.configure(False)
 
     def app_traffic_path(self):
         from pathlib import Path

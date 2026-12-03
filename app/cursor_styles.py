@@ -13,10 +13,13 @@ from tempfile import TemporaryDirectory
 
 from PyQt5.QtCore import QObject, pyqtSignal
 
-from cursor_windows import KEY, ROLES, CursorSystem, native_default
+from cursor_windows import BASE_SIZE, KEY, ROLES, SCALE_RANGE, CursorSystem, native_default, scale_pixels
+from grok_face_model import GROKBOT_CURSORS, GROKBOT_CURSOR_BASE
 
 
 ARCHIVES = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1])) / 'assets' / 'cursor-styles'
+LEGACY_GROKBOT = {'grokbot-soft-pointer': GROKBOT_CURSORS[0],
+                  '柔光球形 · 黑色': GROKBOT_CURSORS[0], '柔光球形 · 蓝色': GROKBOT_CURSORS[1]}
 BUILTINS = (
     ('Bibata-Modern-Amber-Regular Cursors', 'bibata-amber-2.0.6.tar.xz'),
     ('Bibata-Modern-Ice-Regular Cursors', 'bibata-ice-2.0.6.tar.xz'),
@@ -35,7 +38,6 @@ TITLES = {
     BUILTINS[5][0]: 'Layan 白色',
     BUILTINS[6][0]: 'Phinger 浅色',
     'W11 Cursor Light Free v2.2 by Jepri Creations': 'Windows 11 浅色',
-    'GrokBot-Soft-Pointer': '柔光动态',
     '【动态个性】酷狗老皮': '酷狗老皮',
     '【动态个性】路飞': '路飞',
 }
@@ -115,6 +117,17 @@ def manifest_files(folder):
     return sorted(path for path in folder.glob('*') if is_manifest(path) and path.is_file())
 
 
+def cursor_canvas(name, manifest):
+    if name in GROKBOT_CURSORS:
+        lines = manifest.splitlines()
+        # Read the installed generation as well, so an active 96 px scheme
+        # migrates to the compact size at the user's existing percentage.
+        for size in (GROKBOT_CURSOR_BASE, 96):
+            if f'canvas={size}'.encode() in lines:
+                return size
+    return BASE_SIZE
+
+
 def parse_manifest(path, data, fallback):
     if path.suffix.casefold() == '.inf':
         return parse_inf(data, fallback)
@@ -145,7 +158,8 @@ def bundled_styles(folder):
         if (isinstance(name, str) and isinstance(file, str) and file.endswith('.tar.xz') and
                 PureWindowsPath(file).name == file and ':' not in file):
             sources.append((name, local / file))
-    return [CursorStyle(name, path) for name, path in sources if path.is_file()]
+    return [CursorStyle(name, path) for name, path in sources
+            if name.casefold() not in LEGACY_GROKBOT and path.is_file()]
 
 
 def read_pack(source):
@@ -199,19 +213,57 @@ def read_pack(source):
 
 class CursorStyles(QObject):
     changed = pyqtSignal()
+    size_changed = pyqtSignal(int)
 
-    def __init__(self, config, system, archives=ARCHIVES, local=None):
+    def __init__(self, config, system, archives=ARCHIVES, local=None, *, preferences=None, save=None):
         super().__init__()
         self.library = (Path(config) / 'cursor-styles').absolute()
         self.system = system
+        self.preferences = preferences if preferences is not None else {}
+        self.save = save
         self.archives = archives
         self.local = Path(local) if local is not None else (
             Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
         ) / '鼠标样式'
 
+    def _installed_canvas(self, active):
+        name = active.get('', ('',))[0]
+        arrow = active.get('Arrow', ('',))[0]
+        if name in GROKBOT_CURSORS and isinstance(arrow, str) and Path(arrow).is_relative_to(self.library):
+            try:
+                with (Path(arrow).parent / 'pack.ini').open('rb') as manifest:
+                    return cursor_canvas(name, manifest.read(INF_LIMIT))
+            except OSError:
+                pass
+        return BASE_SIZE
+
+    def _size_percent(self, pixels, canvas):
+        preference = self.preferences.get('cursor_size_percent', 100)
+        if type(preference) is int and SCALE_RANGE[0] <= preference <= SCALE_RANGE[1] and scale_pixels(preference,canvas) == pixels:
+            return preference
+        return round(pixels * 100 / canvas)
+
+    def size_percent(self):
+        return self._size_percent(self.system.base_size(), self._installed_canvas(self.system.read()))
+
+    def set_size_percent(self, percent):
+        if type(percent) is not int or not SCALE_RANGE[0] <= percent <= SCALE_RANGE[1]:
+            raise ValueError('指针整体尺寸须在 50% 至 150% 之间。')
+        previous = self.system.base_size()
+        self.system.set_base_size(scale_pixels(percent, self._installed_canvas(self.system.read())))
+        try:
+            if self.save and self.save(dict(self.preferences, cursor_size_percent=percent)) is False:
+                raise OSError('指针尺寸配置保存失败。')
+        except OSError:
+            self.system.set_base_size(previous)
+            raise
+        self.preferences['cursor_size_percent'] = percent
+        self.size_changed.emit(percent)
+
     def styles(self):
         styles = {style.name.casefold(): style for style in bundled_styles(self.archives)}
-        folders = sorted((self.library / 'imported').glob('*'))
+        imported = self.library / 'imported'
+        folders = sorted(imported.glob('*'))
         folders += [self.local, *sorted(self.local.glob('*'))]
         for folder in folders:
             if not folder.is_dir():
@@ -222,7 +274,13 @@ class CursorStyles(QObject):
                         name, _ = parse_manifest(source, stream.read(INF_LIMIT + 1), folder.name)
                 except PACK_ERRORS:
                     continue
-                styles.setdefault(name.casefold(), CursorStyle(name, source))
+                key = name.casefold()
+                if key in LEGACY_GROKBOT:
+                    continue
+                saved = styles.get(key)
+                if saved is None or (name in GROKBOT_CURSORS and folder.parent == self.local
+                                     and saved.source.is_relative_to(imported)):
+                    styles[key] = CursorStyle(name, source)
         return list(styles.values())
 
     def current(self, styles):
@@ -261,6 +319,8 @@ class CursorStyles(QObject):
 
     def import_style(self, source):
         name, mapping, files = read_pack(Path(source))
+        if name.casefold() in LEGACY_GROKBOT:
+            raise ValueError(f'此方案已更新为「{LEGACY_GROKBOT[name.casefold()]}」。')
         same_name = next((style for style in self.styles() if style.name.casefold() == name.casefold()), None)
         if same_name is not None:
             if read_pack(same_name.source)[2] == files:
@@ -273,14 +333,39 @@ class CursorStyles(QObject):
         self.changed.emit()
         return style
 
-    def apply(self, style):
-        if style is None:
-            self.system.apply(None, {})
-        else:
+    def migrate_grokbot(self):
+        if not self.system.enabled:
+            return
+        active = self.system.read()
+        name = active.get('', ('',))[0]
+        arrow = active.get('Arrow', ('',))[0]
+        if not isinstance(arrow, str) or not Path(arrow).is_relative_to(self.library):
+            return
+        name = LEGACY_GROKBOT.get(str(name).casefold(), name)
+        if name in GROKBOT_CURSORS:
+            style = next((style for style in self.styles() if style.name == name), None)
+            if style is not None:
+                self.apply(style, active=active)
+
+    def apply(self, style, *, active=None):
+        previous = self.system.read() if active is None else active
+        name, paths, canvas = None, {}, BASE_SIZE
+        if style is not None:
             name, mapping, files = read_pack(style.source)
-            section = 'bundled' if style.source.suffix == '.xz' else 'imported'
+            local_grokbot = name in GROKBOT_CURSORS and style.source.parent.parent == self.local
+            section = 'bundled' if style.source.suffix == '.xz' or local_grokbot else 'imported'
             _, paths = self._store(mapping, files, section)
-            self.system.apply(name, paths)
+            canvas = cursor_canvas(name, files.get('pack.ini', b''))
+            if (active and active.get('', ('',))[0] == name and
+                    all(active.get(role, ('',))[0] == str(path) for role, path in paths.items())):
+                return style.title
+        old_canvas = self._installed_canvas(previous)
+        pixels = None
+        if old_canvas != canvas:
+            percent = self._size_percent(self.system.base_size(), old_canvas)
+            if SCALE_RANGE[0] <= percent <= SCALE_RANGE[1]:
+                pixels = scale_pixels(percent, canvas)
+        self.system.apply(name, paths, base_pixels=pixels)
         self.changed.emit()
         return style.title if style else '系统默认'
 

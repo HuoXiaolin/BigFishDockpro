@@ -9,7 +9,7 @@ from ui_style import AlignedMenu
 from resource_labels import readout_label
 from resource_rate_text import draw_rate_line, fitted_text, rate_inks, rate_parts, ReadoutWidths
 from resource_options import FAN_METRICS,SENSOR_UNITS,METRICS,MONITOR_DEVICES,TASK_COLUMN_NAMES,TASKBAR_LAYERS
-from background_contrast import content_light
+from background_contrast import content_light, contrast
 from taskbar_text import system_mode
 
 HORIZONTAL_PARAMETER_WIDTH = 500
@@ -32,7 +32,6 @@ def parameter_pages(widths, span, gap, max_columns=HORIZONTAL_PARAMETER_COLUMNS)
 
 @lru_cache(maxsize=256)
 def readable_accent(shade, surface, light):
-    from background_contrast import contrast
     if contrast(surface,shade)>=4.5:return shade
     hue,saturation,start,_=QColor(shade).getHslF()
     end=0. if light else 1.
@@ -46,15 +45,31 @@ def readable_accent(shade, surface, light):
     return best
 
 
-@lru_cache(maxsize=256)
-def light_readout_accent(shade):
-    """Keep the metric's hue and its intensity steps on a light taskbar."""
+@lru_cache(maxsize=512)
+def light_readout_accent(shade, surface=(172,184,196)):
+    """Pick a visible threshold hue for bare, translucent taskbar text."""
     hue, saturation, brightness, alpha = QColor(shade).getHsvF()
     if hue < 0:
-        return shade
+        return readable_accent(shade,surface,True)
     saturation = min(1., saturation * 1.30 + .12)
-    brightness = min(.99, brightness + .30)
-    return QColor.fromHsvF(hue, saturation, brightness, alpha).name()
+    peak = QColor.fromHsvF(hue,saturation,1.).name()
+    limit = QColor(readable_accent(peak,surface,True))
+    direct = QColor.fromHsvF(hue,saturation,limit.valueF()*(.84+.16*brightness),alpha)
+    if contrast(surface,'#000000')>=13 or direct.valueF()*direct.hsvSaturationF()>=.46:
+        return direct.name()
+    # A medium-blue wallpaper can force every dark ink almost to black. Keep
+    # chroma in both alternatives, then compare them on the sampled wallpaper.
+    blue_surface = surface[2] > surface[1] > surface[0] and surface[2]-surface[0]>72
+    dark_hue = hue+.025 if blue_surface and .55<hue<.63 else hue
+    dark_value = .53+.22*brightness if blue_surface and 0<hue<.085 else .43+.26*brightness
+    dark = QColor.fromHsvF(dark_hue,saturation,dark_value,alpha).name()
+    # Amber tends toward gold. On cyan, push mint toward leaf green so it
+    # remains distinguishable from the blue in the taskbar itself.
+    bright_hue = hue+.035 if .085 < hue < .16 else hue
+    if blue_surface and .36<hue<.48:
+        bright_hue -= .065
+    bright = QColor.fromHsvF(bright_hue,saturation*(.94-.23*brightness),1.,alpha).name()
+    return bright if contrast(surface,bright)>=.86*contrast(surface,dark) else dark
 
 
 def transfer(value):
@@ -182,8 +197,8 @@ class TaskbarReadout(QWidget):
         self.setWindowTitle('任务栏监控 · 大肥鱼Dock');self.setAccessibleName('任务栏监控')
 
     def reposition(self):
-        slot=self.placement.slot
-        if slot is None or self.placement.slot_bar != self.placement.target or self.placement.suppressed():self.hide();return
+        slot=self.placement.visible_slot()
+        if slot is None:self.hide();return
         moved=self.geometry()!=slot
         if moved:self.setGeometry(slot)
         was_visible = self.isVisible()
@@ -208,8 +223,8 @@ class TaskbarReadout(QWidget):
         if moved or not was_visible:self.refresh_surface()
 
     def restore_input_layer(self, cover=None):
-        if (not self.isVisible() or self.placement.slot_bar != self.placement.target
-                or not self.placement.target or self.service.runtime.dock.preview):
+        if (not self.isVisible() or self.placement.visible_slot() is None
+                or self.service.runtime.dock.preview):
             return
         from taskbar_input import place_layer, restore_input_layer
         win, hwnd = int(self.winId()), self.placement.target['hwnd']
@@ -224,9 +239,7 @@ class TaskbarReadout(QWidget):
         self.reposition();self.service.sync()
 
     def monitoring(self):
-        placement = self.placement
-        return self.isVisible() or (placement.fullscreen and placement.slot is not None
-                                    and placement.slot_bar == placement.target)
+        return self.isVisible() or self.placement.has_verified_slot()
 
     def music_requested(self):
         cfg=self.service.cfg
@@ -236,6 +249,11 @@ class TaskbarReadout(QWidget):
     def vertical(self):
         rect=self.placement.target['rect'] if self.placement.target else self.rect()
         return rect.height()>rect.width()
+
+    def edge_padding(self):
+        from taskbar_media import spacing
+        return spacing(self.service.cfg, 4 if self.vertical() else 2)
+
     def preferred_width(self,cells=None):
         import math
         from taskbar_media import natural_width,scale,spacing
@@ -253,7 +271,7 @@ class TaskbarReadout(QWidget):
             metrics=max((used for _,_,used in pages),default=0)
         music=natural_width(cfg['resource_task_media_parts'],scale(cfg)) if cfg['resource_task_music'] and bridge and bridge.media.get('track') else 0
         minimum=round((136 if cfg['resource_task_music'] and cfg['resource_task_media_parts'] and cells else 32)*scale(cfg))
-        return max(minimum,math.ceil((2*spacing(cfg,4)+metrics+music+(spacing(cfg,6) if metrics and music else 0))/2)*2)
+        return max(minimum,math.ceil((2*self.edge_padding()+metrics+music+(spacing(cfg,6) if metrics and music else 0))/2)*2)
     def readout_font(self):
         font=QFont(self.font());font.setWeight(QFont.DemiBold);font.setPixelSize(self.service.cfg.get('resource_task_font',11))
         while font.pixelSize()>2 and QFontMetrics(font).height()>(self.height()//4 if self.vertical() else self.height()):font.setPixelSize(font.pixelSize()-1)
@@ -367,10 +385,10 @@ class TaskbarReadout(QWidget):
         light=content_light(mode,surface,app_light,self.system_mode!=0,dark_ink='#000000')
         ink=QColor('#000000' if light else '#ffffff')
         self.foreground_ink=ink.name()
-        from resource_status import COLOR_RAMPS,value_shade
+        from resource_status import transfer_inks,value_shade
         colored=cfg.get('resource_task_threshold',False)
         from taskbar_media import layout,paint,spacing
-        pad=spacing(cfg,4);gap=spacing(cfg,4);media_gap=spacing(cfg,6)
+        pad=self.edge_padding();gap=spacing(cfg,4);media_gap=spacing(cfg,6)
         media=layout(self);media_width=media['width'];self.media_actions={};self.media_bounds=[];self.text_bounds=[];self.media_parts_shown=[]
         if media['active']:paint(self,p,QRectF(pad,3,media_width,self.height()-4),ink,media);p.setFont(font)
         area=QRectF(pad+media_width+(media_gap if media_width else 0),0,max(1,self.width()-media_width-2*pad-(media_gap if media_width else 0)),self.height())
@@ -400,7 +418,9 @@ class TaskbarReadout(QWidget):
         if surface is not None:
             from clock_legibility import blend
             muted=QColor(readable_accent(blend(QColor(*surface),ink,.65).name(),surface,light))
-            if not light:
+            if light:
+                adapt=lambda shade:light_readout_accent(shade,surface)
+            else:
                 adapt=lambda shade:readable_accent(shade,surface,False)
         for pair,w,fields in page:
             if fields.unit:
@@ -427,9 +447,10 @@ class TaskbarReadout(QWidget):
                     continue
                 color=ink
                 if colored:
-                    shade=value_shade(self.service,key,number,light)
-                    if key=='traffic' and value!='—':
-                        shade=f"#{COLOR_RAMPS['blue'][0 if light else 1][0]:06x}"
+                    if key in ('fps','traffic') and value!='—':
+                        shade=transfer_inks(self.service,'net_down',0,light,use_thresholds=False)[0]
+                    else:
+                        shade=value_shade(self.service,key,number,light)
                     if shade:color=QColor(adapt(shade) if adapt else shade)
                 if vertical:
                     h=max(1,self.height()//2);y=row*h

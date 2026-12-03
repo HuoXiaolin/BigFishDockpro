@@ -12,18 +12,22 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 PAYLOAD = ROOT / 'artifacts' / 'local-cursor-styles'
 sys.path.insert(0, str(ROOT / 'app'))
-from cursor_styles import ARCHIVES, BUILTINS, manifest_files, read_pack
+from cursor_styles import ARCHIVES, BUILTINS, LEGACY_GROKBOT, manifest_files, read_pack
 from cursor_windows import CursorSystem
 
 
 def prepare():
     source = ROOT / '鼠标样式'
     if not source.is_dir():
-        entries = json.loads((PAYLOAD / 'index.json').read_text(encoding='utf-8'))
+        index = PAYLOAD / 'index.json'
+        old_entries = json.loads(index.read_text(encoding='utf-8'))
+        entries = [entry for entry in old_entries if entry[0].casefold() not in LEGACY_GROKBOT]
         for name, filename in entries:
             archive = PAYLOAD / filename
             if archive.parent != PAYLOAD or ':' in filename or read_pack(archive)[0] != name:
                 raise ValueError(f'Invalid local cursor archive: {name}')
+        if entries != old_entries:
+            index.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding='utf-8')
         print(f'Local cursor schemes: {len(entries)} verified archives')
         return
     builtins = {name.casefold(): ARCHIVES / filename for name, filename in BUILTINS}
@@ -34,9 +38,13 @@ def prepare():
         stage = Path(directory)
         folders = [source, *sorted(path for path in source.iterdir() if path.is_dir())]
         for folder in folders:
+            if folder.name.casefold() in LEGACY_GROKBOT:
+                continue
             for manifest in manifest_files(folder):
                 name, mapping, files = read_pack(manifest)
                 key = name.casefold()
+                if key in LEGACY_GROKBOT:
+                    continue
                 if key in seen:
                     raise ValueError(f'Duplicate cursor scheme: {name}')
                 seen.add(key)

@@ -1,19 +1,21 @@
 """Taskbar media transport and centered glyphs in verified simulated slots."""
 import copy,time
 from unittest.mock import patch
-from PyQt5.QtCore import Qt,QRect,QPointF,QEvent,QRectF
+from PyQt5.QtCore import Qt,QRect,QPointF,QEvent,QRectF,QObject
 from PyQt5.QtGui import QMouseEvent,QPixmap,QColor,QPainter
 
 
 def fullscreen_round_trip(runtime, app, bar, checks):
     """A hidden Explorer bar keeps its verified monitor, page, and live collectors."""
     from PyQt5.QtWidgets import QApplication
+    from desktop_panel_tests import wait_for
     service = runtime.resources
     strip = service.strip
     place = strip.placement
     cfg = service.cfg
     cfg.update(resource_task_music=False, resource_task_metrics=['cpu','gpu','memory','network','fps'])
     bar = dict(bar, screen=QApplication.primaryScreen().name())
+    cfg['resource_taskbar_anchor'] = {'screen':bar['screen'], 'ratio':1.}
     slot = QRect(bar['rect'].left()+8, bar['rect'].top()+2, 82, bar['rect'].height()-4)
     place.target = bar
     place.accept(bar, place.ratio, slot)
@@ -23,6 +25,18 @@ def fullscreen_round_trip(runtime, app, bar, checks):
     assert strip.page_count >= 2
     strip.page = 1
     saved = (int(strip.winId()), strip.geometry(), strip.page, copy.deepcopy(strip.cells))
+    shifted = dict(bar, rect=bar['rect'].translated(0, 19))
+    other = dict(bar, screen='another-display', hwnd=9)
+    visibility = []
+
+    class WatchVisibility(QObject):
+        def eventFilter(self, widget, event):
+            if event.type() in (QEvent.Show,QEvent.Hide):
+                visibility.append(event.type())
+            return False
+
+    watcher = WatchVisibility(strip)
+    strip.installEventFilter(watcher)
     # Patch foreground detection and Explorer enumeration only. The real
     # resource service, QWidget, sampler demand and placement logic are used.
     with patch.object(runtime, 'auto_game', False), patch.object(runtime, 'game_active', False), \
@@ -36,7 +50,7 @@ def fullscreen_round_trip(runtime, app, bar, checks):
             place.shell_changed()
             for hwnd in (11, 12):
                 cover.return_value = hwnd
-                bars.return_value = [dict(bar, screen='another-display', hwnd=9)]
+                bars.return_value = [other]
                 place.shell_changed()
                 runtime.auto_game = runtime.game_active = True
                 service.sync(fullscreen_transition=True)
@@ -44,14 +58,36 @@ def fullscreen_round_trip(runtime, app, bar, checks):
                 assert service.strip is strip and strip.isVisible() == (layer == 'top')
                 assert strip.monitoring() and {'cpu','memory','network'} <= service.active_keys()
                 assert place.slot == slot and place.target == bar and strip.page == 1
+                if hwnd == 11:
+                    # A desktop foreground event between the two fullscreen windows is transient.
+                    cover.return_value = 0
+                    bars.return_value = [shifted,other]
+                    place.shell_changed()
+                    assert strip.isVisible() == (layer == 'top')
+            visibility.clear()
             cover.return_value = 0
+            bars.return_value = [shifted,other]
+            place.shell_changed()
+            assert strip.isVisible() == (layer == 'top') and strip.monitoring()
+            bars.return_value = [other]
+            place.shell_changed()
+            assert strip.isVisible() == (layer == 'top') and place.target == bar
             bars.return_value = [bar]
             place.shell_changed()
             runtime.auto_game = runtime.game_active = False
             service.sync(fullscreen_transition=True)
+            wait_for(app, lambda: place.pending_bar is None)
             strip.grab()
             assert strip.isVisible() and service.strip is strip
+            assert visibility == ([QEvent.Show] if layer=='bottom' else [])
             assert (int(strip.winId()),strip.geometry(),strip.page,strip.cells) == saved
+            # Once visible the same widget stays visible if Explorer briefly slides or hides the bar again.
+            visibility.clear()
+            for transient in ([shifted,other], [other], [bar]):
+                bars.return_value=transient
+                place.shell_changed()
+                assert strip.isVisible() and strip.geometry() == saved[1]
+            assert not visibility and place.target == bar
             query.assert_not_called()
         # Another display's fullscreen window leaves this monitor interactive.
         cover.return_value = 13
@@ -61,11 +97,11 @@ def fullscreen_round_trip(runtime, app, bar, checks):
         bars.return_value = [dict(bar, hwnd=99)]
         place.shell_changed()
         query.assert_called_once()
-    checks.append('Taskbar monitor preserves the native window, verified slot, selected page, readings and sampling demand across two fullscreen applications and return. Both layers, a second display and Explorer recreation checked.')
+    strip.removeEventFilter(watcher)
+    checks.append('Taskbar monitor survives fullscreen handoffs, a sliding/hidden Explorer bar and return with a single show for the bottom layer, no hide for the top layer, and no loss of its slot, widget, page, cells or sampling. Explorer recreation rechecks placement.')
 
 
 def check_column_limit(strip, checks):
-    from taskbar_media import spacing
     from taskbar_readout import parameter_pages
     assert parameter_pages([74]*13,500,4)==[(0,6,464),(6,12,464),(12,13,74)]
     assert parameter_pages([247,249,3,525],500,4)==[(0,2,500),(2,3,3),(3,4,500)]
@@ -81,8 +117,8 @@ def check_column_limit(strip, checks):
             strip.page=0;strip.resize(94,44);strip.grab()
             assert strip.page_count>3 and 0<len(strip.text_bounds)<6
             strip.cells=[(('Wide'*60,'12%','cpu',12,''),None)]
-            pad=spacing(strip.service.cfg,4)
-            assert strip.preferred_width(strip.cells)==500+2*pad
+            assert strip.edge_padding()==2
+            assert strip.preferred_width(strip.cells)==504
             strip.resize(640,44);strip.grab()
             assert len(strip.text_bounds)==1 and strip.text_bounds[0].width()==500
     finally:
@@ -92,7 +128,7 @@ def check_column_limit(strip, checks):
 
 
 def check_background_ink(strip,bar,output):
-    from background_contrast import contrast
+    from background_contrast import contrast, rgb as rgb_values
     from resource_status import value_shade, threshold, transfer_inks
     from taskbar_readout import light_readout_accent, readable_accent
     dock=strip.service.runtime.dock
@@ -110,8 +146,12 @@ def check_background_ink(strip,bar,output):
                          (('MEM','90%','memory',90,''),('FPS','44','fps',44,'')),
                          (('↑','1.3M/s','net_up',upload,''),('↓','11K/s','net_down',11*1024,''))]
             snapshots=[]
-            for label,rgb,ink in (('dark',(67,49,151),'#ffffff'),('light',(223,226,247),'#000000')):
-                light=label=='light'
+            for label,rgb,ink in (('dark',(67,49,151),'#ffffff'),('light',(223,226,247),'#000000'),
+                                  ('cyan',(18,143,206),'#000000'),('desktop-blue',(24,169,248),'#000000'),
+                                  ('white',(250,249,245),'#000000')):
+                light=ink=='#000000'
+                blue_surface=label in ('cyan','desktop-blue')
+                strip.service.cfg['resource_task_font']=8 if label=='desktop-blue' else 14
                 sample.return_value=(rgb,)*18
                 strip.refresh_surface()
                 assert strip.surface_rgb==rgb
@@ -125,25 +165,73 @@ def check_background_ink(strip,bar,output):
                 assert arrow==number and QColor(number).hslHue()-QColor(shades[0]).hslHue()>15
                 assert number!=transfer_inks(strip.service,'net_up',upload,light,False)[1]
                 shades.extend((number,value_shade(strip.service,'net_down',11*1024,light)))
-                colored=strip.grab().toImage()
+                painted={}
+                draw_text=QPainter.drawText
+                def record_text(painter,*args):
+                    painted[args[-1]]=painter.pen().color().name()
+                    return draw_text(painter,*args)
+                with patch.object(QPainter,'drawText',record_text):
+                    colored=strip.grab().toImage()
+                assert painted['44']==painted['↓'] and painted['FPS']==ink,(label,painted)
                 pixels={colored.pixelColor(x,y).name() for x in range(colored.width()) for y in range(colored.height())
                         if colored.pixelColor(x,y).alpha()>245}
                 for shade in shades:
                     if light:
-                        adapted=light_readout_accent(shade)
+                        adapted=light_readout_accent(shade,rgb)
                         source,actual=QColor(shade),QColor(adapted)
-                        assert abs(source.hsvHue()-actual.hsvHue())<=1
-                        assert actual.saturationF()>.9 and actual.valueF()>source.valueF()+.2
+                        assert abs(source.hsvHue()-actual.hsvHue())<=(25 if blue_surface else 4)
+                        assert actual.saturationF()>.73
                     else:
                         adapted=readable_accent(shade,rgb,False)
-                        assert contrast(rgb,adapted)>=4.5
-                    assert adapted in pixels,(label,shade,adapted)
+                    if blue_surface:
+                        channels=rgb_values(adapted)
+                        assert max(channels)-min(channels)>=115 and contrast(rgb,adapted)>=1.8,(label,shade,adapted)
+                    else:
+                        assert contrast(rgb,adapted)>=4.5,(label,shade,adapted)
+                    # At 8 px even the centers of thin strokes can be antialiased.
+                    assert any(max(abs(a-b) for a,b in zip(rgb_values(pixel),rgb_values(adapted)))<=18 for pixel in pixels),(label,shade,adapted)
                 assert colored!=plain and ink in pixels
+                # Digits and arrows may change color. Every pixel outside the
+                # original text must still reveal the taskbar, including gaps.
+                assert not any(colored.pixelColor(x,y).alpha()>10 and plain.pixelColor(x,y).alpha()<=1
+                               for y in range(plain.height()) for x in range(plain.width()))
+                if light:
+                    levels=[light_readout_accent(threshold(n,100,True),rgb) for n in (5,30,55)]
+                    assert len(set(levels))==3
                 colored.setDevicePixelRatio(1.)
                 canvas=QPixmap(colored.size());canvas.fill(QColor(*rgb));p=QPainter(canvas)
                 p.drawImage(0,0,colored);p.end()
                 assert canvas.save(str(output/f'taskbar-contrast-{label}.png'))
                 snapshots.append(canvas)
+                if label=='desktop-blue':
+                    from PyQt5.QtGui import QLinearGradient
+                    reading_cells=strip.cells
+                    strip.cells=[(('CPUT','60°C','cpu_temp',60,''),('CPUP','32.27W','cpu_power',32.27,'')),
+                                 (('GPUT','48°C','gpu_temp',48,''),('GPUP','1.09W','gpu_power',1.09,'')),
+                                 (('MEM','48.1%','memory',48.1,''),('FPS','48','fps',48,'')),
+                                 (('↑','5K/s','net_up',5120,''),('↓','15K/s','net_down',15360,''))]
+                    with patch.dict(strip.service.cfg,resource_limits={'cpu_power':100,'gpu_power':100}):
+                        strip.resize(214,38)
+                        screenshot=strip.grab()
+                        screenshot.setDevicePixelRatio(1)
+                        comparison=QPixmap(screenshot.size())
+                        gradient=QLinearGradient(0,0,comparison.width(),0)
+                        gradient.setColorAt(0,QColor(12,180,250))
+                        gradient.setColorAt(1,QColor(5,146,244))
+                        painter=QPainter(comparison)
+                        painter.fillRect(comparison.rect(),gradient)
+                        painter.drawPixmap(0,0,screenshot)
+                        painter.end()
+                        assert comparison.save(str(output/'taskbar-cyan-8px.png'))
+                    strip.cells=[(('FPS','0','fps',0,''),('FPS','—','fps',None,''))]
+                    with patch.object(QPainter,'drawText',record_text):
+                        strip.grab()
+                        assert painted['0']==painted['↓'] and painted['—']==painted['FPS']==ink
+                        with patch.dict(strip.service.cfg,resource_task_threshold=False):
+                            strip.grab()
+                            assert painted['0']==ink
+                    strip.cells=reading_cells
+                    strip.resize(300,40)
             comparison=QPixmap(snapshots[0].width(),sum(image.height() for image in snapshots));p=QPainter(comparison)
             for idx,image in enumerate(snapshots):p.drawPixmap(0,idx*image.height(),image)
             p.end();assert comparison.save(str(output/'taskbar-upload-colors.png'))
@@ -291,14 +379,17 @@ def run(api,runtime,app,output,checks):
             assert strip.grab().toImage()==mono
             cfg['resource_task_threshold']=True;colored=strip.grab().toImage();assert colored!=mono
             from resource_status import threshold
+            from taskbar_readout import light_readout_accent
             images=[]
             for value in (59.9,60,70,80,98):
                 service.latest['memory']=(value,12,16);strip.refresh();img=strip.grab().toImage();images.append(img)
-                assert any(img.pixelColor(x,y).name()==threshold(value,100,strip.system_mode!=0) for x in range(img.width()) for y in range(img.height()))
+                expected=threshold(value,100,strip.system_mode!=0)
+                if strip.system_mode!=0:expected=light_readout_accent(expected)
+                assert any(img.pixelColor(x,y).name()==expected for x in range(img.width()) for y in range(img.height()))
             assert all(first!=second for first,second in zip(images,images[1:]))
             check_column_limit(strip,checks)
             check_background_ink(strip,bar,output)
-            checks.append('Taskbar black/white text, original-color threshold readings and upload color render on both backgrounds; manual modes and follow-app bypass sampling. Material priority and background-only modes verified.')
+            checks.append('Taskbar FPS digits use the download blue, including measured zero with the network column hidden. Labels and missing FPS stay neutral. Glyphs alone are painted on cyan at 8 px, pale, white and dark taskbars.')
             from resource_display_mode_tests import check_taskbar
             check_taskbar(strip,output)
             checks.append('Taskbar metrics keep their slots during independent GPU and per-monitor FPS rotation. Fixed monitor, measured zero, missing and reconnected display, fullscreen pause and device selection dialog verified.')

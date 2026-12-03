@@ -72,6 +72,22 @@ def check_config_store():
         with patch('config_store._atomic') as write:
             assert store.save(original) and not write.called
 
+        denied = PermissionError('destination temporarily in use')
+        denied.winerror = 5
+        updated = {'items': [], 'icon_size': 64}
+        denied_once = Mock(side_effect=denied)
+        def transient_replace(source, target):
+            if target == path and not denied_once.called:
+                denied_once()
+            return replace(source, target)
+        with patch('config_store.os.replace', side_effect=transient_replace):
+            assert store.save(updated) and denied_once.called
+        assert json.loads(path.read_bytes()) == updated and store.backup.read_bytes() == path.read_bytes()
+        with patch('config_store.os.replace', side_effect=denied), patch('config_store.time.sleep'):
+            assert not store.save(original)
+        assert json.loads(path.read_bytes()) == updated and store.backup.read_bytes() == path.read_bytes()
+        assert not list(Path(folder).glob('*.tmp'))
+
 
 def check_update_generation(app):
     from update_service import UpdateService
