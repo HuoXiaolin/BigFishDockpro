@@ -148,7 +148,8 @@ class GrokFace:
             p.setPen(QPen(alpha(body,.28*emphasis),1.5))
             p.drawEllipse(ring(0.,0.,radius+3.3))
         disk = QPainterPath()
-        disk.addEllipse(ring(0.,0.,radius))
+        # Even at the farthest gaze, the eye ink stays inside the solid silhouette.
+        disk.addEllipse(ring(0.,0.,radius-2.))
         p.setClipPath(disk,Qt.IntersectClip)
         p.rotate(turn)
         gx = mix(old.gaze[0],scene.gaze[0],blend)*1.65 + self.gaze.x()*14. + drift_x

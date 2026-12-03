@@ -1,5 +1,6 @@
 """Exercise scheme selection and restore without writing user cursor settings."""
 from pathlib import Path
+import math
 import struct
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -84,6 +85,15 @@ def check_grokbot(service, styles, checks):
                 xs,ys = zip(*pixels)
                 longest = max(max(xs)-min(xs),max(ys)-min(ys))+1
                 assert abs(longest-36*k)<=(0 if size in (48,96) else 1), (style.name,role,size,longest)
+                # The lower arc must carry the ball's RGB right through the
+                # partially transparent edge, including the six-pixel ball at 16 px.
+                cx,cy = hx+49*k,hy+34*k
+                half_width = max(1,5*k)
+                edge = [first.pixelColor(x,y)
+                        for x in range(math.ceil(cx-half_width),math.floor(cx+half_width)+1)
+                        for y in range(math.ceil(cy+15*k),min(size,math.floor(cy+22*k)+1))]
+                assert any(0<c.alpha()<255 for c in edge), (style.name,role,size)
+                assert all(c.name()==fill for c in edge if c.alpha()), (style.name,role,size)
                 if size==48:
                     occupied=[(x,y) for y in range(size) for x in range(size) if first.pixelColor(x,y).alpha()>=128]
                     disk=[x for x,y in occupied if y==round(hy+34*k) and x>hx+15]
@@ -96,6 +106,13 @@ def check_grokbot(service, styles, checks):
                 hues = {color.hue()//24 for y in range(64) for x in range(64)
                         if (color:=rainbow.pixelColor(x,y)).alpha()>150 and color.saturation()>100}
                 assert len(hues) >= 4, (style.name,role,hues)
+            if role in ('Crosshair','No','Pin'):
+                effect = pointer_image(data,size=96,frame_index=7)
+                cx,cy = anchor[0]+49,anchor[1]+34
+                outside = [(x,y) for y in range(96) for x in range(96)
+                           if 20**2<(x-cx)**2+(y-cy)**2<33**2]
+                assert sum(image.pixelColor(x,y).alpha()<12 and effect.pixelColor(x,y).alpha()>45
+                           for x,y in outside)>24, (style.name,role)
         assert len(marks) == 16  # Arrow and AppStarting share the normal pointing mark.
 
     system = service.system
@@ -149,6 +166,7 @@ def check_grokbot(service, styles, checks):
     assert system.read()==before and system.pixels==32
     system.values = original
     checks.append('At 100 percent the compact GrokBot arrow and ball together occupy 34 x 28 px. Both colors retain 18 px marks and balls for all 17 roles, ten native resolutions, stable hotspots and rainbow frames. Migration from 32 and 96 px bases preserves the selected percentage.')
+    checks.append('Both GrokBot cursor palettes have solid RGB through their antialiased edges for all 17 roles. Radar, alert and notification animation frames still draw their separate rings.')
 
 
 def run(api, runtime, app, output, checks):

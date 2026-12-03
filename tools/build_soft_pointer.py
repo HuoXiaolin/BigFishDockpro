@@ -35,13 +35,13 @@ SILVER = ImageColor.getrgb('#f3efe6')
 @dataclass(frozen=True)
 class Finish:
     name: str
-    fill: str
-    rim: tuple
+    fill: tuple
+    detail: tuple
 
 
 FINISHES = {
-    'Black': Finish(GROKBOT_CURSORS[0], COLORS['black'][1], (162, 155, 146)),
-    'Blue': Finish(GROKBOT_CURSORS[1], COLORS['blue'][1], (85, 166, 255)),
+    'Black': Finish(GROKBOT_CURSORS[0], ImageColor.getrgb(COLORS['black'][1]), (162, 155, 146)),
+    'Blue': Finish(GROKBOT_CURSORS[1], ImageColor.getrgb(COLORS['blue'][1]), (85, 166, 255)),
 }
 
 
@@ -187,8 +187,8 @@ def paint_belts(rear, front, name, x, y, radius, t, energy):
 def paint_effect(draw, name, role, x, y, radius, t, energy, finish):
     if not name or energy < .045:
         return
-    ink = (*finish.rim, round(226*energy))
-    faint = (*finish.rim, round(75*energy))
+    ink = (*finish.detail, round(226*energy))
+    faint = (*finish.detail, round(75*energy))
     track = radius + 4.1
     angle = 360*t
     if name in ('orbit','radar','progress','pulse','alert'):
@@ -257,44 +257,84 @@ def effect_margin(shift):
     return mask
 
 
+@dataclass
+class FrameArt:
+    fill: tuple
+    rear: Image.Image | None
+    front: Image.Image
+    eyes: Image.Image
+
+
+def place_layer(image, mark, *, include_mark=False):
+    if any(mark.shift):
+        shifted = Image.new('RGBA',image.size)
+        shifted.paste(image,tuple(delta*SUPERSAMPLE for delta in mark.shift))
+        image = shifted
+    image.putalpha(ImageChops.subtract(image.getchannel('A'), mark.clearance))
+    if include_mark:
+        image.alpha_composite(mark.image)
+    return ImageOps.expand(image, border=FRAME_BORDER)
+
+
 def draw_frame(role, scene, t, finish):
     x = y = ORB_CENTER
     energy = ease(4.*min(t,1.-t))
     dx,dy,grow,turn,glance = motion(scene,role,t,energy)
     radius = ORB_RADIUS + grow*.58
     mark = role_mark(role,CANVAS,SUPERSAMPLE)
-    image = Image.new('RGBA',(CANVAS,CANVAS))
-    body = ImageDraw.Draw(image)
+    front = Image.new('RGBA',mark.image.size)
+    rear = None
     if scene.effect:
-        effects = Image.new('RGBA',image.size)
-        front = ImageDraw.Draw(effects)
+        margin = effect_margin(mark.shift)
         if scene.effect in RAINBOW_BELTS:
-            paint_belts(body,front,scene.effect,x,y,radius,t,energy)
-            image.putalpha(ImageChops.multiply(image.getchannel('A'),effect_margin(mark.shift)))
+            rear = Image.new('RGBA',front.size)
+            paint_belts(ImageDraw.Draw(rear),ImageDraw.Draw(front),scene.effect,x,y,radius,t,energy)
+            rear.putalpha(ImageChops.multiply(rear.getchannel('A'),margin))
+            rear = place_layer(rear,mark)
         else:
-            paint_effect(front,scene.effect,role,x,y,radius,t,energy,finish)
-    # The thin edge keeps the otherwise flat ball visible on a like-colored surface.
-    body.ellipse(box(x,y,ORB_RADIUS),fill=finish.fill,outline=(*finish.rim,192),width=round(.72*STROKE_UNIT))
-    if scene.effect:
-        effects.putalpha(ImageChops.multiply(effects.getchannel('A'),effect_margin(mark.shift)))
-        image.alpha_composite(effects)
-    paint_face(ImageDraw.Draw(image),role,scene,x,y,radius,t,energy,turn,glance,(dx*.6,dy*.6))
-    if any(mark.shift):
-        shifted = Image.new('RGBA',image.size)
-        shifted.paste(image,tuple(delta*SUPERSAMPLE for delta in mark.shift))
-        image = shifted
-    image.putalpha(ImageChops.subtract(image.getchannel('A'), mark.clearance))
-    image.alpha_composite(mark.image)
-    return ImageOps.expand(image, border=FRAME_BORDER)
+            paint_effect(ImageDraw.Draw(front),scene.effect,role,x,y,radius,t,energy,finish)
+        front.putalpha(ImageChops.multiply(front.getchannel('A'),margin))
+    eyes = Image.new('RGBA',front.size)
+    paint_face(ImageDraw.Draw(eyes),role,scene,x,y,radius,t,energy,turn,glance,(dx*.6,dy*.6))
+    return FrameArt(finish.fill,rear,place_layer(front,mark,include_mark=True),place_layer(eyes,mark))
 
 
-def native_frame(image, size, role):
+@lru_cache(maxsize=len(ROLES)*len(SIZES))
+def ball_coverage(role, size, crop):
+    mark = role_mark(role,CANVAS,SUPERSAMPLE)
+    dx,dy = (n*SUPERSAMPLE for n in mark.shift)
+    x0,y0,x1,y1 = box(ORB_CENTER,ORB_CENTER,ORB_RADIUS)
+    mask = Image.new('L',mark.image.size)
+    # Pillow includes both endpoints. A one-sample inset preserves the original
+    # center and visible diameter when the outline is replaced by opaque fill.
+    ImageDraw.Draw(mask).ellipse((x0+dx+1,y0+dy+1,x1+dx-1,y1+dy-1),fill=255)
+    mask = ImageOps.expand(ImageChops.subtract(mask,mark.clearance),border=FRAME_BORDER)
+    return mask.resize((size,size),Image.Resampling.BOX,box=crop)
+
+
+def native_frame(art, size, role):
     anchor = role_mark(role,CANVAS,SUPERSAMPLE).hotspot
     hotspot = tuple(value*size//DESIGN_SIZE for value in anchor)
     # Move the whole drawing by at most half a native pixel so the nib/finger
     # lands on the center of its clickable pixel at every size, including 16 px.
     x,y = (FRAME_BORDER+(value-(hot+.5)*DESIGN_SIZE/size)*SUPERSAMPLE for value,hot in zip(anchor,hotspot))
-    return hotspot, image.resize((size,size),Image.Resampling.LANCZOS,box=(x,y,x+CANVAS,y+CANVAS))
+    crop = (x,y,x+CANVAS,y+CANVAS)
+    dims = (size,size)
+    image = art.rear.resize(dims,Image.Resampling.LANCZOS,box=crop) if art.rear is not None else Image.new('RGBA',dims)
+    # Only coverage varies at a bare edge. Filtering RGB along with alpha can
+    # create a pale fringe even on an opaque, single-color source disk.
+    ball = Image.new('RGBA',dims,art.fill)
+    coverage = ball_coverage(role,size,crop)
+    ball.putalpha(coverage)
+    image.alpha_composite(ball)
+    image.alpha_composite(art.front.resize(dims,Image.Resampling.LANCZOS,box=crop))
+    # At 16 px the eye filter can reach the opposite side of the six-pixel
+    # disk. Keep its ink inside the opaque body while effects can pass outside.
+    eyes = art.eyes.resize(dims,Image.Resampling.LANCZOS,box=crop)
+    interior = coverage.point(lambda alpha: 255 if alpha == 255 else 0)
+    eyes.putalpha(ImageChops.multiply(eyes.getchannel('A'),interior))
+    image.alpha_composite(eyes)
+    return hotspot, image
 
 
 def cursor_png(frame):

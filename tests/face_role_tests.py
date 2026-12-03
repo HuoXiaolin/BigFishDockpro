@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QPoint, QPointF, QRectF, Qt
-from PyQt5.QtGui import QCursor, QImage, QPainter
+from PyQt5.QtGui import QColor, QCursor, QImage, QPainter
 from PyQt5.QtWidgets import QApplication, QFileDialog, QPushButton
 
 SVG_START = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
@@ -112,6 +112,14 @@ def check_grok_center(checks):
         if state in ('humming','loading'):
             paint()
             assert any(image.pixelColor(x,y).saturation()>100 for x in range(28,72) for y in range(28,72))
+        if SCENES[state].effect in ('orbit','radar','progress','pulse','alert'):
+            paint()
+            assert any(image.pixelColor(50,y).alpha()>40 for y in range(8,16)), state
+    face.choose('idle')
+    face.trigger('emphasis')
+    now += .255
+    paint()
+    assert any(image.pixelColor(50,y).alpha()>40 for y in range(11,15))
     face.trigger('hop')
     now += .23
     paint()
@@ -119,14 +127,47 @@ def check_grok_center(checks):
     checks.append('GrokBot: all state starts and animated transitions are centered, humming and loading render color, and the user-triggered hop still moves the disk.')
 
 
+def check_grok_surface(checks):
+    from grok_face import GrokFace
+    from grok_face_model import COLORS
+
+    rect = QRectF(0, 0, 100, 100)
+    edge = [(x, y) for y in range(100) for x in range(100)
+            if 30.5**2 <= (x+.5-50)**2 + (y+.5-50)**2 <= 34**2]
+    face = GrokFace(clock=lambda: 0.)
+    for key, (_, light, dark) in COLORS.items():
+        for dark_mode, color, background in ((False, light, '#edf1f5'), (True, dark, '#253142')):
+            reference = QImage(100, 100, QImage.Format_ARGB32_Premultiplied)
+            reference.fill(QColor(background))
+            painter = QPainter(reference)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(QRectF(18.5, 18.5, 63, 63))
+            painter.end()
+            for gaze in (QPointF(), QPointF(.8, -.6)):
+                actual = QImage(100, 100, reference.format())
+                actual.fill(QColor(background))
+                painter = QPainter(actual)
+                painter.setRenderHint(QPainter.Antialiasing)
+                face.gaze = gaze
+                face.paint(painter, rect, key, QPointF(95*gaze.x(), 70*gaze.y()), False, dark=dark_mode)
+                painter.end()
+                assert actual.pixelColor(50, 70).name() == color.lower(), (key, dark_mode)
+                assert all(actual.pixel(x,y) == reference.pixel(x,y) for x,y in edge), (key, dark_mode, gaze)
+    checks.append('All 11 GrokBot face colors match a flat antialiased disk on light and dark surfaces, including a sideways gaze. Orbit, radar, progress, pulses and click emphasis retain their rings.')
+
+
 def run(api, runtime, app, output, checks):
     from face_roles import RoleLibrary
-    from face_role_controls import ROLE_PROMPT
+    from face_role_controls import GrokPreview, ROLE_PROMPT
+    from grok_face_model import GROK_ROLE
     from glass_panel import PanelOptions
     from resource_settings import ResourceOptions
     from settings_sections import FACE
     from settings_dialog import SettingsDialog
     check_grok_center(checks)
+    check_grok_surface(checks)
     cfg = runtime.dock.cfg
     before = copy.deepcopy(cfg)
     service = runtime.resources
@@ -223,6 +264,20 @@ def run(api, runtime, app, output, checks):
                 capsule.grab()
                 paint.assert_not_called()
             assert capsule.liquid.face is not None
+            cfg.update(resource_face_role=GROK_ROLE, panel_face_role=GROK_ROLE)
+            runtime.apply_settings()
+            app.processEvents()
+            for widget, tracker in ((capsule, capsule.liquid), (panel, panel.face_tracker)):
+                assert tracker.grok
+                with patch.object(tracker.face, 'paint', wraps=tracker.face.paint) as paint:
+                    widget.grab()
+                    assert paint.called
+            resource_options.fields['resource_face_role'].select(GROK_ROLE)
+            preview = resource_options.findChild(GrokPreview)
+            with patch.object(preview.face, 'paint', wraps=preview.face.paint) as paint:
+                preview.grab()
+                assert paint.called
+            checks.append('The capsule, desktop card and settings preview render the selected native GrokBot face.')
     finally:
         for dialog in reversed(dialogs):
             dialog.reject()
