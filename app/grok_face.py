@@ -1,4 +1,4 @@
-"""Flat, procedural GrokBot face with finite motion and no frame cache."""
+"""Flat procedural GrokBot poses, looping rings and finite click effects."""
 import math
 import time
 
@@ -9,8 +9,9 @@ from grok_face_model import COLORS, RAINBOW_BELTS, SCENES, rainbow_strokes
 
 
 ACTIONS = {'spin': .66, 'hop': .46, 'burst': .72, 'emphasis': .51}
-ROTATION = tuple(dict.fromkeys(('idle','curious','happy','playful','excited','listening','proud',
-                               'laughing','shy',*SCENES)))
+RING_PERIODS = {'orbit': 1.8, 'radar': 2.4, 'progress': 3.2}
+ROTATION = tuple(dict.fromkeys(('idle','happy','humming','surprised','sleeping','loading','playful',
+                               'curious','excited','listening','proud','laughing','shy',*SCENES)))
 
 
 def smooth(t):
@@ -50,8 +51,10 @@ class GrokFace:
             self.started = self.clock()
 
     def change_mood(self):
-        if self.forced_mood is None:
-            self.choose(ROTATION[(ROTATION.index(self.mood)+1)%len(ROTATION)])
+        current=self.forced_mood or self.mood
+        following=ROTATION[(ROTATION.index(current)+1)%len(ROTATION)]
+        if self.forced_mood is not None:self.forced_mood=following
+        self.choose(following)
 
     def trigger(self, action):
         now = self.clock()
@@ -59,6 +62,11 @@ class GrokFace:
             self.actions.update(dict.fromkeys(ACTIONS,now))
         elif action in ACTIONS:
             self.actions[action] = now
+
+    @property
+    def loops_effect(self):
+        effect = SCENES[self.forced_mood or self.mood].effect
+        return effect in RAINBOW_BELTS or effect in RING_PERIODS
 
     def stop(self):
         self.actions.clear()
@@ -95,7 +103,8 @@ class GrokFace:
         elif animate and now >= self.blink_at:
             blink = math.sin(math.pi*(now-self.blink_at)/.19)
         scene,old = SCENES[self.mood],SCENES[self.previous]
-        phase = min(1.,max(0.,(now-self.started)/.89)) if animate else 1.
+        elapsed = max(0.,now-self.started) if animate else .89
+        phase = min(1.,elapsed/.89)
         blend = smooth((now-self.started)/.2) if animate else 1.
         strength = math.sin(math.pi*phase)
         wave = math.sin(math.tau*phase)
@@ -130,8 +139,8 @@ class GrokFace:
         p.translate(0.,-lift)
         belts = ()
         if scene.effect in RAINBOW_BELTS:
-            belt_phase = phase if animate else .4
-            strength = smooth(4.*min(belt_phase,1.-belt_phase))
+            belt_phase = .63*elapsed/.89
+            strength = smooth(4.*belt_phase)
             belts = tuple(rainbow_strokes(scene.effect,radius,belt_phase,strength))
             self.paint_belts(p,belts,False)
         p.setPen(Qt.NoPen)
@@ -140,7 +149,9 @@ class GrokFace:
         if belts:
             self.paint_belts(p,belts,True)
         elif scene.effect and scene.effect not in RAINBOW_BELTS:
-            self.paint_effect(p,scene.effect,body,radius,phase)
+            period = RING_PERIODS.get(scene.effect)
+            ring_phase = (elapsed/period)%1. if period else phase
+            self.paint_effect(p,scene.effect,body,radius,ring_phase)
         if burst < 1.:
             self.particles(p,body,radius,burst)
         if emphasis > .015:

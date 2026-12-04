@@ -4,6 +4,11 @@ from ctypes import wintypes
 import os
 
 
+class MonitorInfo(ctypes.Structure):
+    _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
+                ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
+
+
 def fullscreen_window(exclude_pid=None):
     user = ctypes.windll.user32
     user.GetForegroundWindow.restype = wintypes.HWND
@@ -31,10 +36,7 @@ def fullscreen_window(exclude_pid=None):
     rect = wintypes.RECT()
     if not user.GetWindowRect(hwnd, ctypes.byref(rect)):
         return False
-    class MONITORINFO(ctypes.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
-                    ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
-    info = MONITORINFO()
+    info = MonitorInfo()
     info.size = ctypes.sizeof(info)
     if not user.GetMonitorInfoW(user.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):
         return False

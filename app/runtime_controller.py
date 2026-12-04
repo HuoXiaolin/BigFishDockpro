@@ -52,7 +52,11 @@ class RuntimeController:
         from cursor_styles import CursorStyles
         from cursor_windows import CursorSystem
         system = CursorSystem(enabled=not (self.dock.preview or os.environ.get('FISHDOCK_TEST_DESKTOP')))
-        return CursorStyles(self.api.CONFIG_DIR, system, preferences=self.dock.cfg, save=self.api.save_config)
+        service = CursorStyles(self.api.CONFIG_DIR, system, preferences=self.dock.cfg, save=self.api.save_config)
+        if system.enabled:
+            from dock_operation_cursors import DockOperationCursors
+            self.operation_cursors = DockOperationCursors(service, QApplication.instance())
+        return service
 
     def migrate_cursor_styles(self):
         if self.closed:
@@ -274,8 +278,15 @@ class RuntimeController:
         return ((w,top,owned) for w,top,owned in self.floating_layers()
                 if w is not None and w.isWindow() and w.isVisible())
 
-    def refresh_layers(self):
+    def refresh_layers(self,revealed=(),*,foreground_changed=True):
         if self.closed:return
+        from window_layers import effective_top,native,repair_bottom,repair_top
+        layers={int(w.winId()):effective_top(self.dock.cfg,top) for w,top,_ in self.visible_layers()}
+        # Another program can show its window without activating it. Repair the
+        # order on show/restore as well as on an actual foreground switch.
+        targets=({native().GetForegroundWindow(),*revealed}-layers.keys())
+        repair_bottom({hwnd for hwnd,top in layers.items() if not top},targets)
+        if not foreground_changed:return
         from component_contrast import refresh_visible
         refresh_visible(live_only=True)
         self.shell_appearance.refresh_foreground()
@@ -283,12 +294,10 @@ class RuntimeController:
         if strip:strip.placement.shell_changed()
         capsule=self.resources.window
         if capsule and capsule.taskbar_placement:capsule.taskbar_placement.shell_changed()
-        from window_layers import effective_top
-        visible=[w for w,top,_ in self.visible_layers() if effective_top(self.dock.cfg,top)]
-        if visible:
-            from window_layers import repair_top
+        if any(layers.values()):
             cover=fullscreen_window()
-            for w in visible:repair_top(int(w.winId()),cover)
+            for hwnd,top in layers.items():
+                if top:repair_top(hwnd,cover)
 
     def apply_settings(self,changed=None):
         from idle_fade_options import POLICY_FIELDS
@@ -586,6 +595,8 @@ class RuntimeController:
 
     def close(self):
         if self.closed: return
+        if hasattr(self, 'operation_cursors'):
+            self.operation_cursors.close()
         self.idle_fade.close()
         self.click_policy.close()
         self.closed = True

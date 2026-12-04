@@ -58,12 +58,12 @@ def card_icon(ink):
 
 def show_details(parent,provider):
     from PyQt5.QtCore import Qt
-    from PyQt5.QtWidgets import QDialog,QVBoxLayout,QLabel,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView
+    from PyQt5.QtWidgets import QVBoxLayout,QLabel,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView
     from ui_style import button,exec_dialog
-    from popup_style import prepare_popup
-    dialog=QDialog(parent);dialog.setWindowTitle(provider.get('name','AI')+' · 重置卡')
-    dialog.setWindowFlags(dialog.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-    dialog.resize(390,280);lay=QVBoxLayout(dialog);lay.setContentsMargins(16,12,16,12);lay.setSpacing(10)
+    from popup_style import owned_dialog,prepare_popup
+    dialog=owned_dialog(parent,provider.get('name','AI')+' · 重置卡')
+    dialog.setMinimumWidth(360)
+    lay=QVBoxLayout(dialog);lay.setContentsMargins(16,12,16,12);lay.setSpacing(10)
     title=QLabel(summary(provider));title.setProperty('role','title');lay.addWidget(title)
     rows=expiry_rows(provider)
     if rows:
@@ -79,4 +79,13 @@ def show_details(parent,provider):
         note=QLabel('当前没有可用重置卡。' if credit_count(provider)==0 else '服务暂未提供有效期明细。')
         note.setWordWrap(True);lay.addWidget(note,1)
     close=button('关闭',dialog.accept);lay.addWidget(close,0,Qt.AlignRight)
-    prepare_popup(dialog);exec_dialog(dialog)
+    close.setFocus(Qt.OtherFocusReason)
+    prepare_popup(dialog)
+    if rows:
+        table.ensurePolished()
+        header=table.horizontalHeader()
+        table.setMinimumHeight(max(header.minimumHeight(),header.sizeHint().height())
+                               +sum(table.rowHeight(i) for i in range(min(5,len(rows))))+2*table.frameWidth())
+    lay.activate()
+    dialog.resize(dialog.minimumSizeHint())
+    exec_dialog(dialog)

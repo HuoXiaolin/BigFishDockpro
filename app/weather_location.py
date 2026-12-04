@@ -2,6 +2,7 @@
 import json
 import subprocess
 import threading
+import time
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlencode
@@ -13,6 +14,7 @@ _LOCATION_FAILURES = ('permission', 'timeout', 'unavailable')
 _ADDRESS_VERSION = 2
 _CURRENT_LOCATION = '当前位置'
 _CACHE_FILE = 'weather-location.json'
+_RETRY_SECONDS = (30, 90, 300, 900)
 
 
 def windows_position(*,refresh=False):
@@ -130,20 +132,13 @@ def reverse_address(coords,lookup):
                   urlencode(dict(latitude=lat,longitude=lon,localityLanguage='zh')))
 
 
-def location_name(previous,coords,lookup,*,refresh=False):
-    """Reuse a district-aware label for an unchanged Windows position."""
+def location_name(coords,lookup):
+    """Confirm the district once per fresh fix, even when Windows repeats the coordinates."""
     from resource_weather import WEATHER_ERRORS
-    cached = _CURRENT_LOCATION
-    if coordinates(previous)==coords and previous.get('address_version')==_ADDRESS_VERSION:
-        cached=previous['name']
-    if not refresh and cached!=_CURRENT_LOCATION:
-        return cached
     try:
-        address=reverse_address(coords,lookup)
-        name = address_name(address)
-        return name if name!=_CURRENT_LOCATION else cached
+        return address_name(reverse_address(coords,lookup))
     except WEATHER_ERRORS:
-        return cached
+        return _CURRENT_LOCATION
 
 
 class WeatherLocation:
@@ -154,6 +149,9 @@ class WeatherLocation:
         self._attempt_day=None
         self._status='unavailable'
         self._record=None
+        self._provisional=None
+        self.retry_at=0.
+        self._retries=0
 
     def resolve(self,directory,lookup,cancelled,*,refresh=False,read=None):
         directory=Path(directory)
@@ -162,29 +160,47 @@ class WeatherLocation:
             if directory!=self._directory:
                 self._directory=directory
                 self._record=load_location(directory)
+                self._provisional=None
                 self._attempt_day=None
+                self.retry_at=0.
+                self._retries=0
                 self._status='unavailable'
-            if refresh or self._attempt_day!=date.today():
-                position=(read or windows_position)(refresh=refresh)
+            if refresh or self._attempt_day!=date.today() or (self.retry_at and time.monotonic()>=self.retry_at):
+                position=(read or windows_position)(refresh=True)
                 if cancelled():return None,'unavailable'
                 coords=coordinates(position)
                 if coords is None:
                     state=position.get('status') if isinstance(position,dict) else None
                     self._status=state if state in _LOCATION_FAILURES else 'unavailable'
+                elif (position.get('source') in ('IPAddress','IpAddress','Obfuscated') or
+                      (position.get('accuracy') or 0)>2000 or (position.get('ageSeconds') or 0)>120):
+                    self._status='approximate'
+                    self._provisional=(_CURRENT_LOCATION,coords)
                 else:
-                    name=location_name(self._record,coords,lookup,refresh=refresh)
+                    name=location_name(coords,lookup)
                     if cancelled():return None,'unavailable'
-                    self._status='ready'
-                    self._record=dict(day=date.today().isoformat(),status='ready',name=name,
-                                      latitude=coords[0],longitude=coords[1],address_version=_ADDRESS_VERSION)
-                    try:
-                        _atomic(directory/_CACHE_FILE,json.dumps(self._record,ensure_ascii=False).encode('utf-8'))
-                    except OSError:
-                        pass
+                    if name==_CURRENT_LOCATION:
+                        self._status='unavailable'
+                        self._provisional=(name,coords)
+                    else:
+                        self._status='ready'
+                        self._provisional=None
+                        self._record=dict(day=date.today().isoformat(),status='ready',name=name,
+                                          latitude=coords[0],longitude=coords[1],address_version=_ADDRESS_VERSION)
+                        try:
+                            _atomic(directory/_CACHE_FILE,json.dumps(self._record,ensure_ascii=False).encode('utf-8'))
+                        except OSError:
+                            pass
+                if self._status in ('ready','permission'):
+                    self.retry_at=0.
+                    self._retries=0
+                else:
+                    self.retry_at=time.monotonic()+_RETRY_SECONDS[min(self._retries,len(_RETRY_SECONDS)-1)]
+                    self._retries+=1
                 # A request that completes after midnight covers the new day.
                 self._attempt_day=date.today()
                 if self._log:
                     trigger='手动' if refresh else '自动'
                     self._log(f'天气定位（{trigger}） {self._status}')
             record=self._record
-            return ((record['name'],coordinates(record)) if record else None),self._status
+            return ((record['name'],coordinates(record)) if record else self._provisional),self._status

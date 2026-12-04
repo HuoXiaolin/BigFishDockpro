@@ -878,6 +878,7 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         role = add_role_controls(self,form,self.tray.runtime,self.status,self._draft[key],
                                  grok_values={name:self._draft['panel_'+name] for name in GROK_DEFAULTS},
                                  interactive=self.fields['panel_face_interactive'].isChecked,
+                                 auto_switch=self.fields['panel_face_auto_switch'],interval=self.fields['panel_face_switch_minutes'],
                                  standard_mood=self.fields['panel_face_mood'])
         self.fields[key] = role
         self.fields.update(('panel_'+name,field) for name,field in role.grok_fields.items())

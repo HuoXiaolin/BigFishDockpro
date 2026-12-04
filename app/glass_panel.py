@@ -135,7 +135,8 @@ class CollectionList(QListWidget):
         mime.setUrls(urls)
         drag = QDrag(self)
         drag.setMimeData(mime)
-        drag.exec_(Qt.CopyAction)
+        from dock_operation_cursors import execute_drag
+        execute_drag(drag, Qt.CopyAction)
 
 
 class PanelTabs(QTabBar):
@@ -1331,7 +1332,10 @@ class DesktopPanel(Foldable,QDialog):
             badge=getattr(self,'fold_badge',None)
             compact=badge is not None and badge.isVisible()
             center=QRectF(self.rect() if compact else self.header_icon.geometry()).center()
-            slot=min(self.width()-12,self.height()-2,metric(42*self.option('face_scale')/100,self.ui_factor,24)) if compact else self.header_icon.width()
+            slot=self.header_icon.width()
+            if compact:
+                from widget_face import folded_face_slot
+                slot=min(self.width()-2,folded_face_slot(self.height(),self.option('face_scale'),self.ui_factor)*self.ui_factor)
             from compact_colors import area_colors
             content=self.colors()
             area=QRectF(center.x()-slot/2,center.y()-slot/2,slot,slot)
@@ -1473,6 +1477,7 @@ class PanelOptions(QDialog):
         from grok_face_model import DEFAULTS as GROK_DEFAULTS
         role = add_role_controls(self,form,panel.runtime,self.status,panel.option('face_role'),
                                  grok_values={key:panel.option(key) for key in GROK_DEFAULTS},
+                                 auto_switch=self.face_auto_switch,interval=self.fields['face_switch_minutes'],
                                  interactive=self.face_interactive.isChecked,standard_mood=self.fields['face_mood'])
         self.fields['face_role'] = role
         self.fields.update(role.grok_fields)

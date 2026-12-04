@@ -23,6 +23,8 @@ def native():
         user.SetWindowLongPtrW.restype = C.c_ssize_t
         user.GetWindow.argtypes = [W.HWND, W.UINT]
         user.GetWindow.restype = W.HWND
+        user.GetTopWindow.argtypes = [W.HWND]
+        user.GetTopWindow.restype = W.HWND
         user.GetShellWindow.restype = W.HWND
         user.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
         user.GetWindowRect.restype = W.BOOL
@@ -33,6 +35,7 @@ def native():
         user.GetCursorPos.restype = W.BOOL
         user.GetAsyncKeyState.argtypes = [C.c_int]
         user.GetAsyncKeyState.restype = C.c_short
+        user.GetCapture.restype = W.HWND
         user.GetClassNameW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
         user.GetClassNameW.restype = C.c_int
         user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
@@ -100,6 +103,24 @@ def click_through(window, enabled):
     new = old | 0x20 if enabled else old & ~0x20
     if old != new:
         user.SetWindowLongPtrW(hwnd, -20, new)
+    if enabled and capture_belongs_to(hwnd):
+        from PyQt5.QtWidgets import QWidget
+        grabber = QWidget.mouseGrabber()
+        if grabber is not None and grabber.window() is window:
+            grabber.releaseMouse()
+        if capture_belongs_to(hwnd):
+            user.ReleaseCapture()
+
+
+def capture_belongs_to(hwnd):
+    user = native()
+    capture = user.GetCapture()
+    return bool(capture and user.GetAncestor(capture, 2) == hwnd)
+
+
+def dragging_window(hwnd):
+    # Qt can retain the last button state when another application gets Release.
+    return capture_belongs_to(hwnd) and any(native().GetAsyncKeyState(key) & 0x8000 for key in (1,2,4,5,6))
 
 
 WALLPAPER_HOSTS = frozenset({'Progman','WorkerW','SHELLDLL_DefView'})
@@ -238,6 +259,18 @@ def application_under(hwnd,point,trace=None):
     current=hwnd
     own_pid=os.getpid()
     seen={hwnd}
+    # A foreground window can temporarily be above our HWND during activation.
+    # Windows' actual hit target also accounts for child HWNDs and window holes.
+    foreground=user.GetForegroundWindow()
+    if foreground and foreground!=hwnd and user.GetAncestor(user.WindowFromPoint(point),2)==foreground:
+        if user.GetWindowThreadProcessId(foreground,C.byref(pid)) and pid.value!=own_pid and contains(foreground):
+            flags=user.GetWindowLongW(foreground,-20)
+            name=window_class(foreground)
+            frame=visible_frame(foreground,rect)
+            if (frame.left<=point.x<frame.right and frame.top<=point.y<frame.bottom and
+                    surface_role(foreground,name,flags)=='application'):
+                if trace is not None:observe(foreground,name,flags,'鼠标命中前台应用',True,pid.value)
+                return True
     while True:
         current=user.GetWindow(current,2)  # GW_HWNDNEXT
         if not current or current in seen:break
@@ -309,27 +342,66 @@ def repair_top(hwnd, cover):
         restack(hwnd, after if after and after != hwnd and is_topmost(after) else TOPMOST)
 
 
+def repair_bottom(windows, applications):
+    """Lower misplaced desktop components without activating or raising any app."""
+    if not windows:return
+    user=native()
+    applications={hwnd for hwnd in applications if hwnd and hwnd not in windows
+                  and user.IsWindowVisible(hwnd) and not user.IsIconic(hwnd)
+                  and user.GetAncestor(hwnd,2)==hwnd
+                  and surface_role(hwnd,window_class(hwnd),user.GetWindowLongW(hwnd,-20))=='application'}
+    if not applications:return
+    above=[]
+    count=0
+    seen=set()
+    hwnd=user.GetTopWindow(None)
+    while hwnd and hwnd not in seen and applications:
+        seen.add(hwnd)
+        if hwnd in windows:above.append(hwnd)
+        if hwnd in applications:
+            count=len(above)
+            applications.remove(hwnd)
+        hwnd=user.GetWindow(hwnd,2)
+    # Preserve component order; only move those ahead of a confirmed app.
+    for hwnd in above[:count]:
+        restack(hwnd,BOTTOM)
+
+
 class ForegroundLayers:
     """Coalesce native foreground/fullscreen changes. No idle polling."""
     def __init__(self, parent, refresh):
         from PyQt5.QtCore import QTimer
         self.timer = QTimer(parent)
         self.timer.setSingleShot(True);self.timer.setInterval(35)
-        self.timer.timeout.connect(refresh)
+        self.refresh=refresh
+        self.revealed=set()
+        self.foreground_changed=False
+        self.timer.timeout.connect(self.flush)
         self.user = user = native()
         proto = C.WINFUNCTYPE(None,W.HANDLE,W.DWORD,W.HWND,W.LONG,W.LONG,W.DWORD,W.DWORD)
         user.SetWinEventHook.argtypes=[W.DWORD,W.DWORD,W.HMODULE,proto,W.DWORD,W.DWORD,W.DWORD]
         user.SetWinEventHook.restype=W.HANDLE
         user.UnhookWinEvent.argtypes=[W.HANDLE]
         self.callback = proto(self.event)
-        self.hooks = [hook for event in (3,0x8004,0x800b)
+        self.hooks = [hook for event in (3,0x17,0x8002,0x8004,0x800b)
                       if (hook:=user.SetWinEventHook(event,event,None,self.callback,0,0,2))]
 
     def event(self, hook, event, hwnd, obj, child, thread, stamp):
-        if event==3 or (hwnd and obj==child==0 and hwnd==self.user.GetForegroundWindow()):
-            if not self.timer.isActive():self.timer.start()
+        if not hwnd or obj or child:return
+        foreground=(event==3 or hwnd==self.user.GetForegroundWindow())
+        if event==0x800b and not foreground:return
+        if self.user.GetAncestor(hwnd,2)!=hwnd:return
+        self.foreground_changed|=foreground
+        self.revealed.add(hwnd)
+        if not self.timer.isActive():self.timer.start()
+
+    def flush(self):
+        revealed,self.revealed=self.revealed,set()
+        foreground,self.foreground_changed=self.foreground_changed,False
+        self.refresh(revealed,foreground_changed=foreground)
 
     def close(self):
         self.timer.stop()
+        self.revealed.clear()
         for hook in self.hooks:self.user.UnhookWinEvent(hook)
         self.hooks.clear()

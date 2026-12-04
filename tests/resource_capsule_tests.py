@@ -504,6 +504,10 @@ def run(api,runtime,root,app,output,checks):
                               'resource_taskbar_anchor':{'screen':bar['screen'],'ratio':.88}}
             assert service.set_options(**monitor_settings)
             strip=service.strip;assert strip and strip.isVisible() and window.isVisible()
+            # The first visible readout measures its text and schedules a second
+            # placement. Finish that pending layout before recording its slot.
+            strip.refresh()
+            strip.placement.check()
             original_slot=QRect(strip.geometry())
 
             def drop_capsule(x,destination=bar):
@@ -522,7 +526,8 @@ def run(api,runtime,root,app,output,checks):
             assert window.grab().save(str(output/'resource-pinned-capsule.png'))
             drop_capsule(686)
             assert abs(pin.ratio-686/1366)<.01
-            assert all(cfg[key]==value for key,value in monitor_settings.items()) and strip.geometry()==original_slot
+            assert all(cfg[key]==value for key,value in monitor_settings.items())
+            assert strip.geometry()==original_slot, (original_slot.getRect(),strip.geometry().getRect(),strip.preferred_width())
             persisted=api.load_config()
             assert all(persisted[key]==value for key,value in monitor_settings.items())
             assert persisted['resource_capsule_taskbar_anchor']==cfg['resource_capsule_taskbar_anchor']
@@ -539,7 +544,8 @@ def run(api,runtime,root,app,output,checks):
             assert pin.slot==old_pin and pin.slot.contains(window.geometry())
             assert service.set_options(resource_capsule_taskbar=False)
             assert not window.taskbar_placement and cfg['resource_layout']==anchor
-            assert all(cfg[key]==value for key,value in monitor_settings.items()) and strip.geometry()==original_slot
+            assert all(cfg[key]==value for key,value in monitor_settings.items())
+            assert strip.geometry()==original_slot, (original_slot.getRect(),strip.geometry().getRect(),strip.preferred_width())
         assert bar['rect'].contains(original_slot) and all(not original_slot.intersects(r) for r in blocked)
         checks.append('Dragging the capsule onto the taskbar and adjusting it preserves the independent right-aligned monitor slot and settings, including on disk. Both avoid occupied areas. Failed drops restore the capsule. Click expands above the taskbar and unpin restores the desktop anchor.')
         service.set_options(resource_enabled=False)

@@ -154,6 +154,17 @@ def prepare_date(field):
     field.setMinimumWidth(max(field.minimumWidth(),field.fontMetrics().horizontalAdvance(field.displayFormat())+46))
 
 
+def owned_dialog(widget,title):
+    """Own a real dialog on the host HWND, even for a scaled graphics-scene page."""
+    from PyQt5.QtWidgets import QDialog
+    from capsule_scale import native_host
+    flags=Qt.Dialog|Qt.WindowTitleHint|Qt.WindowSystemMenuHint|Qt.WindowCloseButtonHint|Qt.BypassGraphicsProxyWidget
+    dialog=QDialog(native_host(widget),flags)
+    dialog.setWindowTitle(title)
+    dialog.setWindowModality(Qt.WindowModal)
+    return dialog
+
+
 def prepare_popup(dialog):
     """An opaque dialog gets its own palette; glass parents must not leak in."""
     if dialog.property('ownsPopupStyle'):

@@ -171,7 +171,10 @@ class QuickTile(QPushButton):
         if self.popup.editing and self.drag_start is not None and event.buttons()&Qt.LeftButton and (event.pos()-self.drag_start).manhattanLength()>=QApplication.startDragDistance():
             self.drag_start=None;self.dragged=True;self.setDown(False)
             drag=QDrag(self);mime=QMimeData();mime.setData(MIME,self.key.encode('ascii'));drag.setMimeData(mime)
-            drag.setPixmap(self.grab());drag.setHotSpot(QPoint(self.width()//2,self.height()//2));drag.exec_(Qt.MoveAction);return
+            from dock_operation_cursors import execute_drag
+            drag.setPixmap(self.grab());drag.setHotSpot(QPoint(self.width()//2,self.height()//2))
+            execute_drag(drag, Qt.MoveAction)
+            return
         super().mouseMoveEvent(event)
     def mouseReleaseEvent(self,event):
         if self.dragged:self.dragged=False;self.setDown(False);event.accept();return

@@ -49,6 +49,11 @@ def user32():
     user = ctypes.WinDLL('user32', use_last_error=True)
     user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
     user.FindWindowW.restype = wintypes.HWND
+    user.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user.FindWindowExW.restype = wintypes.HWND
+    user.GetForegroundWindow.restype = wintypes.HWND
+    user.IsHungAppWindow.argtypes = [wintypes.HWND]
+    user.IsHungAppWindow.restype = wintypes.BOOL
     user.EnumChildWindows.argtypes = [wintypes.HWND, _ENUM_CHILD, wintypes.LPARAM]
     user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -66,11 +71,38 @@ def window_pid(user, window):
     return pid.value
 
 
+def explorer_unresponsive(taskbar):
+    """Use Windows' existing hang state without sending a message to Explorer."""
+    user = user32()
+    if user.IsHungAppWindow(taskbar):
+        return True
+    foreground = user.GetForegroundWindow()
+    if not foreground or not user.IsHungAppWindow(foreground):
+        return False
+    # A folder can have its own UI thread while the taskbar still responds.
+    name = ctypes.create_unicode_buffer(64)
+    if not user.GetClassNameW(foreground, name, len(name)):
+        return False
+    folder_classes = ('CabinetWClass', 'ExploreWClass')
+    if name.value in folder_classes:
+        return True
+    if name.value == 'Ghost':
+        # Windows may replace the unresponsive foreground folder with a ghost
+        # window. A ghost belonging to an unrelated app does not suffice.
+        for class_name in folder_classes:
+            folder = user.FindWindowExW(None, None, class_name, None)
+            while folder:
+                if user.IsHungAppWindow(folder):
+                    return True
+                folder = user.FindWindowExW(None, folder, class_name, None)
+    return False
+
+
 def shell_snapshot():
     user = user32()
     hwnd = user.FindWindowW('Shell_TrayWnd', None)
     pid = window_pid(user, hwnd) if hwnd else 0
-    if not pid:
+    if not pid or explorer_unresponsive(hwnd):
         return None
     islands = []
     label = ctypes.create_unicode_buffer(96)
@@ -119,6 +151,8 @@ MENU_STYLE = 'taskbar_menu_style'
 SURFACE_KEYS = (OVERFLOW_STYLE, MENU_STYLE)
 RELOAD_NOTICE = '任务栏美化设置已保存。重新启动 Windows 资源管理器后加载新版任务栏组件。'
 PENDING_FLYOUTS = '尚未确认 Windows 资源管理器加载了任务栏弹窗组件，可点击重新应用。'
+PROTECTIVE_EXIT = '任务栏美化助手已主动退出（退出码 1），已暂停自动重试。任务栏稳定后可点击“重试任务栏效果”。'
+EXPLORER_RESTARTS = 'Windows 资源管理器在 30 秒内连续重启，已暂停自动应用任务栏美化。任务栏稳定后可点击“重试任务栏效果”。'
 
 
 def effect_key(cfg):
@@ -201,8 +235,8 @@ def resident_program():
     return program_path(window_pid(user, window)) if window else None
 
 
-def request_refresh(program, owned_pid):
-    """Ask our resident worker to rediscover taskbars using its existing handler."""
+def worker_ready(program, owned_pid, *, rediscover=False):
+    """Identify the resident worker. Only rediscover a changed XAML tree on request."""
     user = user32()
     tray = user.FindWindowW('TrayWindow', 'TranslucentTB')
     worker = user.FindWindowW('TTB_WorkerWindow', 'TTB_WorkerWindow')
@@ -216,6 +250,8 @@ def request_refresh(program, owned_pid):
             return False
     elif program_path(pid) != program:
         return False
+    if not rediscover:
+        return True
     message = user.RegisterWindowMessageW('TaskbarCreated')
     return bool(message and user.PostMessageW(worker, message, 0, 0))
 
@@ -229,6 +265,10 @@ class XamlTaskbar:
     def __init__(self, dock, directory, log, complete=None):
         self.dock, self.directory, self.log = dock, Path(directory), log
         self.process = QProcess(dock)
+        # The resident worker reports status through its control window and exit
+        # signals. Qt would otherwise buffer unread output for its entire lifetime.
+        self.process.setStandardOutputFile(QProcess.nullDevice())
+        self.process.setStandardErrorFile(QProcess.nullDevice())
         self.program = self.directory / 'TranslucentTB.exe'
         self.process.setProgram(str(self.program))
         self.process.setWorkingDirectory(str(self.directory))
@@ -247,6 +287,10 @@ class XamlTaskbar:
         self.monitor_shell = not (getattr(dock,'preview',False) or os.environ.get('FISHDOCK_TEST_DESKTOP'))
         self.shell = None
         self.shell_since = 0
+        self.last_available_shell = None
+        self.last_restart = None
+        self.recovery_pause = ''
+        self.rediscover = False
         self.waiting_for_shell = False
         self.rebind = False
         self.desired = None
@@ -268,10 +312,32 @@ class XamlTaskbar:
             return
         self.shell = current
         self.shell_since = monotonic()
+        if current:
+            previous, self.last_available_shell = self.last_available_shell, current
+            if previous is not None and current[1] != previous[1]:
+                rapid = self.last_restart is not None and self.shell_since - self.last_restart < 30
+                self.last_restart = self.shell_since
+                if rapid and self.desired is not None:
+                    self.pause_recovery(self.desired, EXPLORER_RESTARTS)
+                    return
+            # A real taskbar recreation is broadcast by Windows. A late XAML
+            # child tree on the same HWND and PID has no such notification.
+            if previous is None or previous[:2] != current[:2]:
+                self.rediscover = False
+            elif previous[2] != current[2] and (self.active is not None or self.starting is not None):
+                self.rediscover = True
         self.retries = 0
         self.waiting_for_shell = self.rebind = True
         self.apply_timer.stop()
         self.refresh_timer.stop()
+
+    def pause_recovery(self, cfg, reason):
+        self.recovery_pause = reason
+        self.suspend_session()
+        self.stop_timer.stop()
+        self.pending = self.desired = None
+        self.waiting_for_shell = self.rebind = self.rediscover = False
+        self.report(cfg, False, reason)
 
     def shell_changed(self):
         if self.closed or self.desired is None or not allowed():
@@ -327,12 +393,13 @@ class XamlTaskbar:
         problem = ''
         if state == QProcess.Running or self.shared:
             pid = self.process.processId() if state == QProcess.Running else None
-            if request_refresh(self.program, pid):
+            if worker_ready(self.program, pid, rediscover=self.rediscover):
+                self.rediscover = False
                 problem = self.applied_status(cfg, '')
                 if problem != PENDING_FLYOUTS:
                     self.active, self.starting = cfg, None
                     self.rebind = False
-                    self.report(cfg, not problem, problem or '任务栏组件已连接，已请求应用当前效果。', log=True)
+                    self.report(cfg, not problem, problem or '任务栏组件已连接，已提交当前效果配置。', log=True)
                     return
         if state == QProcess.NotRunning and self.shared and resident_program() is None:
             self.shared = False
@@ -389,16 +456,26 @@ class XamlTaskbar:
                 and resident_program() == self.program and self.configuration_matches(cfg))
 
     def confirmed(self, cfg):
-        return (self.pending is None and not self.rebind and self.owns_configuration(cfg)
+        return (not self.recovery_pause and self.pending is None and not self.rebind and self.owns_configuration(cfg)
                 and not self.applied_status(cfg, ''))
 
     def sync(self, force=False, settings=None):
         if self.closed or not allowed():
             return
         cfg = effect_settings(self.dock.cfg) if settings is None else settings
+        needed = worker_needed(cfg)
+        if self.recovery_pause and needed and not force:
+            if self.complete is not None:
+                self.complete(effect_key(cfg), False, self.recovery_pause)
+            return
+        if not needed or self.recovery_pause:
+            self.recovery_pause = ''
+            self.last_available_shell = self.last_restart = None
+            self.shell = None
+            self.rediscover = False
         self.apply_timer.stop()
         self.retries=0
-        self.desired=cfg if worker_needed(cfg) else None
+        self.desired=cfg if needed else None
         if self.monitor_shell:
             if self.desired is None:
                 self.suspend_session()
@@ -406,6 +483,8 @@ class XamlTaskbar:
                 self.waiting_for_shell = self.rebind = False
             else:
                 self.observe_shell(shell_snapshot())
+                if self.recovery_pause:
+                    return
                 if force:
                     self.rebind = True
                 if not self.shell_timer.isActive():self.shell_timer.start()
@@ -413,7 +492,7 @@ class XamlTaskbar:
             # The owned process is stopping. Only the most recent request should run next.
             self.pending = cfg
             return
-        if not worker_needed(cfg) and self.process.state() != QProcess.NotRunning:
+        if not needed and self.process.state() != QProcess.NotRunning:
             self.pending = cfg
             self.stop_timer.start(2000)
             self.process.terminate()
@@ -422,7 +501,7 @@ class XamlTaskbar:
 
     def apply_when_ready(self, cfg):
         if self.monitor_shell and worker_needed(cfg):
-            if self.waiting_for_shell or self.process.state() == QProcess.NotRunning:
+            if not self.shell_ready() or self.waiting_for_shell or self.process.state() == QProcess.NotRunning:
                 self.waiting_for_shell = True
                 self.shell_changed()
                 return
@@ -432,7 +511,10 @@ class XamlTaskbar:
         if self.closed or not allowed():
             return
         try:
-            self.write(cfg)
+            # A live worker watches the configuration. Rewriting unchanged files
+            # on shell recovery would ask it to refresh during Explorer startup.
+            if not (self.monitor_shell and worker_needed(cfg) and self.configuration_matches(cfg)):
+                self.write(cfg)
         except OSError as error:
             self.report(cfg, False, '任务栏效果未应用：无法保存组件配置，'+str(error)+'；可点击重新应用。')
             if getattr(error, 'winerror', None) in (32, 33):  # transient file sharing/lock
@@ -467,6 +549,7 @@ class XamlTaskbar:
                 self.report(cfg, False, '另一份 TranslucentTB 正在管理任务栏。退出该实例后可重新应用。')
             else:
                 self.shared = False
+                self.rediscover = False
                 self.starting = cfg
                 self.process.start()
 
@@ -493,7 +576,7 @@ class XamlTaskbar:
             self.complete(effect_key(cfg), success, message)
 
     def started(self):
-        if self.closed or self.starting is None or self.pending is not None:
+        if self.closed or self.recovery_pause or self.starting is None or self.pending is not None:
             return
         if self.monitor_shell:
             # QProcess.started only confirms Windows loaded the process. Give the
@@ -524,10 +607,18 @@ class XamlTaskbar:
             return
         previous = self.starting or self.active
         self.active = self.starting = None
-        if not allowed():
+        if self.recovery_pause:
             self.pending = None
             return
-        if self.pending is not None:
+        requested = self.pending or self.desired or previous
+        if status == QProcess.NormalExit and code == 1 and requested is not None and worker_needed(requested):
+            # TranslucentTB uses ExitProcess(1) after its Explorer restart warning
+            # and other deliberate stops. Respect it even if polling missed a PID.
+            self.shared = False
+            self.pause_recovery(requested, PROTECTIVE_EXIT)
+        elif not allowed():
+            self.pending = None
+        elif self.pending is not None:
             cfg, self.pending = self.pending, None
             self.apply_when_ready(cfg)
         elif previous is not None:

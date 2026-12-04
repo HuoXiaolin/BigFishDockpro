@@ -1,13 +1,12 @@
 """Preview original pointer images and expose the same actions in both menus."""
-from itertools import islice
-import struct
-
 from PyQt5.QtCore import Qt, QSize, QSignalBlocker
-from PyQt5.QtGui import QImage, QPixmap
+from PyQt5.QtGui import QCursor, QPixmap
 from PyQt5.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from cursor_styles import GROKBOT_CURSORS, PACK_ERRORS, cursor_canvas, read_pack
+from cursor_styles import GROKBOT_CURSORS, PACK_ERRORS, read_pack
+from cursor_images import chunks, frame_image, pointer_image, preview_frame
 from cursor_windows import BASE_SIZE, SCALE_RANGE, scale_pixels
+from grok_cursor_operations import OPERATIONS, operation_file
 from settings_design import NumericControl, ResponsiveFields
 from ui_style import ModernComboBox, ModernSpinBox, button, label
 
@@ -15,55 +14,6 @@ from ui_style import ModernComboBox, ModernSpinBox, button, label
 PREVIEW_ROLES = (('Arrow', '普通'), ('Hand', '链接'), ('IBeam', '文本'),
                  ('AppStarting', '后台忙'), ('Wait', '等待'))
 RAINBOW_PREVIEWS = {'Arrow': '哼唱', 'AppStarting': '加载', 'Wait': '加载'}
-
-
-def chunks(data):
-    offset = 0
-    while offset + 8 <= len(data):
-        kind, size = struct.unpack_from('<4sI', data, offset)
-        end = offset + 8 + size
-        if end > len(data):
-            break
-        yield kind, data[offset + 8:end]
-        offset = end + (size & 1)
-
-
-def preview_frame(data, frame_index=0):
-    if data.startswith(b'RIFF') and data[8:12] == b'ACON':
-        for kind, payload in chunks(data[12:]):
-            if kind == b'LIST' and payload.startswith(b'fram'):
-                frames = (frame for kind, frame in chunks(payload[4:]) if kind == b'icon')
-                first = next(frames, b'')
-                return next(islice(frames,frame_index-1,None),first) if frame_index else first
-        return b''
-    return data
-
-
-def pointer_image(data, size=32, frame_index=0):
-    """Decode the closest native CUR image from the selected animation frame."""
-    data = preview_frame(data,frame_index)
-    if len(data) < 6:
-        return QImage()
-    reserved, kind, count = struct.unpack_from('<HHH', data)
-    end = 6 + 16 * count
-    if reserved or kind not in (1, 2) or end > len(data):
-        return QImage()
-    entries = struct.iter_unpack('<BBBBHHII', data[6:end])
-    entries = sorted(entries, key=lambda entry: abs((entry[0] or 256) - size))
-    for width, height, colors, _, _, _, length, offset in entries:
-        if offset < end or offset + length > len(data):
-            continue
-        image_bytes = data[offset:offset + length]
-        if image_bytes.startswith(b'\x89PNG\r\n\x1a\n'):
-            image = QImage.fromData(image_bytes, 'PNG')
-        else:
-            # ICO and CUR share a DIB layout. Only the directory differs.
-            directory = struct.pack('<HHHBBBBHHII', 0, 1, 1, width, height, colors, 0,
-                                    0, 0, length, 22)
-            image = QImage.fromData(directory + image_bytes, 'ICO')
-        if not image.isNull():
-            return image.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-    return QImage()
 
 
 class CursorPreviewSurface(QWidget):
@@ -85,7 +35,7 @@ class CursorPreviewSurface(QWidget):
         body.addLayout(self.grid)
         self.tiles, self.icons = [], []
         self.columns = 0
-        for _,name in PREVIEW_ROLES:
+        for _,name in (*PREVIEW_ROLES, ('operation','')):
             tile = QWidget(self)
             column = QVBoxLayout(tile)
             column.setContentsMargins(0,0,0,0)
@@ -93,20 +43,24 @@ class CursorPreviewSurface(QWidget):
             icon = QLabel(alignment=Qt.AlignCenter)
             icon.setMinimumHeight(scale_pixels(SCALE_RANGE[1]))
             column.addWidget(icon)
-            column.addWidget(QLabel(name,alignment=Qt.AlignCenter))
+            caption = QLabel(name,alignment=Qt.AlignCenter)
+            column.addWidget(caption)
             self.tiles.append(tile)
             self.icons.append(icon)
+        self.operation_caption = caption
+        self.tiles[-1].hide()
         self.arrange()
 
     def tile_width(self):
-        return max(tile.sizeHint().width() for tile in self.tiles)
+        return max(tile.sizeHint().width() for tile in self.tiles if not tile.isHidden())
 
     def minimumSizeHint(self):
-        width = (self.tile_width()+self.grid.spacing())*len(self.tiles)-self.grid.spacing()+16
+        width = (self.tile_width()+self.grid.spacing())*sum(not t.isHidden() for t in self.tiles)-self.grid.spacing()+16
         return QSize(width,self.layout().minimumSize().height())
 
     def arrange(self):
-        count = max(1,min(len(self.tiles),(self.width()-16+self.grid.spacing())//
+        visible = sum(not t.isHidden() for t in self.tiles)
+        count = max(1,min(visible,(self.width()-16+self.grid.spacing())//
                           max(1,self.tile_width()+self.grid.spacing())))
         if count != self.columns:
             self.columns = count
@@ -128,6 +82,8 @@ class CursorStylePanel(QWidget):
         self.choices = ModernComboBox()
         self.choices.setAccessibleName('鼠标方案')
         self.size_field = ModernSpinBox()
+        self.size_field.minus.setProperty('grokCursorRole','zoom-out')
+        self.size_field.plus.setProperty('grokCursorRole','zoom-in')
         self.size_field.setAccessibleName('指针整体尺寸')
         self.size_field.setRange(*SCALE_RANGE)
         self.size_field.setSuffix('%')
@@ -138,6 +94,7 @@ class CursorStylePanel(QWidget):
         self.size_field.setToolTip('50%–150%。拖动时预览，松开后应用到当前 Windows 指针。')
         self.size_control.slider.setToolTip(self.size_field.toolTip())
         self.preview_frames = []
+        self.operation_frames = {}
         self.preview_scale = None
         self.preview_canvas = BASE_SIZE
         self.applied_percent = 100
@@ -162,6 +119,9 @@ class CursorStylePanel(QWidget):
         size_row.addWidget(self.size_control, 1)
         body.addLayout(size_row)
         body.addWidget(label('指针预览', 'section'))
+        self.operation_choices = ModernComboBox()
+        self.operation_choices.setAccessibleName('Dock 操作指针')
+        body.addWidget(self.operation_choices)
         self.preview_fields = ResponsiveFields()
         self.surfaces = (CursorPreviewSurface('浅色背景','#f6f8fc','#1e2b38'),
                          CursorPreviewSurface('深色背景','#252e39','#edf2f7'))
@@ -177,6 +137,7 @@ class CursorStylePanel(QWidget):
         body.addWidget(self.status)
 
         self.choices.currentIndexChanged.connect(self.preview_choice)
+        self.operation_choices.currentIndexChanged.connect(self.preview_operation)
         self.size_field.valueChanged.connect(self.preview_size)
         self.size_control.slider.sliderReleased.connect(self.apply_size)
         self.service.size_changed.connect(self.show_size)
@@ -247,7 +208,7 @@ class CursorStylePanel(QWidget):
         # never reopens the archive or retains the rest of the animation.
         self.preview_frames = []
         self.preview_scale = None
-        self.preview_canvas = cursor_canvas(style.name if style else None,files.get('pack.ini',b''))
+        self.preview_canvas = BASE_SIZE
         for index, (role, name) in enumerate(PREVIEW_ROLES):
             file = mapping.get(role, '')
             effect = RAINBOW_PREVIEWS.get(role) if style and style.name in GROKBOT_CURSORS else None
@@ -255,6 +216,28 @@ class CursorStylePanel(QWidget):
             kind = effect or ('动态指针' if file.lower().endswith('.ani') else '')
             for icons in self.previews:
                 icons[index].setToolTip(f'{name} · {kind}' if kind else name)
+        selected = self.operation_choices.currentData()
+        self.operation_frames = {role: preview_frame(files[operation_file(role)]) for role in OPERATIONS
+                                 if style and style.name in GROKBOT_CURSORS and operation_file(role) in files}
+        with QSignalBlocker(self.operation_choices):
+            self.operation_choices.clear()
+            for role in self.operation_frames:
+                self.operation_choices.addItem(f'{OPERATIONS[role][0]} · {role}',role)
+            if selected in self.operation_frames:
+                self.operation_choices.setCurrentIndex(self.operation_choices.findData(selected))
+        self.operation_choices.setVisible(bool(self.operation_frames))
+        self.preview_operation()
+
+    def preview_operation(self):
+        role = self.operation_choices.currentData()
+        for surface in self.surfaces:
+            surface.tiles[-1].setVisible(bool(role))
+            surface.operation_caption.setText(OPERATIONS[role][0] if role else '')
+            surface.icons[-1].setToolTip(self.operation_choices.currentText())
+            if not role:
+                surface.icons[-1].clear()
+                surface.icons[-1].unsetCursor()
+        self.preview_scale = None
         self.resize_previews()
 
     def resize_previews(self):
@@ -263,11 +246,18 @@ class CursorStylePanel(QWidget):
         if self.preview_scale == (pixels,ratio):
             return
         self.preview_scale = (pixels,ratio)
-        for index, frame in enumerate(self.preview_frames):
-            pixmap = QPixmap.fromImage(pointer_image(frame,pixels))
+        frames = self.preview_frames.copy()
+        role = self.operation_choices.currentData()
+        if role:
+            frames.append(self.operation_frames[role])
+        for index, frame in enumerate(frames):
+            image, hot = frame_image(frame,pixels)
+            pixmap = QPixmap.fromImage(image)
             pixmap.setDevicePixelRatio(ratio)
             for icons in self.previews:
                 icons[index].setPixmap(pixmap)
+                if index == len(PREVIEW_ROLES) and not pixmap.isNull():
+                    icons[index].setCursor(QCursor(pixmap,round(hot.x()/ratio),round(hot.y()/ratio)))
         for surface in self.surfaces:
             surface.arrange()
         self.preview_fields.arrange()

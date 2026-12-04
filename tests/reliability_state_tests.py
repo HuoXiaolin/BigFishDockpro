@@ -214,7 +214,7 @@ def check_taskbar_shell_recovery(checks):
         with patch('taskbar_xaml.shell_snapshot',return_value=None) as shell, \
              patch('taskbar_xaml.monotonic',return_value=10) as clock, \
              patch('taskbar_xaml.allowed',return_value=True) as allowed, \
-             patch('taskbar_xaml.request_refresh',side_effect=[False,True,True,True,True,True]) as refresh, \
+             patch('taskbar_xaml.worker_ready',side_effect=[False,True,True,True,True,True]) as refresh, \
              patch('taskbar_xaml.resident_program',return_value=None), \
              patch.object(backend.process,'state',side_effect=lambda:state[0]), \
              patch.object(backend.process,'processId',return_value=901), \
@@ -253,7 +253,7 @@ def check_taskbar_shell_recovery(checks):
                 connect()
                 assert backend.refresh_timer.isActive() and not complete.call_args.args[1]
                 connect()
-                refresh.assert_called_with(backend.program, 901)
+                refresh.assert_called_with(backend.program, 901, rediscover=False)
                 assert complete.call_args.args[1] and not backend.refresh_timer.isActive()
                 # Reload and refresh the same process after the visual tree is replaced.
                 shell.return_value=(10, 50, (102,))
@@ -261,6 +261,7 @@ def check_taskbar_shell_recovery(checks):
                 assert backend.apply_timer.isActive()
                 apply()
                 connect()
+                refresh.assert_called_with(backend.program, 901, rediscover=True)
                 assert refresh.call_count==3 and starts.call_count==1
                 # Saving another mode during recovery uses the most recent config.
                 state[0]=QProcess.NotRunning;backend.finished(1,QProcess.CrashExit)
@@ -287,6 +288,7 @@ def check_taskbar_shell_recovery(checks):
                 assert backend.apply_timer.isActive()
                 apply()
                 connect()
+                refresh.assert_called_with(backend.program, 901, rediscover=False)
                 assert refresh.call_count==5 and starts.call_count==2
                 dock.cfg['taskbar_mode']='system'
                 with patch.object(backend.process,'terminate',side_effect=stop):
@@ -308,6 +310,109 @@ def check_taskbar_shell_recovery(checks):
                 state[0]=QProcess.NotRunning
                 backend.close()
     checks.append('Taskbar: late XAML on the same HWND, classic fallback, late worker, failed launch, pid/child rebuilding, latest mode and cancelled Windows logoff use bounded recovery without a second live backend.')
+
+
+def check_taskbar_explorer_protection(checks):
+    from resource_taskbar import Placement
+    from taskbar_xaml import EXPLORER_RESTARTS, PENDING_FLYOUTS, XamlTaskbar, shell_snapshot, worker_ready
+    dock = QObject()
+    dock.cfg = dict(taskbar_mode='clear', taskbar_color='#85c6ed', taskbar_opacity=32, taskbar_blur=12)
+    with tempfile.TemporaryDirectory(prefix='bfp-explorer-recovery-') as directory:
+        backend = XamlTaskbar(dock, Path(directory), Mock(), Mock())
+        backend.monitor_shell = True
+        with patch('taskbar_xaml.shell_snapshot') as shell, patch('taskbar_xaml.monotonic') as clock, \
+                patch('taskbar_xaml.worker_ready', return_value=True) as ready, \
+                patch.object(backend.process, 'state', return_value=QProcess.Running), \
+                patch.object(backend, 'write', wraps=backend.write) as write:
+            def observe(at, value):
+                clock.return_value, shell.return_value = at, value
+                backend.shell_changed()
+
+            backend.active = backend.desired = dict(dock.cfg)
+            observe(0, (10, 100, (1,)))
+            backend.apply_desired()
+            write.assert_called_once()
+            backend.refresh_backend()
+            assert not ready.call_args.kwargs['rediscover']
+            observe(1, None)
+            backend.sync()
+            backend.apply_desired()
+            backend.refresh_backend()
+            assert write.call_count == 1 and ready.call_count == 1
+            observe(3, (10, 100, (2,)))
+            backend.apply_desired()
+            with patch.object(backend, 'applied_status', side_effect=[PENDING_FLYOUTS, '', '']):
+                backend.refresh_backend()
+                backend.refresh_backend()
+            assert [item.kwargs['rediscover'] for item in ready.call_args_list] == [False, True, False]
+            # HWND/XAML changes and an unavailable shell never count as PID restarts.
+            observe(4, (11, 100, (3,)))
+            observe(5, (11, 101, (3,)))
+            observe(34, None)
+            observe(35, (11, 102, (4,)))
+            assert not backend.recovery_pause
+            backend.apply_desired()
+            backend.refresh_backend()
+            assert not ready.call_args.kwargs['rediscover'] and write.call_count == 1
+            observe(50, None)
+            observe(60, (11, 103, ()))
+            assert backend.recovery_pause == EXPLORER_RESTARTS
+            backend.sync()
+            backend.shell_changed()
+            backend.apply_desired()
+            backend.refresh_backend()
+            assert not any(timer.isActive() for timer in (backend.apply_timer, backend.shell_timer, backend.refresh_timer))
+            assert write.call_count == 1 and not backend.confirmed(dock.cfg)
+            backend.finished(1, QProcess.NormalExit)
+            assert backend.recovery_pause == EXPLORER_RESTARTS
+            shell.return_value = (11, 103, (5,))
+            backend.sync(force=True)
+            assert not backend.recovery_pause and backend.shell_timer.isActive() and backend.last_restart is None
+        backend.close()
+    checks.append('Explorer recovery: two distinct taskbar-owner PID changes under 30s pause the backend across missing windows; a single restart, exactly 30s, and same-PID XAML changes are distinguished. Ready checks send at most one rediscovery per changed tree.')
+
+    user = Mock()
+    user.FindWindowW.return_value = 12
+    user.GetForegroundWindow.return_value = 51
+    foreground_class = 'CabinetWClass'
+    def class_name(hwnd, buffer, size):
+        buffer.value = foreground_class
+        return len(buffer.value)
+    user.GetClassNameW.side_effect = class_name
+    user.IsHungAppWindow.side_effect = lambda hwnd: hwnd == 51
+    with patch('taskbar_xaml.user32', return_value=user), patch('taskbar_xaml.window_pid', return_value=90):
+        assert shell_snapshot() is None
+        user.EnumChildWindows.assert_not_called()
+        # Pause layout queries too, retaining the last known free slot.
+        placement = SimpleNamespace(closed=False, probe_epoch=0, process=None, slot=object(), checked=True,
+                                    capsule=False, proposal=False, pending_bar=None, fullscreen=False)
+        placement.accept_probe = lambda *args: Placement.accept_probe(placement, *args)
+        previous = placement.slot
+        with patch('probe_lifecycle.start') as start_probe:
+            Placement.query(placement, {'hwnd':12}, 0.5)
+            start_probe.assert_not_called()
+        assert placement.slot is previous and not placement.checked
+        user.IsHungAppWindow.side_effect = lambda hwnd: hwnd == 12
+        assert shell_snapshot() is None
+        user.EnumChildWindows.assert_not_called()
+        foreground_class = 'Ghost'
+        user.FindWindowExW.side_effect = lambda _, after, cls, title: 62 if not after and cls == 'CabinetWClass' else None
+        user.IsHungAppWindow.side_effect = lambda hwnd: hwnd in (51, 62)
+        assert shell_snapshot() is None
+        user.EnumChildWindows.assert_not_called()
+        user.IsHungAppWindow.side_effect = lambda hwnd: hwnd == 51
+        assert shell_snapshot() == (12, 90, ())
+        user.EnumChildWindows.assert_called_once()
+        user.EnumChildWindows.reset_mock()
+        user.IsHungAppWindow.side_effect = lambda hwnd: False
+        assert shell_snapshot() == (12, 90, ())
+        user.EnumChildWindows.assert_called_once()
+        assert worker_ready(Path(directory), 90)
+        assert not worker_ready(Path(directory), 99, rediscover=True)
+        user.PostMessageW.assert_not_called()
+        assert worker_ready(Path(directory), 90, rediscover=True)
+        user.PostMessageW.assert_called_once()
+    checks.append('Unresponsive File Explorer or taskbar defers XAML enumeration and UI Automation placement queries, keeps the verified slot, and resumes on response. Passive worker checks never post TaskbarCreated.')
 
 
 def check_taskbar_effect_status(runtime, checks):
@@ -400,10 +505,26 @@ def check_taskbar_effect_status(runtime, checks):
                     assert not component.retry()
                     assert '未能启动' in component.error
                 assert component.retry() and not component.error
+                # An explicit worker exit is preserved across settings, quick
+                # status reconciliation and cancelled logoff, including with
+                # a queued change. Only the user retries or turns the effect off.
+                backend.pending = effect_settings(dock.cfg)
+                finish(1, QProcess.NormalExit)
+                assert '暂停自动重试' in component.error and backend.pending is None
+                before = starts.call_count
+                resident.return_value = backend.program
+                component.reconcile_status()
+                assert component.error
+                dock.cfg['taskbar_mode'] = 'acrylic'
+                assert not component.sync()
+                component.resume_session()
+                assert starts.call_count == before and backend.recovery_pause
+                resident.return_value = None
+                assert component.retry() and starts.call_count == before + 1
+                finish(1, QProcess.NormalExit)
                 dock.cfg['taskbar_mode'] = 'system'
                 component.sync()
-                finish()
-                assert popup.tiles['taskbar'].value == '跟随系统' and not component.error
+                assert popup.tiles['taskbar'].value == '跟随系统' and not component.error and not backend.recovery_pause
                 with patch('shell_appearance.system_appearance',return_value=(True,True)):
                     dock.cfg.update(shell_notifications_enabled=True,shell_notifications_tray_overflow=True,
                                     shell_notifications_taskbar_menu=True,shell_notifications_text_mode='white',
@@ -510,5 +631,6 @@ def run(api, runtime, main, app, output, checks):
     check_update_generation(app)
     check_taskbar_retries()
     check_taskbar_shell_recovery(checks)
+    check_taskbar_explorer_protection(checks)
     check_taskbar_effect_status(runtime, checks)
     checks.append('configuration recovery: bounded last-good/damaged copies, corrupted/unreadable source protection, explicit recovery and atomic failure; update source generations discard stale success/error and serialize rechecks; taskbar write failure/exit retry and text-only cache via fake process; no system settings or network changed')

@@ -33,7 +33,9 @@ class GroupTree(QTreeWidget):
         identities=[item.data(0,ROLE) for item in self.dialog.card_items() if item.isSelected()]
         if not identities:return
         mime=QMimeData();mime.setData(MIME,json.dumps(identities).encode('utf-8'))
-        drag=QDrag(self);drag.setMimeData(mime);drag.exec_(Qt.MoveAction)
+        from dock_operation_cursors import execute_drag
+        drag=QDrag(self);drag.setMimeData(mime)
+        execute_drag(drag, Qt.MoveAction)
 
     def valid_drag(self,event):
         return event.source() is self and event.mimeData().hasFormat(MIME)

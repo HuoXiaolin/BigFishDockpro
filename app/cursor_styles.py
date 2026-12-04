@@ -120,9 +120,9 @@ def manifest_files(folder):
 def cursor_canvas(name, manifest):
     if name in GROKBOT_CURSORS:
         lines = manifest.splitlines()
-        # Read the installed generation as well, so an active 96 px scheme
-        # migrates to the compact size at the user's existing percentage.
-        for size in (GROKBOT_CURSOR_BASE, 96):
+        # Older releases changed Windows' global magnification to fit their
+        # artwork. Decode their baseline once when replacing a managed scheme.
+        for size in (GROKBOT_CURSOR_BASE, 48, 96):
             if f'canvas={size}'.encode() in lines:
                 return size
     return BASE_SIZE
@@ -249,8 +249,10 @@ class CursorStyles(QObject):
     def set_size_percent(self, percent):
         if type(percent) is not int or not SCALE_RANGE[0] <= percent <= SCALE_RANGE[1]:
             raise ValueError('指针整体尺寸须在 50% 至 150% 之间。')
+        if self._installed_canvas(self.system.read()) != BASE_SIZE:
+            self.migrate_grokbot()
         previous = self.system.base_size()
-        self.system.set_base_size(scale_pixels(percent, self._installed_canvas(self.system.read())))
+        self.system.set_base_size(scale_pixels(percent))
         try:
             if self.save and self.save(dict(self.preferences, cursor_size_percent=percent)) is False:
                 raise OSError('指针尺寸配置保存失败。')
@@ -349,22 +351,25 @@ class CursorStyles(QObject):
 
     def apply(self, style, *, active=None):
         previous = self.system.read() if active is None else active
-        name, paths, canvas = None, {}, BASE_SIZE
+        name, paths = None, {}
         if style is not None:
             name, mapping, files = read_pack(style.source)
+            if name in GROKBOT_CURSORS and cursor_canvas(name, files.get('pack.ini',b'')) != BASE_SIZE:
+                # An older source directory may still be offered for import.
+                # Mark the installed copy with the baseline it now uses.
+                files['pack.ini'] = re.sub(rb'(?m)^canvas=(?:48|96)(?=\r?$)', b'canvas=32', files['pack.ini'])
             local_grokbot = name in GROKBOT_CURSORS and style.source.parent.parent == self.local
             section = 'bundled' if style.source.suffix == '.xz' or local_grokbot else 'imported'
             _, paths = self._store(mapping, files, section)
-            canvas = cursor_canvas(name, files.get('pack.ini', b''))
             if (active and active.get('', ('',))[0] == name and
                     all(active.get(role, ('',))[0] == str(path) for role, path in paths.items())):
                 return style.title
         old_canvas = self._installed_canvas(previous)
         pixels = None
-        if old_canvas != canvas:
+        if old_canvas != BASE_SIZE:
             percent = self._size_percent(self.system.base_size(), old_canvas)
             if SCALE_RANGE[0] <= percent <= SCALE_RANGE[1]:
-                pixels = scale_pixels(percent, canvas)
+                pixels = scale_pixels(percent)
         self.system.apply(name, paths, base_pixels=pixels)
         self.changed.emit()
         return style.title if style else '系统默认'

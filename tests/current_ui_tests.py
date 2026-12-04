@@ -479,6 +479,8 @@ def run(output):
         check_fps_recovery(app,checks)
         from resource_telemetry_tests import run as check_resource_telemetry
         check_resource_telemetry(checks)
+        from native_allocation_tests import run as check_native_allocations
+        check_native_allocations(output,checks)
         from resource_upgrade_tests import run as check_resource_upgrade
         check_resource_upgrade(api,runtime,root.name,app,output,checks)
         from flash_capsule_tests import run as check_flash_capsule

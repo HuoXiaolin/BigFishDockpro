@@ -267,14 +267,19 @@ class Placement(QObject):
         if self.target and not self.proposal and not self.shell_missing and not self.suppressed():self.query(self.target,self.ratio)
     def query(self,bar,ratio):
         from probe_lifecycle import allowed, start as start_probe
+        from taskbar_xaml import explorer_unresponsive
         if self.closed or not allowed():return
         epoch=self.probe_epoch
         request=(bar,ratio,epoch)
         if self.process is not None:
             self.waiting=request if request != self.request else None
             return
+        if explorer_unresponsive(bar['hwnd']):
+            self.accept_probe(bar,ratio,None)
+            return
         self.request=request
         process=QProcess(self);self.process=process
+        process.setStandardErrorFile(QProcess.nullDevice())
         deadline=QTimer(process);deadline.setSingleShot(True);deadline.setInterval(4000);deadline.timeout.connect(process.kill)
         def finish(ok):
             if process is not self.process:return

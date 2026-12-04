@@ -9,9 +9,8 @@ from PyQt5.QtWidgets import (QWidget,QLabel,QToolButton,QFrame,QScrollArea,
     QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QLayout,QApplication,QSizePolicy,QToolTip)
 from ui_style import AlignedMenu
 from screen_layout import screen_records,valid_record,capture,project
-from fold_options import geometry as fold_geometry
 from resource_options import (COMPACT_STATUS,DESKTOP_COMPONENTS,FAN_METRICS,HALO_SPEEDS,METRICS,MONITOR_DEVICES,OPEN_PAGES,RUNNER_SLOT,SENSOR_UNITS,
-                              background,component_available,component_location,page_columns)
+                              background,ball_diameter,component_available,component_location,page_columns)
 from flash_view import palette_for,icon
 from resource_labels import readout_label
 
@@ -1162,9 +1161,10 @@ class ResourceWindow(Foldable,ResourceContentHost):
         if compact:
             kind=self.fold_shape()
             if kind=='ball':
-                rect=QRect(*fold_geometry(list(rect.getRect()),{'style':'ball','ratio':80},38))
                 area=(QApplication.screenAt(rect.center()) or QApplication.primaryScreen()).availableGeometry()
-                rect.setWidth(min(area.width(),rect.width()+self.ball_extra(min(area.width(),cfg['resource_compact_width']),rect.height())))
+                side=min(ball_diameter(cfg),area.width(),area.height())
+                rect=QRect(rect.x()+round((rect.width()-side)/2),rect.y(),side,side)
+                rect.setWidth(min(area.width(),side+self.ball_extra(min(area.width(),cfg['resource_compact_width']),side)))
             else:
                 center=rect.x()+rect.width()/2;screen=QApplication.screenAt(rect.center()) or QApplication.primaryScreen();area=screen.availableGeometry()
                 from resource_compact import natural_width,notice_width
@@ -1176,6 +1176,12 @@ class ResourceWindow(Foldable,ResourceContentHost):
         from resource_liquid import attached
         area=(QApplication.screenAt(rect.center()) or QApplication.primaryScreen()).availableGeometry()
         edge = cfg['resource_edge'] if self.liquid.edge_snap else 'free'
+        reveal=getattr(self,'edge_reveal',None)
+        side=getattr(reveal,'ball_host_size',0)
+        if compact and side:
+            center=rect.center()
+            rect.setSize(QSize(max(rect.width(),side),max(rect.height(),side)))
+            rect.moveCenter(center)
         return attached(rect,area,edge)
 
     def fold_shape(self):
@@ -1184,11 +1190,11 @@ class ResourceWindow(Foldable,ResourceContentHost):
         if self.compact_notice and self.service.cfg['resource_fold']=='ball' and self.taskbar_slot() is None:return 'pill'
         return self.service.cfg['resource_fold']
 
-    def ball_extra(self,limit,height=38):
+    def ball_extra(self,limit,height):
         from capsule_order import has_component_order
         if has_component_order(self.service.cfg):
             from capsule_order_layout import ball_layout
-            return max(0,ball_layout(self,limit,height,scale=1.)[1]-min(38,height,limit))
+            return max(0,ball_layout(self,limit,height,scale=1.)[1]-min(height,limit))
         from resource_compact import ball_details
         return ball_details(self,limit,height,scale=1.)[2]+(RUNNER_SLOT if self.service.cfg['resource_runner_enabled'] else 0)
 
@@ -1201,7 +1207,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
             return
         placement=self.ensure_taskbar_placement()
         placement.restore()
-        size=(cfg['resource_fold'],cfg['resource_compact_width'],cfg['resource_compact_height'],cfg['resource_runner_enabled'])
+        size=(cfg['resource_fold'],cfg['resource_compact_width'],cfg['resource_compact_height'],ball_diameter(cfg),cfg['resource_runner_enabled'])
         if self.taskbar_size is not None and self.taskbar_size!=size:placement.schedule_check()
         self.taskbar_size=size
 
@@ -1221,7 +1227,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         vertical=rect.height()>rect.width()
         if cfg['resource_fold']=='ball' or vertical:
             thickness=rect.width() if vertical else rect.height()
-            diameter=min(thickness-4,38 if cfg['resource_fold']=='ball' else cfg['resource_compact_height'])
+            diameter=max(1,min(thickness-4,ball_diameter(cfg) if cfg['resource_fold']=='ball' else cfg['resource_compact_height']))
             notice=self.ball_notice()
             if notice and not vertical:
                 from resource_compact import notice_width
@@ -1235,7 +1241,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         if compact:
             if vertical or cfg['resource_fold']=='ball':
                 width=min(slot.width(),self.taskbar_width(self.taskbar_placement.slot_bar))
-                height=min(width,slot.height(),38 if cfg['resource_fold']=='ball' else cfg['resource_compact_height'])
+                height=min(width,slot.height(),ball_diameter(cfg) if cfg['resource_fold']=='ball' else cfg['resource_compact_height'],max(1,(bar.width() if vertical else bar.height())-4))
                 if vertical:width=height
             else:
                 from resource_compact import natural_width
@@ -1458,7 +1464,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
             if runner:
                 from resource_runner import animal_slot
                 rect.setRight(animal_slot(self).left()-1)
-            diameter=round(38/scale)
+            diameter=min(round(ball_diameter(cfg)/scale),size.height())
             if self.fold_shape()=='ball' and rect.width()>diameter:
                 from resource_compact import ball_details,paint_badges
                 cells,badges,_=ball_details(self,size.width())
@@ -1473,7 +1479,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 paint_quota_ring(p,ring_rect,reading,c['light'])
                 self.compact_ai_hits=[(window_rect(self,ring_rect),reading)]
             if cfg['resource_face']:
-                self.liquid.paint_face(p,rect.center(),min(rect.width(),max(12,rect.width()*scale-10)))
+                from resource_compact import compact_face_width
+                self.liquid.paint_face(p,rect.center(),compact_face_width(cfg,min(self.height(),self.width())))
             else:
                 q=rect.center();p.setPen(QPen(QColor(metric_colors(self.service)['cpu']),2,Qt.SolidLine,Qt.RoundCap))
                 for n,h in enumerate((7,14,10)):p.drawLine(QPointF(q.x()-5+5*n,q.y()+6),QPointF(q.x()-5+5*n,q.y()+6-h))

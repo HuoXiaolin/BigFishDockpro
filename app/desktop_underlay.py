@@ -56,10 +56,23 @@ def _exposed_colors(hwnd, frame, points):
     return [(p, color) for p, color in zip(exposed, _colors(None, exposed)) if color is not None]
 
 
-def _window_colors(hwnd, frame, rect, points, flags):
+def _nearest_colors(exposed, points):
+    return [min(exposed,key=lambda item:(x-item[0][0])**2+(y-item[0][1])**2)[1] for x,y in points]
+
+
+def _window_colors(hwnd, frame, rect, points, flags, name):
     local = [(x-rect.left, y-rect.top) for x, y in points]
-    from window_readback import rendered_colors
     compositor = flags & 0x00200000  # WS_EX_NOREDIRECTIONBITMAP
+    if name.startswith('Chrome_WidgetWin_'):
+        # Chromium owns its GPU swap chain. A periodic WM_PRINT/PW_RENDERFULLCONTENT
+        # request to Chrome, Edge or Electron can stall or blank their front end.
+        exposed = _exposed_colors(hwnd,frame,points)
+        if exposed:
+            return _nearest_colors(exposed,points),'同一应用邻近的可见像素'
+        if compositor:
+            return [None]*len(points),'合成窗口无可见采样点'
+        return _colors(hwnd,local),'窗口设备上下文'
+    from window_readback import rendered_colors
     if compositor:
         rendered = rendered_colors(hwnd,rect,local)
         if rendered:
@@ -83,10 +96,7 @@ def _window_colors(hwnd, frame, rect, points, flags):
                     rendered = rendered_colors(hwnd,rect,local)
                     if rendered:
                         return rendered,'应用渲染读回'
-                def nearest(point):
-                    x, y = point
-                    return min(exposed, key=lambda item:(x-item[0][0])**2+(y-item[0][1])**2)[1]
-                return [nearest(p) for p in points],'同一应用邻近的可见像素'
+                return _nearest_colors(exposed,points),'同一应用邻近的可见像素'
     return colors,'窗口设备上下文'
 
 
@@ -138,15 +148,15 @@ def exposed_wallpaper_samples(window,local_rect):
     return tuple(min(samples,key=lambda s:(s[0][0]-x)**2+(s[0][1]-y)**2)[1] for x,y in points)
 
 
-def window_samples(window, local_rect, *, sources=None):
+def window_samples(window, local_rect, *, sources=None, unreadable=None):
     """Return a 16 by 8 grid. Empty cells belong to the wallpaper or are unavailable."""
     grid = _sample_grid(window,local_rect)
     if not grid:
         return None
-    return underlay_samples(*grid,sources=sources)
+    return underlay_samples(*grid,sources=sources,unreadable=unreadable)
 
 
-def underlay_samples(hwnd, frame, points, *, sources=None):
+def underlay_samples(hwnd, frame, points, *, sources=None, unreadable=None):
     """Sample the windows beneath a native frame at the supplied physical points."""
     from PyQt5.QtWidgets import QWidget
     user = _user()
@@ -187,9 +197,11 @@ def underlay_samples(hwnd, frame, points, *, sources=None):
             if user.GetWindowDisplayAffinity(current,C.byref(affinity)) and affinity.value:
                 method='窗口启用显示保护'
             else:
-                colors,method = _window_colors(current,frame,rect,[points[i] for i in inside],flags)
+                colors,method = _window_colors(current,frame,rect,[points[i] for i in inside],flags,name)
                 for i,color in zip(inside,colors):
                     result[i] = color
+                if unreadable is not None and name.startswith('Chrome_WidgetWin_'):
+                    unreadable.update(i for i in inside if result[i] is None)
         if sources is not None:
             pid=W.DWORD()
             user.GetWindowThreadProcessId(current,C.byref(pid))

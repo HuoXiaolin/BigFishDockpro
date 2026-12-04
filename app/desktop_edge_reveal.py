@@ -40,7 +40,7 @@ class EdgeLight(QWidget):
         rect=QRectF(self.rect());horizontal=self.width()>self.height()
         if self.property('ball'):
             from capsule_glass import CapsuleGlass
-            from resource_compact import paint_halo
+            from resource_compact import compact_face_width,paint_halo
             from window_backdrop import component_backdrop
             p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
             if self.glass is None:self.glass=CapsuleGlass()
@@ -61,7 +61,7 @@ class EdgeLight(QWidget):
             if cfg['resource_face']:
                 p.translate(-self.pos())
                 p.scale(zoom,zoom)
-                owner.liquid.paint_face(p,(rect.center()+self.pos())/zoom,min(rect.width()*.64,rect.width()/zoom))
+                owner.liquid.paint_face(p,(rect.center()+self.pos())/zoom,compact_face_width(cfg,self.height()))
             else:
                 p.setPen(Qt.NoPen);p.setBrush(accent)
                 radius=rect.width()*.14*zoom
@@ -82,6 +82,8 @@ class EdgeReveal(QObject):
         self.enabled=False;self.edge='free';self.fraction=1.;self.target=1.
         self.edge_enabled=False;self.app_mode='off';self.over_app=False;self.hidden_shape='light';self.previous_fold=_UNCHANGED
         self.light=None;self.peek_until=0.;self.manual_hover=False;self.notice=None;self.as_pill=False
+        self.ball_host_size=0
+        self.covers_all_probes=False
         self.hovered_strip=None
         self.wait_for_hover_leave=False
         self.idle=QTimer(self);self.idle.setSingleShot(True);self.idle.timeout.connect(self.settle)
@@ -92,7 +94,11 @@ class EdgeReveal(QObject):
         window.installEventFilter(self)
 
     def configure(self,enabled,app_mode='off'):
-        if (enabled,app_mode)==(self.edge_enabled,self.app_mode):return
+        if (enabled,app_mode)==(self.edge_enabled,self.app_mode):
+            if self.app_mode!='off':self.watch_application()
+            if self.ball_host_size and self.marker_diameter()!=self.ball_host_size:
+                self.set_fraction(self.fraction)
+            return
         self.edge_enabled=enabled;self.app_mode=app_mode
         self.enabled=enabled or app_mode!='off'
         if self.app_mode=='off':self.over_app=False
@@ -110,31 +116,50 @@ class EdgeReveal(QObject):
 
     def check_application(self):
         from ctypes.wintypes import POINT
-        from window_layers import application_under,client_frame,is_topmost
+        from window_layers import application_under,client_frame,dragging_window,effective_top,is_topmost
         w=self.window
         if self.wait_for_hover_leave and not w.geometry().contains(QCursor.pos()):
             self.wait_for_hover_leave=False
-        if w.press is not None or w.liquid.landing or getattr(w,'_fold_surface',None):return
+        if w.press is not None:
+            if dragging_window(int(w.winId())):return
+            w.cancel_pointer_gesture()
+        if w.liquid.landing or getattr(w,'_fold_surface',None):return
         covered=None
         if self.app_mode!='off' and w.isVisible() and not w.isMinimized() and w.taskbar_slot() is None:
             hwnd=int(w.winId())
+            if not is_topmost(hwnd) and effective_top(w.service.cfg,w.service.cfg['resource_layer']=='top'):
+                w.layer()
             if is_topmost(hwnd):
                 frame=client_frame(hwnd)
                 if not frame:return
                 x,y,width,height=frame
-                middle=w.rect().center()
+                footprint=w.rect()
                 if not w.service.compact:
                     shared=w.geometry().intersected(w.floating_rect(True))
-                    if not shared.isEmpty():middle=w.mapFromGlobal(shared.center())
-                covered=application_under(hwnd,POINT(x+round((middle.x()+.5)*width/w.width()),y+round((middle.y()+.5)*height/w.height())))
+                    if not shared.isEmpty():footprint=QRect(w.mapFromGlobal(shared.topLeft()),shared.size())
+                middle=footprint.center()
+                inset=min(footprint.height()//2,footprint.width()//2)
+                probes=(middle.x(),footprint.left()+inset,footprint.right()-inset)
+                probe_y=y+round((middle.y()+.5)*height/w.height())
+                hits=[application_under(hwnd,POINT(x+round((px+.5)*width/w.width()),probe_y))
+                      for px in dict.fromkeys(probes)]
+                self.covers_all_probes=all(hits)
+                covered=any(hits)
         active=bool(covered)
-        if active==self.over_app:return
+        if active==self.over_app:
+            # Leave/Release can go to the newly focused app. The coverage poll
+            # must also finish a reveal whose single-shot idle timer has ended.
+            if active and self.target==1. and not self.idle.isActive():
+                if not self.visible_at_cursor():
+                    self.manual_hover=False;self.hovered_strip=None
+                self.settle()
+            return
         self.over_app=active
         self.runtime.click_policy.apply(w)
         if covered is False:
             self.return_to_desktop()
         else:
-            self.wait_for_hover_leave=False
+            self.wait_for_hover_leave=bool(active and w.service.compact and self.visible_at_cursor())
             self.settle()
 
     def return_to_desktop(self):
@@ -215,12 +240,13 @@ class EdgeReveal(QObject):
             self.edge=edge
             if self.fraction<1.:self.set_fraction(self.fraction)
         settings_dialog = w.service.options_dialog if self.capsule else None
-        if popup_blocks_folding(settings_dialog) or QApplication.mouseButtons():
+        from window_layers import dragging_window
+        if popup_blocks_folding(settings_dialog) or dragging_window(int(w.winId())):
             self.idle.start(650);return
         automatic_peek=bool(self.peek_until)
         self.peek_until=0.
         interactive=not self.over_app or self.runtime.click_policy.accepts_input(w)
-        if interactive and self.visible_at_cursor() and (self.manual_hover or self.fraction>=1. and not automatic_peek):
+        if interactive and not self.wait_for_hover_leave and self.visible_at_cursor() and (self.manual_hover or self.fraction>=1. and not automatic_peek):
             self.manual_hover=True;return
         if self.capsule and not w.service.compact:
             if self.over_app and self.previous_fold is _UNCHANGED:self.previous_fold=w.service.auto_compact
@@ -241,6 +267,25 @@ class EdgeReveal(QObject):
         mask=self.window.mask()
         return self.window.rect().contains(point) if mask.isEmpty() else mask.contains(point)
 
+    def approach_point(self,probe):
+        """Nearest visible portion of the capsule, in native screen coordinates."""
+        from ctypes.wintypes import POINT
+        from window_layers import client_frame
+        w=self.window
+        frame=client_frame(int(w.winId()))
+        if not frame:return None
+        x,y,width,height=frame
+        mask=w.mask()
+        area=w.rect() if mask.isEmpty() else mask.boundingRect()
+        local=area.center()
+        if probe is not None:
+            px=(probe.x-x)*w.width()//width
+            py=(probe.y-y)*w.height()//height
+            local.setX(max(area.left(),min(area.right(),px)))
+            local.setY(max(area.top(),min(area.bottom(),py)))
+            if not mask.isEmpty() and not mask.contains(local):local=area.center()
+        return POINT(x+int((local.x()+.5)*width/w.width()),y+int((local.y()+.5)*height/w.height()))
+
     def notify(self,notice=None):
         if not self.capsule or not self.enabled or self.hiding_position()=='free':return
         w=self.window
@@ -256,7 +301,7 @@ class EdgeReveal(QObject):
         return True
 
     def move_to(self,value):
-        if self.target==value:return
+        if self.target==value and (self.fraction==value or self.animation.state()==self.animation.Running):return
         self.target=value;self.animation.stop()
         if self.capsule and value==0.:
             self.window.resize_edges.sync()
@@ -265,10 +310,14 @@ class EdgeReveal(QObject):
             self.animation.setStartValue(self.fraction);self.animation.setEndValue(value);self.animation.start()
         else:self.set_fraction(value)
 
+    def marker_diameter(self):
+        from resource_options import ball_diameter
+        return ball_diameter(self.window.service.cfg)
+
     def light_rect(self):
         rect=self.window.rect();vertical=self.edge in ('left','right')
         if self.hidden_shape=='ball':
-            side=min(38,rect.width(),rect.height())
+            side=min(self.marker_diameter(),rect.width(),rect.height())
             ball=QRect(0,0,side,side);ball.moveCenter(rect.center())
             if self.edge=='left':ball.moveLeft(0)
             elif self.edge=='right':ball.moveRight(rect.right())
@@ -284,6 +333,12 @@ class EdgeReveal(QObject):
 
     def set_fraction(self,value):
         self.fraction=float(value);w=self.window
+        side=self.marker_diameter() if self.capsule and self.hidden_shape=='ball' and value<1. else 0
+        if side!=self.ball_host_size:
+            resize_host=max(side,self.ball_host_size)>min(w.width(),w.service.cfg['resource_compact_height'])
+            self.ball_host_size=side
+            if resize_host and w.isVisible() and w.service.compact:
+                w.reposition()
         if value>=1.:
             if self.light:
                 self.light.hide();w.clearMask()
@@ -318,7 +373,7 @@ class EdgeReveal(QObject):
             if self.fraction<1.:self.set_fraction(self.fraction)
             # Live compact width may change while peeking. Keep its original deadline.
             if not self.idle.isActive():self.idle.start(650)
-        elif kind==QEvent.Enter and self.target==0.:
+        elif kind==QEvent.Enter and self.target==0. and not self.wait_for_hover_leave:
             if (not self.over_app or self.runtime.click_policy.accepts_input(w)) and self.visible_at_cursor():
                 if self.capsule and self.hidden_shape=='light':
                     bar=self.light_rect()

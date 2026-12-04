@@ -77,6 +77,32 @@ def check_desktop_return(w,application,stack,checks):
             cover(False)
             assert not edge.over_app and service.compact and w.detail.isHidden()
         checks.append('Returning while hover has delayed app folding also lands in the compact capsule without changing its saved preference.')
+
+        with patch.dict(cfg,motion_enabled=False,resource_fold='pill',resource_app_fold='ball',passthrough_mode='none'):
+            service.fold(True,automatic=True)
+            service.sync();cover(True)
+            assert edge.over_app and edge.visible_ball is not None
+            with patch.object(edge,'visible_at_cursor',return_value=True) as under_cursor:
+                QApplication.sendEvent(w,QEvent(QEvent.Enter))
+                assert edge.target==1. and edge.manual_hover
+                edge.idle.stop()
+                edge.check_application()
+                assert edge.target==1.
+                under_cursor.return_value=False
+                # The foreground app consumes Leave. Only the existing watch timer runs.
+                wait_for(app,lambda:edge.fraction==0. and edge.visible_ball is not None,2)
+                w.press=QPoint(2,2)
+                edge.check_application()
+                assert w.press is None
+            cover(False)
+            original=application.geometry()
+            try:
+                application.setGeometry(w.x()-60,w.y()-12,60+w.width()//4,w.height()+24)
+                cover(True)
+                assert edge.over_app and edge.visible_ball is not None
+            finally:
+                cover(False);application.setGeometry(original)
+        checks.append('A partially overlapping Windows window folds the capsule to a ball. A missed mouse-leave or release self-recovers on the coverage poll while genuine hover still holds the capsule open.')
     service.sync()
 
 

@@ -66,6 +66,13 @@ class LiquidBridge(QWidget):
 
 
 class CapsuleMotion(FaceTracker):
+    def redraw_face(self):
+        reveal=getattr(self.window,'edge_reveal',None)
+        if reveal and reveal.visible_ball is not None:
+            reveal.visible_ball.update()
+            if reveal.fraction==0.:return
+        super().redraw_face()
+
     def paint_face(self,p,center,slot=40,colors=None):
         from capsule_scale import content_scale
         super().paint_face(p,center,slot,colors,zoom=content_scale(self.window))
@@ -90,7 +97,7 @@ class CapsuleMotion(FaceTracker):
     def prepare(self):
         w=self.window;cfg=w.service.cfg
         presentation=(w.service.compact,cfg['resource_fold'],cfg['resource_compact_width'],cfg['resource_compact_height'],
-                      cfg['resource_expanded_width'],cfg['resource_expanded_height'],cfg['card_snap'],
+                      cfg.get('resource_ball_diameter',0),cfg['resource_expanded_width'],cfg['resource_expanded_height'],cfg['card_snap'],
                       cfg['resource_edge_snap'],cfg['resource_peer_snap'],cfg['resource_geometry_locked'])
         if self.presentation!=presentation:
             self.snap.stop();self.landing=False;self.presentation=presentation

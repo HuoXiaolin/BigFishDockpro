@@ -8,6 +8,41 @@ from PyQt5.QtGui import QContextMenuEvent,QMouseEvent,QImage,QPainter,QColor,QSc
 from PyQt5.QtWidgets import QApplication,QWidget
 
 
+def check_weather_startup(output,checks):
+    import json
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import Mock,patch
+    from weather_location import WeatherLocation,load_location
+
+    def address(district):
+        return dict(countryCode='CN',city='天津市',localityInfo={'administrative':[
+            dict(name='天津市',chinaAdminCode='120000'),dict(name=district,adminLevel=6)]})
+    with TemporaryDirectory(dir=output) as directory,patch('weather_location.time.monotonic') as clock:
+        clock.return_value=1000.
+        # Synthetic district centers and provider qualities, independent of the test PC.
+        session=WeatherLocation()
+        cache=Path(directory)/'weather-location.json'
+        cache.write_text(json.dumps(dict(name='天津市 · 武清区',latitude=39.38,longitude=117.04,address_version=2)),encoding='utf8')
+        coarse=dict(latitude=39.1,longitude=117.2,source='IPAddress',accuracy=12000)
+        fix=dict(latitude=39.39,longitude=117.05,source='WiFi',accuracy=110,ageSeconds=4)
+        read=Mock(side_effect=[coarse,dict(status='timeout'),fix])
+        lookup=Mock(return_value=address('武清区'))
+        def locate():return session.resolve(directory,lookup,lambda:False,read=read)
+        assert locate()==(('天津市 · 武清区',(39.38,117.04)),'approximate') and session.retry_at==1030
+        assert locate()[1]=='approximate' and read.call_count==1 and not lookup.called
+        clock.return_value=1030.
+        assert locate()[1]=='timeout' and session.retry_at==1120
+        clock.return_value=1120.
+        assert locate()==(('天津市 · 武清区',(39.39,117.05)),'ready') and not session.retry_at
+        assert load_location(directory)['latitude']==39.39
+        assert all(call.kwargs=={'refresh':True} for call in read.call_args_list)
+        # A genuinely new district replaces the old one as soon as Windows confirms it.
+        session=WeatherLocation()
+        assert session.resolve(directory,lambda _:address('河西区'),lambda:False,read=lambda **_:dict(fix,latitude=39.1,longitude=117.2))[0][0]=='天津市 · 河西区'
+    checks.append('Startup rejects a coarse district, retains the last verified district through a timeout, then replaces it on a fresh precise fix. Later confirmed moves also update the cached district.')
+
+
 def daily_picture_recovery_checks(runtime,app,output,checks):
     import json
     from daily_picture_card import DailyPictureCard
@@ -188,6 +223,7 @@ def daily_picture_wallpaper_checks(runtime,app,output,wallpapers,checks):
 
 
 def run(api,runtime,app,output,checks):
+    check_weather_startup(output,checks)
     from run_isolated_test import assert_isolated
     from desktop_panel_tests import wait_for
     assert_isolated()
@@ -479,30 +515,30 @@ def run(api,runtime,app,output,checks):
                 expected=((district_name,district_coords),'ready')
                 first=WeatherLocation()
                 assert requested(first)==requested(first)==expected
-                position.assert_called_once_with(refresh=False)
+                position.assert_called_once_with(refresh=True)
                 restarted=WeatherLocation()
                 assert requested(restarted)==requested(restarted)==expected
-                assert position.call_count==2 and len(queries)==1
+                assert position.call_count==2 and len(queries)==2
                 saved=cache.read_bytes()
                 local_date.today.return_value=now.date()+timedelta(days=1)
                 assert requested(restarted)==requested(restarted)==(expected[0],'timeout')
                 assert position.call_count==3 and cache.read_bytes()==saved
                 assert requested(restarted,refresh=True)==requested(restarted)==expected
-                assert position.call_count==4 and len(queries)==2
+                assert position.call_count==4 and len(queries)==3
                 after_move=('苏州市 · 昆山市',(31.301,121.094))
                 assert requested(restarted,refresh=True)==requested(restarted)==(after_move,'ready')
-                assert position.call_count==5 and len(queries)==3
+                assert position.call_count==5 and len(queries)==4
                 saved=cache.read_bytes()
                 assert requested(restarted,refresh=True)==(after_move,'timeout')
                 assert requested(restarted,refresh=True)==(after_move,'permission')
-                assert position.call_count==7 and len(queries)==3 and cache.read_bytes()==saved
+                assert position.call_count==7 and len(queries)==4 and cache.read_bytes()==saved
                 offline=Mock(return_value=None)
                 assert WeatherLocation().resolve(directory,city_from_position,lambda:False,read=offline)==(after_move,'unavailable')
-                offline.assert_called_once_with(refresh=False)
-                assert cache.read_bytes()==saved and len(queries)==3
+                offline.assert_called_once_with(refresh=True)
+                assert cache.read_bytes()==saved and len(queries)==4
 
                 def crossing_midnight(*,refresh):
-                    assert not refresh
+                    assert refresh
                     local_date.today.return_value=now.date()+timedelta(days=2)
                     return fixes
                 midnight=WeatherLocation()

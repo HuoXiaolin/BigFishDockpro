@@ -48,7 +48,7 @@ def run(api, runtime, app, output, checks):
                 assert w.geometry()==original and abs(weather.height()-20*percent/100)<1
                 assert abs(weather.center().x()-w.rect().center().x())<2 and w.runner_at(runner.center())
                 face=w.liquid.face_bounds
-                assert face and w.rect().contains(face) and not runner.intersects(face)
+                assert face and w.rect().contains(face) and not runner.intersects(face),(percent,runner,face,w.rect())
                 measured.append((runner.width(),face.width(),weather.width()))
                 assert image.save(str(output/f'capsule-content-{percent}.png'))
             assert all(a<b<c for a,b,c in zip(*measured)),measured

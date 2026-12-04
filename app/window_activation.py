@@ -7,6 +7,11 @@ from app_catalog import path_key
 WECHAT_EXES = {'wechat.exe', 'weixin.exe'}
 WECHAT_MAIN_CLASS = 'WeChatMainWndForPC'
 
+
+class FlashWindowInfo(ctypes.Structure):
+    _fields_ = [('size', wintypes.UINT), ('hwnd', wintypes.HWND), ('flags', wintypes.DWORD),
+                ('count', wintypes.UINT), ('timeout', wintypes.DWORD)]
+
 def activation_target(entry):
     from shortcut_mapping import map_entry
     item=map_entry(entry,validate=False)
@@ -127,10 +132,9 @@ def activate_window(hwnd):
     if popup and user.IsWindowVisible(popup):hwnd=popup
     user.BringWindowToTop(hwnd)
     if not user.SetForegroundWindow(hwnd):
-        class Flash(ctypes.Structure):
-            _fields_=[('size',wintypes.UINT),('hwnd',wintypes.HWND),('flags',wintypes.DWORD),('count',wintypes.UINT),('timeout',wintypes.DWORD)]
-        info=Flash(ctypes.sizeof(Flash),hwnd,3,3,0)
-        user.FlashWindowEx.argtypes=[ctypes.POINTER(Flash)];user.FlashWindowEx(ctypes.byref(info))
+        info = FlashWindowInfo(ctypes.sizeof(FlashWindowInfo), hwnd, 3, 3, 0)
+        user.FlashWindowEx.argtypes = [ctypes.POINTER(FlashWindowInfo)]
+        user.FlashWindowEx(ctypes.byref(info))
     # A focus restriction must not result in launching a duplicate instance.
     return True
 

@@ -218,7 +218,7 @@ class TaskbarAppearance:
 
     def reconcile_status(self):
         if (self.closed or self.xaml is None or self._pending_effect is not None
-                or self.xaml.rebind or not (self.error or self.xaml.shared)):
+                or self.xaml.recovery_pause or self.xaml.rebind or not (self.error or self.xaml.shared)):
             return
         cfg = effect_settings(self.dock.cfg)
         if self.xaml.confirmed(cfg):
@@ -338,7 +338,8 @@ class TaskbarAppearance:
 
     def resume_session(self):
         self.sync_text()
-        if self.xaml is not None and (self.dock.cfg['taskbar_mode'] != 'system' or taskbar_surfaces_requested(self.dock.cfg)):
+        if self.xaml is not None and not self.xaml.recovery_pause and (
+                self.dock.cfg['taskbar_mode'] != 'system' or taskbar_surfaces_requested(self.dock.cfg)):
             self.retry()
 
     def close(self,shutdown=False):

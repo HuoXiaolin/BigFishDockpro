@@ -27,8 +27,9 @@ TREND_METRICS={
 }
 LOCATION_MESSAGES={
     'permission':'Windows 定位未授权，授权后刷新',
-    'timeout':'定位超时，点击刷新可重试',
-    'unavailable':'系统暂未返回位置，点击刷新可重试',
+    'timeout':'定位超时，将自动重试',
+    'unavailable':'系统暂未返回位置，将自动重试',
+    'approximate':'正在等待更精确的 Windows 定位',
 }
 
 
@@ -503,7 +504,8 @@ class WeatherView(QWidget):
         if located and located!=getattr(self,'located_city',None):self.select_city(located)
         self.located_city=located
         tip=self.city.currentText()
-        if tip and extra and tip==extra.location_name and extra.location_status!='ready':tip+='\n上次定位'
+        if tip and extra and tip==extra.location_name and extra.location_status!='ready':
+            tip+='\n'+('正在等待更精确的位置' if tip=='当前位置' else '上次定位')
         self.city.setToolTip(tip)
         self.week.setChecked(service.cfg['resource_weather_days']==7)
         self.cards.refresh()

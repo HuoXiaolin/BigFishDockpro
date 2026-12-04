@@ -93,7 +93,10 @@ class ClickThroughPolicy(QObject):
             trace=None
             if conditional and not unlocked:
                 probe=point if point is not None else cursor_position()
-                if diagnostics is None:
+                # Outside a covered capsule, arm native passthrough before the
+                # pointer enters. The first click/scroll can precede our next poll.
+                prearm=bool(edge and edge.over_app)
+                if diagnostics is None and not prearm:
                     passthrough = application_under(int(window.winId()),probe)
                 else:
                     trace={}
@@ -109,6 +112,9 @@ class ClickThroughPolicy(QObject):
                                 x,y,width,height=frame
                                 trace['visible']=mask.contains(QPoint((probe.x-x)*window.width()//width,
                                                                      (probe.y-y)*window.height()//height))
+                    if prearm and not trace.get('visible'):
+                        passthrough=edge.covers_all_probes or application_under(hwnd,edge.approach_point(probe))
+                        if passthrough:trace['reason']='鼠标即将进入的胶囊区域覆盖应用，保持穿透'
             changed = passthrough != window.testAttribute(Qt.WA_TransparentForMouseEvents)
             click_through(window,passthrough)
             if changed and passthrough:

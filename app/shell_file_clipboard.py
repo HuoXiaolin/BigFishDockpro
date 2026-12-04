@@ -150,8 +150,6 @@ def paste_shell_clipboard(folder, owner=0, preferred=COPY, sequence=None):
     shell.SHGetDesktopFolder.argtypes=[ctypes.POINTER(ctypes.c_void_p)];shell.SHGetDesktopFolder.restype=ctypes.c_long
     data=ctypes.c_void_p();desktop=ctypes.c_void_p();target=ctypes.c_void_p();drop=ctypes.c_void_p();pidl=ctypes.c_void_p()
     initialized=False;entered=False;check=NativeFileMenu.check
-    class POINTL(ctypes.Structure):
-        _fields_=[('x',wintypes.LONG),('y',wintypes.LONG)]
     try:
         check(ole.OleInitialize(None),'无法初始化 Windows 文件传输');initialized=True
         check(ole.OleGetClipboard(ctypes.byref(data)),'无法读取 Windows 文件剪贴板')
@@ -164,16 +162,15 @@ def paste_shell_clipboard(folder, owner=0, preferred=COPY, sequence=None):
         iid=GUID('00000122-0000-0000-c000-000000000046')
         create=method(target,8,ctypes.c_long,wintypes.HWND,ctypes.POINTER(GUID),ctypes.POINTER(ctypes.c_void_p))
         check(create(target,owner,ctypes.byref(iid),ctypes.byref(drop)),'目标不支持 Windows 文件接收')
-        anchor=paste_popup_point(owner)
-        point=POINTL(anchor.x,anchor.y);effect=wintypes.DWORD(preferred);keys=4 if preferred==MOVE else 8
-        enter=method(drop,3,ctypes.c_long,ctypes.c_void_p,wintypes.DWORD,POINTL,ctypes.POINTER(wintypes.DWORD))
+        point=paste_popup_point(owner);effect=wintypes.DWORD(preferred);keys=4 if preferred==MOVE else 8
+        enter=method(drop,3,ctypes.c_long,ctypes.c_void_p,wintypes.DWORD,wintypes.POINT,ctypes.POINTER(wintypes.DWORD))
         entered=True
         check(enter(drop,data,keys,point,ctypes.byref(effect)),'Windows 无法接收剪贴板文件')
         if not effect.value:raise ValueError('Windows 未提供可粘贴的文件；请确认远程文件剪贴板已就绪。')
         if sequence is not None and sequence!=ctypes.windll.user32.GetClipboardSequenceNumber():
             raise ValueError('剪贴板内容已变化，请重新粘贴。')
         effect.value=preferred
-        transfer=method(drop,6,ctypes.c_long,ctypes.c_void_p,wintypes.DWORD,POINTL,ctypes.POINTER(wintypes.DWORD))
+        transfer=method(drop,6,ctypes.c_long,ctypes.c_void_p,wintypes.DWORD,wintypes.POINT,ctypes.POINTER(wintypes.DWORD))
         from external_launch import clean_environment
         # Once Drop is called, Windows owns completion/cancellation and cut feedback.
         entered=False

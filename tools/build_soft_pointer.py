@@ -14,17 +14,20 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / 'app'))
 from grok_face_model import (COLORS, GROKBOT_CURSORS, GROKBOT_CURSOR_BASE, GROKBOT_CURSOR_CANVAS,
                              GROKBOT_CURSOR_EXTENT, RAINBOW_BELTS, SCENES, rainbow_strokes)
+from grok_cursor_operations import OPERATIONS, operation_file
 from soft_pointer_marks import role_mark
 
 ROOT = PROJECT / '鼠标样式'
 DESIGN_SIZE = GROKBOT_CURSOR_CANVAS
-# USER32 can scale the first image of an ANI frame even when a closer entry exists.
-# Keep the sharp master first and select the on-screen size through the scheme.
-SIZES = (DESIGN_SIZE, 32, 40, GROKBOT_CURSOR_BASE, 64, 16, 24, 128, 144, 192)
+# Keep the design resolution first for readers that request the default image.
+# USER32 can select another resolution when Windows cursor magnification is active.
+SIZES = (DESIGN_SIZE, 32, 40, 48, 64, 16, 24, 128, 144, 192)
 SUPERSAMPLE = 4
 CANVAS = DESIGN_SIZE * SUPERSAMPLE
-FRAME_BORDER = 1 + CANVAS // (2*min(SIZES))
+FRAME_BORDER = 1 + math.ceil(.75*CANVAS/min(SIZES))
 ORB_CENTER = 58
+ORB_POSITION = (68, 66)
+ORB_SHIFT = tuple(v-ORB_CENTER for v in ORB_POSITION)
 ORB_RADIUS = 13.5
 ORB_DIAMETER = GROKBOT_CURSOR_EXTENT
 ORB_SCALE = ORB_DIAMETER / (2 * ORB_RADIUS)
@@ -246,12 +249,12 @@ def paint_effect(draw, name, role, x, y, radius, t, energy, finish):
                                  1.2+.42*math.sin(math.tau*t+i)),fill=ink)
 
 
-@lru_cache(maxsize=17)
-def effect_margin(shift):
+@lru_cache(maxsize=1)
+def effect_margin():
     # Feather particles and rings before the native cursor canvas clips them.
     def edge(distance):
         return [round(255*ease((min(i+distance,CANVAS-1-i-distance)/SUPERSAMPLE-.8)/1.7)) for i in range(CANVAS)]
-    horizontal,vertical = (edge(delta*SUPERSAMPLE) for delta in shift)
+    horizontal,vertical = (edge(delta*SUPERSAMPLE) for delta in ORB_SHIFT)
     mask = Image.new('L',(CANVAS,CANVAS))
     mask.putdata([min(x,y) for y in vertical for x in horizontal])
     return mask
@@ -265,14 +268,11 @@ class FrameArt:
     eyes: Image.Image
 
 
-def place_layer(image, mark, *, include_mark=False):
-    if any(mark.shift):
-        shifted = Image.new('RGBA',image.size)
-        shifted.paste(image,tuple(delta*SUPERSAMPLE for delta in mark.shift))
-        image = shifted
+def place_layer(image, mark):
+    shifted = Image.new('RGBA',image.size)
+    shifted.paste(image,tuple(delta*SUPERSAMPLE for delta in ORB_SHIFT))
+    image = shifted
     image.putalpha(ImageChops.subtract(image.getchannel('A'), mark.clearance))
-    if include_mark:
-        image.alpha_composite(mark.image)
     return ImageOps.expand(image, border=FRAME_BORDER)
 
 
@@ -285,7 +285,7 @@ def draw_frame(role, scene, t, finish):
     front = Image.new('RGBA',mark.image.size)
     rear = None
     if scene.effect:
-        margin = effect_margin(mark.shift)
+        margin = effect_margin()
         if scene.effect in RAINBOW_BELTS:
             rear = Image.new('RGBA',front.size)
             paint_belts(ImageDraw.Draw(rear),ImageDraw.Draw(front),scene.effect,x,y,radius,t,energy)
@@ -296,29 +296,54 @@ def draw_frame(role, scene, t, finish):
         front.putalpha(ImageChops.multiply(front.getchannel('A'),margin))
     eyes = Image.new('RGBA',front.size)
     paint_face(ImageDraw.Draw(eyes),role,scene,x,y,radius,t,energy,turn,glance,(dx*.6,dy*.6))
-    return FrameArt(finish.fill,rear,place_layer(front,mark,include_mark=True),place_layer(eyes,mark))
+    return FrameArt(finish.fill,rear,place_layer(front,mark),place_layer(eyes,mark))
 
 
-@lru_cache(maxsize=len(ROLES)*len(SIZES))
+@lru_cache(maxsize=(len(ROLES)+len(OPERATIONS))*len(SIZES))
 def ball_coverage(role, size, crop):
     mark = role_mark(role,CANVAS,SUPERSAMPLE)
-    dx,dy = (n*SUPERSAMPLE for n in mark.shift)
+    dx,dy = (n*SUPERSAMPLE for n in ORB_SHIFT)
     x0,y0,x1,y1 = box(ORB_CENTER,ORB_CENTER,ORB_RADIUS)
     mask = Image.new('L',mark.image.size)
     # Pillow includes both endpoints. A one-sample inset preserves the original
     # center and visible diameter when the outline is replaced by opaque fill.
     ImageDraw.Draw(mask).ellipse((x0+dx+1,y0+dy+1,x1+dx-1,y1+dy-1),fill=255)
     mask = ImageOps.expand(ImageChops.subtract(mask,mark.clearance),border=FRAME_BORDER)
-    return mask.resize((size,size),Image.Resampling.BOX,box=crop)
+    # Integrate the contour over a native pixel. A positive tent filter keeps a
+    # monotone transition on shallow arcs without introducing an outline color.
+    return mask.resize((size,size),Image.Resampling.BILINEAR,box=crop)
 
 
-def native_frame(art, size, role):
-    anchor = role_mark(role,CANVAS,SUPERSAMPLE).hotspot
+@lru_cache(maxsize=(len(ROLES)+len(OPERATIONS))*len(SIZES))
+def native_mark(role,size):
+    mark=role_mark(role,CANVAS,SUPERSAMPLE)
+    anchor=mark.hotspot
     hotspot = tuple(value*size//DESIGN_SIZE for value in anchor)
     # Move the whole drawing by at most half a native pixel so the nib/finger
     # lands on the center of its clickable pixel at every size, including 16 px.
     x,y = (FRAME_BORDER+(value-(hot+.5)*DESIGN_SIZE/size)*SUPERSAMPLE for value,hot in zip(anchor,hotspot))
-    crop = (x,y,x+CANVAS,y+CANVAS)
+    image=ImageOps.expand(mark.image,border=FRAME_BORDER)
+    desired=round(ORB_DIAMETER*size/DESIGN_SIZE)
+    for phase in (0.,.24,-.24):
+        shift=phase*CANVAS/size
+        # A nonnegative filter keeps antialiasing contiguous with the nib and
+        # avoids dark ringing several pixels outside a high-contrast diagonal.
+        frame=image.resize((size,size),Image.Resampling.HAMMING,box=(x+shift,y+shift,x+CANVAS+shift,y+CANVAS+shift))
+        if phase==0.:aligned=frame
+        left,top,right,bottom=frame.getchannel('A').point(lambda a:255 if a>=128 else 0).getbbox()
+        if max(right-left,bottom-top)==desired and frame.getpixel(hotspot)[3]>=128:
+            return hotspot,frame
+    return hotspot,aligned
+
+
+def native_frame(art, size, role):
+    # Snap the ball center independently of each role's pointing tip so that
+    # an even-diameter disk covers the same pixels when Windows changes roles.
+    k=size/DESIGN_SIZE
+    phase=(round(ORB_DIAMETER*k)%2)/2
+    cx,cy=(round(value*k-phase)+phase for value in ORB_POSITION)
+    x,y=(FRAME_BORDER+(value-center/k)*SUPERSAMPLE for value,center in zip(ORB_POSITION,(cx,cy)))
+    crop=(x,y,x+CANVAS,y+CANVAS)
     dims = (size,size)
     image = art.rear.resize(dims,Image.Resampling.LANCZOS,box=crop) if art.rear is not None else Image.new('RGBA',dims)
     # Only coverage varies at a bare edge. Filtering RGB along with alpha can
@@ -328,12 +353,14 @@ def native_frame(art, size, role):
     ball.putalpha(coverage)
     image.alpha_composite(ball)
     image.alpha_composite(art.front.resize(dims,Image.Resampling.LANCZOS,box=crop))
-    # At 16 px the eye filter can reach the opposite side of the six-pixel
+    # At 16 px the eye filter can reach the opposite side of the small
     # disk. Keep its ink inside the opaque body while effects can pass outside.
     eyes = art.eyes.resize(dims,Image.Resampling.LANCZOS,box=crop)
     interior = coverage.point(lambda alpha: 255 if alpha == 255 else 0)
     eyes.putalpha(ImageChops.multiply(eyes.getchannel('A'),interior))
     image.alpha_composite(eyes)
+    hotspot,mark=native_mark(role,size)
+    image.alpha_composite(mark)
     return hotspot, image
 
 
@@ -420,6 +447,15 @@ def make_animation(role, finish):
     return animation
 
 
+def make_operations(folder, finish):
+    for role, (_, mood) in OPERATIONS.items():
+        animation = Animation(role)
+        animation.add(draw_frame(role,SCENES['idle'],0.,finish),24)
+        for step in range(1,12):
+            animation.add(draw_frame(role,SCENES[mood],step/12,finish),5)
+        (folder/operation_file(role)).write_bytes(animation.bytes())
+
+
 def make_scheme(key, finish):
     folder = ROOT / f'GrokBot-{key}'
     folder.mkdir(exist_ok=True)
@@ -433,10 +469,12 @@ def make_scheme(key, finish):
         lines.append(f'{role}={name}')
         total += len(data)
         frames += len(timeline.images)
+    make_operations(folder,finish)
     (folder/'pack.ini').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     (folder/'作者与来源.txt').write_text(
         'GrokBot 指针 / BigFishDockpro 本地方案\n'
-        f'100% 时使用 {GROKBOT_CURSOR_BASE} 像素原生画布，普通箭头连球约 34 × 28 像素。圆球与点击位置的相对距离固定。\n'
+        f'100% 时使用 Windows 标准 {GROKBOT_CURSOR_BASE} 像素画布。球直径和符号最长边各约 18 像素。\n'
+        '17 种 Windows 指针与 9 种 Dock 补充操作使用同一球形、比例和热点定位方式。\n'
         '动态表情参考 grok-icon-study，球体、眼形和彩虹绕带均以代码绘制。参考资料归原权利人。\n'
         'https://github.com/blessonism/grok-icon-study/blob/b7e6cd48db4eeba13271c653c38e1ad0f48037b4/README.md\n',
         encoding='utf-8')
@@ -451,7 +489,7 @@ def make_preview():
     try:
         heading = ImageFont.truetype(str(font_path),27)
         caption = ImageFont.truetype(str(font_path),14)
-        subtitle = '左黑右蓝，全部按 100% 显示。普通箭头连球约 34 × 28 像素。'
+        subtitle = '左黑右蓝，全部按 100% 显示。标准 32 像素画布，球和操作符号各约 18 像素。'
         title = 'GrokBot 指针'
         captions = ('待机', '哼唱 · humming', '加载 · loading')
     except OSError:

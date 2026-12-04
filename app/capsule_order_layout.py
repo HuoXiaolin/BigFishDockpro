@@ -6,7 +6,7 @@ from PyQt5.QtCore import QRectF, Qt
 
 from capsule_order import ZONES, badge_key, clock_turn, device_key, display_order, item_zones
 from capsule_scale import content_scale, content_size, window_rect
-from resource_options import COMPACT_CLOCK_FORMATS, RUNNER_SLOT, compact_tile_height, component_location
+from resource_options import COMPACT_CLOCK_FORMATS, RUNNER_SLOT, ball_diameter, compact_tile_height, component_location
 
 
 class Slot(NamedTuple):
@@ -161,7 +161,7 @@ def zone_pages(ordered, zones, capacity, urgent):
     return pages,widths,bands,aligned_span(totals,GAP)
 
 
-def make_plan(window, limit, height=None):
+def make_plan(window, limit, height=None, *, scale=None):
     from compact_clock import capsule_clock_width, capsule_headers
     from resource_compact import (MAIL_STEP, almanac_badge_lines, badge_slots, cell_gap, cell_width, compact_badges, compact_face_width,
                                   grouped_values, info_width, status_values)
@@ -188,7 +188,7 @@ def make_plan(window, limit, height=None):
     for row in status_values(window.service):
         items[row[0]] = Slot(row[0],'status',side+3,row)
     if cfg['resource_face']:
-        items['face'] = Slot('face','face',compact_face_width(cfg,window.height()))
+        items['face'] = Slot('face','face',compact_face_width(cfg,window.height(),scale))
     if cfg['resource_mail'] and cfg['resource_mail_icon']:
         items['mail'] = Slot('mail','mail',MAIL_STEP)
     if cfg['resource_runner_enabled']:
@@ -368,14 +368,14 @@ def ball_layout(window,limit,height=None,*,scale=None):
     from resource_compact import badge_slots
     height = content_size(window).height() if height is None else height
     scale = content_scale(window) if scale is None else scale
-    stamp = ('ordered-ball',limit,height,scale)
+    cfg = window.service.cfg
+    diameter=min(round(ball_diameter(cfg)/scale),height,limit)
+    stamp = ('ordered-ball',limit,height,scale,diameter)
     cached = getattr(window,'_compact_cache',None)
     if cached and cached[0]==stamp:return cached[1]
-    cfg = window.service.cfg
     reading = getattr(window.service.deck,'ball_quota',None)
     has_ring = reading and cfg['resource_ai'] and cfg['resource_compact_ai'] and component_location(cfg,'ai')=='capsule'
     core = 'face' if cfg['resource_face'] or not has_ring else 'ai'
-    diameter=min(round(38/scale),height,limit)
     items = {core:Slot(core,'ball',diameter)}
     if has_ring:
         items['ai'] = Slot('ai','quota',diameter if core=='ai' else 26,(reading,))
@@ -421,7 +421,7 @@ def paint_ball(window,p):
     from PyQt5.QtCore import QPointF
     from PyQt5.QtGui import QColor,QPen
     from resource_charts import metric_colors
-    from resource_compact import paint_quota_ring
+    from resource_compact import compact_face_width,paint_quota_ring
     size = content_size(window)
     scale = content_scale(window)
     positions = ball_slots(window,size.width())
@@ -432,7 +432,8 @@ def paint_ball(window,p):
         rect = QRectF(x+inset,inset,width-2*inset,size.height()-2*inset)
         if slot.kind=='ball':
             if window.service.cfg['resource_face']:
-                window.liquid.paint_face(p,rect.center(),min(rect.width()*scale-8,rect.height()))
+                height=min(window.height(),window.width(),ball_diameter(window.service.cfg))
+                window.liquid.paint_face(p,rect.center(),compact_face_width(window.service.cfg,height))
             else:
                 center=rect.center()
                 p.setPen(QPen(QColor(metric_colors(window.service)['cpu']),2,Qt.SolidLine,Qt.RoundCap))

@@ -98,10 +98,16 @@ class ContentContrast(QObject):
                 rect = widget_rect(top,self.widget,self.widget.rect()).toAlignedRect()
                 if self.live:
                     from desktop_underlay import window_samples
-                    pixels = window_samples(top, rect, sources=sources)
+                    unreadable=set()
+                    pixels = window_samples(top, rect, sources=sources,unreadable=unreadable)
                     if diagnostics is not None and pixels:
                         sampled=pixels
                         app_cells=sum(color is not None for color in pixels)
+                    if unreadable:
+                        # An occluded browser is still an app, so use the local
+                        # theme for these cells rather than sampling the wallpaper.
+                        pixels=tuple(fallback if i in unreadable else color
+                                     for i,color in enumerate(pixels or (None,)*len(layers)))
                 if pixels is None or None in pixels:
                     try:paper = wallpaper_samples(top,rect,allow_fallback=desktop_fallback)
                     except OSError:paper = None

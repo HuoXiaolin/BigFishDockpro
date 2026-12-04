@@ -1,6 +1,8 @@
 """Own the native shell styling lifetime without replacing system flyout windows."""
 import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass, field
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -158,20 +160,27 @@ def system_appearance(api):
     return light, transparent
 
 
-def shell_hosts(names=None):
-    from ctypes import wintypes
-    class ProcessEntry(ctypes.Structure):
-        _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
-                    ('th32ProcessID', wintypes.DWORD), ('th32DefaultHeapID', ctypes.c_size_t),
-                    ('th32ModuleID', wintypes.DWORD), ('cntThreads', wintypes.DWORD),
-                    ('th32ParentProcessID', wintypes.DWORD), ('pcPriClassBase', ctypes.c_long),
-                    ('dwFlags', wintypes.DWORD), ('szExeFile', wintypes.WCHAR*260)]
+class ProcessEntry(ctypes.Structure):
+    _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
+                ('th32ProcessID', wintypes.DWORD), ('th32DefaultHeapID', ctypes.c_size_t),
+                ('th32ModuleID', wintypes.DWORD), ('cntThreads', wintypes.DWORD),
+                ('th32ParentProcessID', wintypes.DWORD), ('pcPriClassBase', ctypes.c_long),
+                ('dwFlags', wintypes.DWORD), ('szExeFile', wintypes.WCHAR*260)]
+
+
+@lru_cache(maxsize=1)
+def _snapshot_api():
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
     kernel.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel
+
+
+def shell_hosts(names=None):
+    kernel = _snapshot_api()
     ours = wintypes.DWORD()
     if not kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(ours)):
         return {}

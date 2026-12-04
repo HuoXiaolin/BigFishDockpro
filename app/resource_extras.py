@@ -8,6 +8,8 @@ class ResourceExtras(QObject):
         self.weather_key=();self.location_status='disabled';self.location_name=None
         self.area_cache={};self.announced_warnings={}
         self.weather_timer=QTimer(self);self.weather_timer.setInterval(15*60*1000);self.weather_timer.timeout.connect(self.refresh_weather)
+        self.location_retry=QTimer(self);self.location_retry.setSingleShot(True);self.location_retry.setTimerType(Qt.PreciseTimer)
+        self.location_retry.timeout.connect(self.refresh_weather)
         self.warning_timer=QTimer(self);self.warning_timer.setSingleShot(True)
         self.warning_timer.timeout.connect(self.expire_warnings)
     def sync(self):
@@ -80,6 +82,7 @@ class ResourceExtras(QObject):
         if self.closed or self.weather_job or not self.service.cfg['resource_weather'] or self.service.runtime.dock.preview:return
         from resource_weather import WeatherJob
         if not self.weather_key:return
+        self.location_retry.stop()
         self.weather_job=WeatherJob(*self.weather_key,location_session=self.service.weather_location,
                                     refresh_location=refresh_location,previous_weather=self.weather,
                                     area_cache=self.area_cache,warning_hours=self.service.cfg['resource_weather_warning_hours']);job=self.weather_job
@@ -129,9 +132,12 @@ class ResourceExtras(QObject):
         self.weather_job=None
         job.deleteLater()
         if self.location_status=='locating':self.location_status='unavailable'
+        if not self.closed and self.weather_key and self.weather_key[3] and self.service.weather_location.retry_at:
+            import math,time
+            self.location_retry.start(max(1,math.ceil((self.service.weather_location.retry_at-time.monotonic())*1000)))
         if not self.closed:self.service.display()
     def pause(self):
-        self.weather_timer.stop();self.warning_timer.stop();self.cancel()
+        self.weather_timer.stop();self.location_retry.stop();self.warning_timer.stop();self.cancel()
     def close(self):
         self.closed=True;self.pause()
         self.deleteLater()

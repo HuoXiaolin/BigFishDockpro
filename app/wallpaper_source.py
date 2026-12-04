@@ -5,6 +5,7 @@ from ctypes import wintypes
 from functools import lru_cache
 from PyQt5.QtCore import Qt,QCoreApplication,QRect,QRectF,QSize,QTimer
 from PyQt5.QtGui import QImage,QImageReader,QPainter,QColor,QPixmap
+from platform_services import MonitorInfo
 
 _metadata={}
 MAX_WALLPAPER_PIXELS=256*1024  # Contrast and source checks use a small shared thumbnail.
@@ -39,11 +40,6 @@ def set_wallpaper(path):
     with wallpaper_service() as (pointer,_):
         setter=method(pointer,3,ctypes.c_long,wintypes.LPCWSTR,wintypes.LPCWSTR)
         if setter(pointer,None,os.path.abspath(path))<0:raise OSError('Windows could not set the wallpaper')
-
-
-class MonitorInfo(ctypes.Structure):
-    _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
-                ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
 
 
 def _window_monitor(window):

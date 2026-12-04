@@ -42,6 +42,7 @@ class SensorRead(QObject):
         self.sensor_preferences=None;self.request_preferences=None
         self.task_devices={};self.request_task_devices={}
         self.process=QProcess(self);self.process.finished.connect(self.finished);self.process.errorOccurred.connect(self.failed)
+        self.process.setStandardErrorFile(QProcess.nullDevice())
         self.next=QTimer(self);self.next.setSingleShot(True);self.next.setInterval(10000);self.next.timeout.connect(self.read)
         self.deadline=QTimer(self);self.deadline.setSingleShot(True);self.deadline.setInterval(9500);self.deadline.timeout.connect(self.process.kill)
         owner.hardware_changed.connect(self.refresh_scope)

@@ -75,11 +75,17 @@ class RolePicker(ModernComboBox):
 
 
 class GrokPreview(QWidget):
-    def __init__(self, color, mood, interactive):
+    def __init__(self, color, mood, interactive, auto_switch, interval):
         super().__init__()
         from grok_face import GrokFace
+        from widget_face import FaceRotation
         self.face = GrokFace()
         self.color,self.mood,self.interactive = color,mood,interactive
+        self.auto_switch,self.interval = auto_switch,interval
+        self.preference=None
+        self.rotation=FaceRotation(self,self.rotate_face)
+        auto_switch.toggled.connect(self.choices_changed)
+        interval.valueChanged.connect(self.choices_changed)
         self.pointer = None
         self.until = 0.
         self.frames = QTimer(self)
@@ -91,27 +97,45 @@ class GrokPreview(QWidget):
 
     def wake(self, seconds=.95):
         self.until = max(self.until,time.monotonic()+seconds)
+        if self.frames.interval()!=33:self.frames.setInterval(33)
         if self.isVisible() and not self.frames.isActive():
             self.frames.start()
         self.update()
 
     def advance(self):
-        if not self.isVisible() or time.monotonic()>=self.until:
+        if not self.isVisible():
             self.frames.stop()
+            return
+        if time.monotonic()>=self.until:
+            if self.face.loops_effect:
+                from widget_face import EFFECT_FRAME_MS
+                if self.frames.interval()!=EFFECT_FRAME_MS:self.frames.setInterval(EFFECT_FRAME_MS)
+            else:self.frames.stop()
         self.update()
 
     def play(self, action):
         self.face.trigger(action)
         self.wake(.83)
 
+    def rotate_face(self):
+        self.face.change_mood()
+        self.wake()
+
     def choices_changed(self):
+        choice=self.mood.currentData()
+        enabled=self.auto_switch.isChecked()
+        if (choice,enabled)!=self.preference:
+            self.preference=choice,enabled
+            self.face.forced_mood=None if choice=='auto' else choice
+        if self.isVisible():self.rotation.configure(self.interval.value() if enabled else 0)
         self.wake()
 
     def showEvent(self,event):
         super().showEvent(event)
-        self.wake()
+        self.choices_changed()
 
     def hideEvent(self,event):
+        self.rotation.stop()
         self.frames.stop()
         self.face.stop()
         self.pointer = None
@@ -145,15 +169,13 @@ class GrokPreview(QWidget):
         center = area.center()
         side = min(area.height(),area.width())
         rect = QRectF(center.x()-side/2,center.y()-side/2,side,side)
-        choice = self.mood.currentData()
-        self.face.forced_mood = None if choice=='auto' else choice
         follow = self.pointer is not None and self.interactive()
         look = self.pointer-center if follow else QPointF()
         self.face.paint(p,rect,self.color.currentData(),look,follow,
                         dark=self.palette().alternateBase().color().lightness()<128)
 
 
-def add_role_controls(owner, form, runtime, status, selected, *, grok_values, interactive, standard_mood):
+def add_role_controls(owner, form, runtime, status, selected, *, grok_values, interactive, standard_mood, auto_switch, interval):
     picker = RolePicker(runtime.face_roles, selected)
     form.addRow('表情角色', picker)
 
@@ -198,9 +220,9 @@ def add_role_controls(owner, form, runtime, status, selected, *, grok_values, in
         picker.grok_fields[key] = field
         prefs.addRow(title,field)
     mood = picker.grok_fields['face_grok_mood']
-    mood.setToolTip('选择一个具体表情可将其锁定。轮换模式随鼠标靠近或按定时设置切换。')
+    mood.setToolTip('开启定时切换时，从所选表情开始轮换。关闭后可固定表情，或选择跟随鼠标互动轮换。')
     color = picker.grok_fields['face_grok_color']
-    preview = GrokPreview(color,mood,interactive)
+    preview = GrokPreview(color,mood,interactive,auto_switch,interval)
     picker.grok_preview = preview
     layout.addWidget(preview)
     actions = QHBoxLayout()

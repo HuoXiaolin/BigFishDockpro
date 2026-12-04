@@ -116,7 +116,11 @@ def run(api,runtime,app,output,checks):
     from resource_redesign_tests import fixtures
     cfg=runtime.dock.cfg;before=copy.deepcopy(cfg);service=runtime.resources
     try:
-        cfg.update(copy.deepcopy(DEFAULTS));cfg.update(resource_enabled=True,resource_ai=True,resource_music=True,resource_auto_hide=False,resource_collapsed=False)
+        cfg.update(copy.deepcopy(DEFAULTS))
+        # These synthetic drags target the expanded, interactive capsule. Native
+        # foreground folding and passthrough have their own window-switch tests.
+        cfg.update(resource_enabled=True,resource_ai=True,resource_music=True,resource_auto_hide=False,
+                   resource_app_fold='off',resource_edge_hide=False,resource_collapsed=False,passthrough_mode='none')
         service.sync();w=service.window;bridge=service.deck
         bridge.accept(dict(type='ai',providers=fixtures()[:1]));w.select_page('ai');app.processEvents();stats=w.stats_view
         from resource_options import CAPSULE_PAGES
@@ -141,7 +145,11 @@ def run(api,runtime,app,output,checks):
         w.grab().save(str(output/'tight-ai-resized.png'))
         area=(QApplication.screenAt(w.geometry().center()) or QApplication.primaryScreen()).availableGeometry()
         drag('lt',QPoint(-2000,-2000));assert area.contains(w.geometry()) and w.width()<=1000 and w.height()<=800
-        drag('rb',QPoint(-2000,-2000));assert w.width()==260 and w.height()==180
+        requested=drag('rb',QPoint(-2000,-2000))
+        assert (w.width(),w.height())==(260,180), (
+            requested.getRect(),w.geometry().getRect(),service.compact,
+            w.testAttribute(Qt.WA_TransparentForMouseEvents),w.minimumSizeHint(),w.minimumSize(),
+            cfg['resource_expanded_width'],cfg['resource_expanded_height'])
         service.fold(True);app.processEvents();drag('rb',QPoint(32,5));assert not cfg['resource_compact_auto_width']
         size=w.size();w.refresh();w.reposition();assert w.size()==size
         service.set_options(resource_enabled=False);service.set_options(resource_enabled=True);w=service.window;app.processEvents();assert w.size()==size
@@ -191,4 +199,10 @@ def run(api,runtime,app,output,checks):
         checks.append('Capsule opening page: weather preference persists, hover and click open it, normal refresh preserves the selected page, disabled preference falls back to resources, and old reminder settings and pins migrate away.')
         from capsule_content_scale_tests import run as check_content_scale
         check_content_scale(api,runtime,app,output,checks)
+        from fold_face_size_tests import run as check_fold_face_size
+        check_fold_face_size(api,runtime,app,output,checks)
+        from face_rotation_tests import run as check_face_rotation
+        check_face_rotation(api,runtime,app,output,checks)
+        from quota_dialog_tests import run as check_quota_dialogs
+        check_quota_dialogs(runtime,app,output,checks)
     finally:cfg.clear();cfg.update(before);service.sync();api.save_config(cfg)

@@ -41,7 +41,7 @@ def store(config_dir):
 
 def edit_period(overview, provider):
     from PyQt5.QtWidgets import QDateTimeEdit, QDialog, QHBoxLayout, QLabel, QVBoxLayout
-    from popup_style import prepare_popup
+    from popup_style import owned_dialog,prepare_popup
     from ui_style import button, exec_dialog
     key = account_key(provider)
     if not key:
@@ -49,9 +49,11 @@ def edit_period(overview, provider):
     service = overview.view.owner.service
     settings = store(service.runtime.api.CONFIG_DIR)
     value = settings.value(key)
-    dialog = QDialog(overview)
-    dialog.setWindowTitle('Codex · 本期订阅到期')
+    dialog = owned_dialog(overview,'Codex · 本期订阅到期')
+    dialog.setMinimumWidth(360)
     layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(16,12,16,12)
+    layout.setSpacing(10)
     layout.addWidget(QLabel('手动到期时间（本机时区）'))
     editor = QDateTimeEdit(calendarPopup=True)
     editor.setDisplayFormat('yyyy-MM-dd HH:mm')
@@ -87,5 +89,6 @@ def edit_period(overview, provider):
     actions.addWidget(button('取消', dialog.reject))
     actions.addWidget(button('保存', lambda: save(False)))
     prepare_popup(dialog)
+    dialog.adjustSize()
     if exec_dialog(dialog) == QDialog.Accepted and service.deck:
         service.deck.publish_ai()

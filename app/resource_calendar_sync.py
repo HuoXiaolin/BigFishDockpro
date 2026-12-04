@@ -1,4 +1,6 @@
 """On-demand account connections and background calendar snapshots."""
+import ctypes as ct
+from ctypes import wintypes
 import json
 from pathlib import Path
 import time
@@ -24,20 +26,18 @@ def connection_path(directory, source):
     return Path(directory) / f'resource-calendar-{source}.dat'
 
 
+class DataBlob(ct.Structure):
+    _fields_ = [('size', wintypes.DWORD), ('data', ct.POINTER(ct.c_ubyte))]
+
+
 def protect(payload, encrypt):
     """Use current-user DPAPI, including for the downloaded schedule cache."""
-    import ctypes as ct
-    from ctypes import wintypes
-
-    class Blob(ct.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('data', ct.POINTER(ct.c_ubyte))]
-
     buffer = (ct.c_ubyte * len(payload)).from_buffer_copy(payload)
-    source, result = Blob(len(payload), buffer), Blob()
+    source, result = DataBlob(len(payload), buffer), DataBlob()
     crypt = ct.WinDLL('crypt32', use_last_error=True)
     convert = crypt.CryptProtectData if encrypt else crypt.CryptUnprotectData
-    convert.argtypes = [ct.POINTER(Blob), ct.c_void_p, ct.c_void_p, ct.c_void_p,
-                        ct.c_void_p, wintypes.DWORD, ct.POINTER(Blob)]
+    convert.argtypes = [ct.POINTER(DataBlob), ct.c_void_p, ct.c_void_p, ct.c_void_p,
+                        ct.c_void_p, wintypes.DWORD, ct.POINTER(DataBlob)]
     convert.restype = wintypes.BOOL
     if not convert(ct.byref(source), None, None, None, None, 1, ct.byref(result)):
         raise ct.WinError(ct.get_last_error())

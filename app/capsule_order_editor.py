@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel,
                              QListWidget, QListWidgetItem, QVBoxLayout)
 
 from capsule_order import ZONES
+from dock_operation_cursors import execute_drag
 from ui_style import ModernComboBox, button
 
 
@@ -26,7 +27,7 @@ class ZoneList(QListWidget):
             return
         drag = QDrag(self)
         drag.setMimeData(self.model().mimeData(self.selectedIndexes()))
-        drag.exec_(Qt.MoveAction)
+        execute_drag(drag, Qt.MoveAction)
         drag.deleteLater()
 
     def dragEnterEvent(self, event):

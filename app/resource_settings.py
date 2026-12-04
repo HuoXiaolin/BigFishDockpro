@@ -19,12 +19,47 @@ from resource_options import DEVICE_ALERTS, DEVICE_PALETTES, DEVICE_SOURCES, INF
 from settings_design import NumericControl,SettingsNavigation
 from resource_options import ALMANAC_CATEGORIES, CAPSULE_CONTENT_SCALE_RANGE, COMPACT_ROTATE_INTERVAL_RANGE, COMPACT_ZONES, ZONE_ROTATION_KEYS
 from ui_style import AlignedMenu,SettingsHeader,ModernComboBox,ModernSpinBox,ModernCheckBox,ColorSwatch,THEME_COLORS,button
+from panel_preferences import FOLD_SIZE_RANGE
 
 
 from settings_sections import CAPSULE_SECTIONS, FACE, SIZE, STATUS, MUSIC, MAIL, NEWS, CALIBRATION, READOUT_NAMES
 from resource_options import HOST_FAN_ROLES, RATE_BANDS, RESOURCE_GROUPS
 
 PAGE_NAMES = tuple(row[1] for row in sorted(row for _, rows in CAPSULE_SECTIONS for row in rows))
+
+
+class BallDiameterField(QWidget):
+    def __init__(self, height, value):
+        super().__init__()
+        self.height_field = height
+        self.amount = ModernSpinBox()
+        self.amount.setRange(*FOLD_SIZE_RANGE)
+        self.amount.setSuffix(' px')
+        self.amount.setAccessibleName('圆球直径')
+        self.follow = ModernCheckBox('跟随胶囊高度')
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0,0,0,0)
+        row.addWidget(self.amount,1)
+        row.addWidget(self.follow)
+        self.follow.toggled.connect(self.sync_height)
+        height.valueChanged.connect(self.sync_height)
+        self.setValue(value)
+
+    def value(self):
+        return 0 if self.follow.isChecked() else self.amount.value()
+
+    def setValue(self, value):
+        self.follow.setChecked(value == 0)
+        self.amount.setValue(value or self.height_field.value())
+        self.sync_height()
+
+    def sync_height(self, *_):
+        linked = self.follow.isChecked()
+        self.amount.setEnabled(not linked)
+        if linked:
+            self.amount.setValue(self.height_field.value())
+
+
 COMPACT_GROUPS = (
     *RESOURCE_GROUPS[:4],
     ('电脑状态', COMPACT_STATUS),
@@ -170,7 +205,7 @@ class ResourceOptions(QDialog):
          'resource_alert_stopwatch','resource_alert_alarm','resource_almanac_interval',*('resource_almanac_'+k for k in ALMANAC_CATEGORIES)},
         {'resource_face','resource_face_interactive','resource_face_mood','resource_face_role','resource_face_grok_color','resource_face_grok_mood','resource_face_scale','resource_face_auto_switch','resource_face_switch_minutes',
          'resource_runner_enabled','resource_runner_animal','resource_runner_speed','resource_runner_metric','resource_runner_device'},
-        {'resource_compact_auto_width','resource_compact_width','resource_compact_height','resource_compact_badge_height','resource_content_scale','resource_expanded_width','resource_expanded_height',
+        {'resource_compact_auto_width','resource_compact_width','resource_compact_height','resource_ball_diameter','resource_compact_badge_height','resource_content_scale','resource_expanded_width','resource_expanded_height',
          'resource_compact_density','resource_compact_rings','resource_compact_rotate_interval',*ZONE_ROTATION_KEYS.values()},
         {'resource_alert_battery','resource_alert_weather','resource_device_palette', *('resource_alert_'+key for key in DEVICE_ALERTS)},
         {'resource_music','resource_lyrics','resource_music_text','resource_equalizer'},
@@ -203,7 +238,7 @@ class ResourceOptions(QDialog):
                         widget.setCurrentIndex(max(0, widget.findData(value)))
                     elif isinstance(widget, QLineEdit):
                         widget.setText(value)
-                    elif isinstance(widget,QDoubleSpinBox):
+                    elif isinstance(widget,(QDoubleSpinBox,BallDiameterField)):
                         widget.setValue(value)
                     elif isinstance(widget, ModernSpinBox):
                         widget.setValue(value)
@@ -213,7 +248,9 @@ class ResourceOptions(QDialog):
                     else:
                         widget.setChecked(value)
                     widget.blockSignals(blocked)
-            if index == 4:
+            if index == SIZE:
+                self.fields['resource_ball_diameter'].sync_height()
+            elif index == 4:
                 self.color.setText(draft['text'])
                 self.custom_box.setVisible(self.fields['resource_background'].currentData()=='custom')
                 self.sync_halo_fields()
@@ -255,7 +292,7 @@ class ResourceOptions(QDialog):
     def value(widget):
         if isinstance(widget, ModernComboBox):
             return widget.currentData()
-        if isinstance(widget, (ModernSpinBox,QDoubleSpinBox)):
+        if isinstance(widget, (ModernSpinBox,QDoubleSpinBox,BallDiameterField)):
             return widget.value()
         if isinstance(widget, QLineEdit):
             return widget.text().strip()
@@ -846,6 +883,7 @@ class ResourceOptions(QDialog):
             role = add_role_controls(self,face_form,self.service.runtime,self.status,cfg['resource_face_role'],
                                      grok_values={key:cfg['resource_'+key] for key in GROK_DEFAULTS},
                                      interactive=self.fields['resource_face_interactive'].isChecked,
+                                     auto_switch=auto_switch,interval=interval,
                                      standard_mood=self.fields['resource_face_mood'])
             self.fields['resource_face_role'] = role
             self.fields.update(('resource_'+key,field) for key,field in role.grok_fields.items())
@@ -879,7 +917,10 @@ class ResourceOptions(QDialog):
             self.fields['resource_content_scale'] = scale
             self.fields['resource_compact_auto_width']=check('宽度随内容收紧（不超过设定宽度）',cfg['resource_compact_auto_width']);compact.addWidget(self.fields['resource_compact_auto_width'])
             spin(compact_form,'resource_compact_width','胶囊宽度',96,1400,cfg['resource_compact_width'],self.fields)
-            spin(compact_form,'resource_compact_height','胶囊高度',28,100,cfg['resource_compact_height'],self.fields)
+            height = spin(compact_form,'resource_compact_height','胶囊高度',28,100,cfg['resource_compact_height'],self.fields)
+            diameter = BallDiameterField(height,cfg.get('resource_ball_diameter',0))
+            self.fields['resource_ball_diameter'] = diameter
+            compact_form.addRow('圆球直径',diameter)
             spin(compact_form,'resource_compact_badge_height','色块高度',*COMPACT_BADGE_HEIGHT_RANGE,cfg['resource_compact_badge_height'],self.fields)
             self.fields['resource_compact_badge_height'].setSuffix(' px')
             self.fields['resource_compact_badge_height'].setToolTip('调整收起时的色块和状态图标高度。资源标题和数值保留原有字体与字号，两行的上下位置与日期、时间对齐。')

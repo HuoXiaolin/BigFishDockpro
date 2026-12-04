@@ -12,6 +12,10 @@ class MemoryCounters(C.Structure):
         ('peak_ws','working_set','peak_paged','paged','peak_nonpaged','nonpaged','pagefile','peak_pagefile','private','private_ws','shared_commit')]
 
 
+class HeapOptimizeInfo(C.Structure):
+    _fields_ = [('version', W.DWORD), ('flags', W.DWORD)]
+
+
 def private_resident():
     kernel=C.windll.kernel32;kernel.GetCurrentProcess.restype=W.HANDLE
     get=C.windll.psapi.GetProcessMemoryInfo;get.argtypes=[W.HANDLE,C.c_void_p,W.DWORD];get.restype=W.BOOL
@@ -23,8 +27,7 @@ def release_unused_heap():
     # Windows 8.1+: HeapOptimizeResources decommits UNUSED LFH blocks. This is
     # not EmptyWorkingSet/SetProcessWorkingSetSize and does not discard live pages.
     # https://learn.microsoft.com/windows/win32/api/heapapi/nf-heapapi-heapsetinformation
-    class Info(C.Structure):_fields_=[('version',W.DWORD),('flags',W.DWORD)]
-    info=Info(1,0);function=C.windll.kernel32.HeapSetInformation
+    info=HeapOptimizeInfo(1,0);function=C.windll.kernel32.HeapSetInformation
     function.argtypes=[W.HANDLE,C.c_int,C.c_void_p,C.c_size_t];function.restype=W.BOOL
     return bool(function(None,3,C.byref(info),C.sizeof(info)))
 

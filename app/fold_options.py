@@ -1,5 +1,7 @@
 """Per-card/group/note folding and centered geometry, independent of shared colors."""
 import copy
+import ctypes
+from ctypes import wintypes
 from PyQt5.QtCore import Qt,QPoint,QRect
 from PyQt5.QtGui import QIcon,QPainter,QPalette
 from PyQt5.QtWidgets import QDialog,QVBoxLayout,QFormLayout,QHBoxLayout,QToolButton,QApplication
@@ -182,16 +184,17 @@ class FoldOptions(QDialog):
         else:self.status.setText('保存失败，原设置保留。')
 
 
+class MinMaxInfo(ctypes.Structure):
+    _fields_ = [(name, wintypes.POINT) for name in
+                ('reserved', 'max_size', 'max_position', 'min_track', 'max_track')]
+
+
 def native_minimum(window,message):
     # Windows retains a caption-sized tracking minimum on frameless tool windows.
-    import ctypes
-    from ctypes import wintypes
-    msg=ctypes.cast(int(message),ctypes.POINTER(wintypes.MSG)).contents
+    msg=wintypes.MSG.from_address(int(message))
     collapsed=window.collapsed if hasattr(window,'model') else window.row().get('collapsed',False)
     if msg.message!=0x24 or not collapsed:return False
-    class MinMax(ctypes.Structure):
-        _fields_=[(name,wintypes.POINT) for name in ('reserved','max_size','max_position','min_track','max_track')]
-    limits=ctypes.cast(msg.lParam,ctypes.POINTER(MinMax)).contents
+    limits=MinMaxInfo.from_address(msg.lParam)
     limits.min_track.x=1;limits.min_track.y=1
     return True
 

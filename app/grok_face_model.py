@@ -7,8 +7,8 @@ import math
 GROK_ROLE = 'builtin-grokbot'
 GROKBOT_CURSORS = ('GrokBot · 黑色', 'GrokBot · 蓝色')
 GROKBOT_CURSOR_CANVAS = 96  # Artwork coordinates, independent of the selected Windows size.
-GROKBOT_CURSOR_EXTENT = 36
-GROKBOT_CURSOR_BASE = 48  # At 100% the normal arrow and ball together occupy 34 x 28 px.
+GROKBOT_CURSOR_EXTENT = 54  # An 18 px ball and an 18 px role mark at the standard 32 px size.
+GROKBOT_CURSOR_BASE = 32  # Share the Windows baseline, including for application-owned cursors.
 
 COLORS = {
     'black': ('黑色', '#000000', '#FFFFFF'),

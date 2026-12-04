@@ -365,9 +365,10 @@ def cell_gap(dense):
     return 1.5 if dense else 3
 
 
-def compact_face_width(cfg,height):
-    base=min(30 if cfg['resource_compact_density']=='dense' else 40,max(16,height-5))
-    return round(base*cfg['resource_face_scale']/100)
+def compact_face_width(cfg,height,zoom=None):
+    from widget_face import folded_face_slot
+    if zoom is None:zoom=cfg.get('resource_content_scale',100)/100
+    return folded_face_slot(height,cfg['resource_face_scale'],zoom)
 
 
 def packed(values,available,dense,window,tile_height):
@@ -389,7 +390,7 @@ def plan(window,limit=None):
     cached=getattr(window,'_compact_cache',None)
     if cached and cached[0]==key:return cached[1]
     available=limit if limit is not None else window.service.cfg['resource_compact_width']
-    result=_make_plan(window,max(1,int(available/scale)),content_size(window).height(),preserve_overflow=scale!=1.)
+    result=_make_plan(window,max(1,int(available/scale)),content_size(window).height(),scale=scale,preserve_overflow=scale!=1.)
     window._compact_cache=(key,result)
     return result
 
@@ -439,12 +440,12 @@ def badge_slots(window,items,capacity,limit,priority=False,*,reserve_auto=False)
     return slots,capacity
 
 
-def _make_plan(window,limit,height,*,preserve_overflow=False):
+def _make_plan(window,limit,height,*,scale=1.,preserve_overflow=False):
     cfg=window.service.cfg;max_width=limit or cfg['resource_compact_width']
     side=compact_tile_height(cfg,height)
     if has_component_order(cfg) or cfg.get('resource_compact_readout_mode')=='multi':
         from capsule_order_layout import make_plan
-        return make_plan(window,max_width,height)
+        return make_plan(window,max_width,height,scale=scale)
     badges,active_count=compact_badges(window.service,window.component_pages['alert_almanac'])
     values=grouped_values(window)
     hardware=values.get('resources', [])
@@ -479,7 +480,7 @@ def _make_plan(window,limit,height,*,preserve_overflow=False):
     room-=runner_width
     mail_width=MAIL_STEP if cfg['resource_mail'] and cfg['resource_mail_icon'] and room-value_floor>=MAIL_STEP else 0
     room-=mail_width
-    face=min(compact_face_width(cfg,window.height()),max(0,room-value_floor-4)) if cfg['resource_face'] else 0
+    face=min(compact_face_width(cfg,window.height(),scale),max(0,room-value_floor-4)) if cfg['resource_face'] else 0
     face_gap=4 if face else 0
     capacity=room-face-face_gap
     available=capacity+clock_width
@@ -503,12 +504,12 @@ def _make_plan(window,limit,height,*,preserve_overflow=False):
             or cfg['resource_runner_enabled'] and not runner_width
             or cfg['resource_mail'] and cfg['resource_mail_icon'] and not mail_width
             or cfg['resource_clock'] and not clock
-            or cfg['resource_face'] and face<compact_face_width(cfg,window.height())):
+            or cfg['resource_face'] and face<compact_face_width(cfg,window.height(),scale)):
         from capsule_order_layout import make_plan
-        return make_plan(window,max_width,height)
+        return make_plan(window,max_width,height,scale=scale)
     if any(key=='almanac' for key,_ in badges) and not any(key=='almanac' and width>=STACKED_MIN_WIDTH for key,_,width,_ in (*active,*routine)):
         from capsule_order_layout import make_plan
-        return make_plan(window,max_width,height)
+        return make_plan(window,max_width,height,scale=scale)
     capacity=min(capacity,spare+ordinary_floor)
     tail=available-capacity
     pinned_groups=[];pinned_widths=[];used=0
@@ -525,7 +526,7 @@ def _make_plan(window,limit,height,*,preserve_overflow=False):
             # Use the component overflow layout so a narrow row can still reach
             # this card without putting its individual readings into other slots.
             from capsule_order_layout import make_plan
-            return make_plan(window,max_width,height)
+            return make_plan(window,max_width,height,scale=scale)
         else:extras.extend(group)
     room=capacity-used-(gap if used and extras else 0)
     pages=[('values',rows) for rows in packed(extras,room,dense,window,side)] if extras and room>=26 else [('values',[])]
@@ -1073,7 +1074,8 @@ def paint_compact(window,p,scroll=None,damage=None):
 def ball_details(window,limit,height=None,*,scale=None):
     height=content_size(window).height() if height is None else height
     scale=content_scale(window) if scale is None else scale
-    diameter=min(height,round(38/scale))
+    from resource_options import ball_diameter
+    diameter=min(height,round(ball_diameter(window.service.cfg)/scale))
     room=max(0,limit-diameter-(RUNNER_SLOT if window.service.cfg['resource_runner_enabled'] else 0))
     timers=[item for item in window.service.reminders() if item[0] in ('stopwatch','stopwatch_paused','alarm','alarm_due')]
     badges,left=badge_slots(window,timers,room,limit,priority=True)

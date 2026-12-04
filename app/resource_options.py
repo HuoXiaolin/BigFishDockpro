@@ -5,6 +5,7 @@ from grok_face_model import DEFAULTS as GROK_DEFAULTS, normalize as normalize_gr
 from resource_labels import clean_labels
 from content_sources import NEWS_FEED_PRESETS, clean_feeds
 from screen_layout import valid_record
+from panel_preferences import FOLD_SIZE_RANGE
 from spectrum_palettes import SPECTRUM_COLOR_MODES
 
 RUNNER_ANIMALS = {'cat': '小猫', 'dog': '小狗', 'rabbit': '小兔', 'bird':'小鸟', 'penguin':'小企鹅'}
@@ -207,7 +208,7 @@ DEFAULTS.update(resource_traffic=True,resource_app_traffic_auto_start=False,reso
                  resource_news=False,resource_news_feeds=[url for _,url in NEWS_FEED_PRESETS],resource_news_disabled_feeds=[],
                 resource_task_music=True,resource_task_music_colorful=False,resource_task_media_parts=list(TASK_MEDIA_PARTS),
                 resource_hide_unavailable=True,resource_limits={},resource_task_order=list(TASK_COLUMN_NAMES),
-                resource_compact_width=500,resource_compact_height=35,resource_compact_badge_height=20,resource_content_scale=100,resource_compact_metrics=list(COMPACT_METRICS),
+                resource_compact_width=500,resource_compact_height=35,resource_ball_diameter=0,resource_compact_badge_height=20,resource_content_scale=100,resource_compact_metrics=list(COMPACT_METRICS),
                 resource_compact_auto_width=True,resource_compact_pinned=['cpu','memory','gpu','network'],resource_compact_order=[],
                 resource_compact_ai=True,resource_compact_music=True,
                 resource_compact_density='dense',
@@ -236,6 +237,11 @@ DEFAULTS.update(resource_compact_zones={}, resource_clock_weekday=True, resource
                 resource_clock_festival=True)
 DEFAULTS.update(resource_compact_rotate_interval=6, **dict.fromkeys(ZONE_ROTATION_KEYS.values(), True))
 DEFAULTS.update(resource_almanac_interval=6, **{'resource_almanac_'+key:True for key in ALMANAC_CATEGORIES})
+
+
+def ball_diameter(cfg):
+    # Zero follows later height changes, including resizing the floating capsule.
+    return cfg.get('resource_ball_diameter', 0) or cfg['resource_compact_height']
 
 
 def compact_tile_height(cfg, height):
@@ -347,6 +353,11 @@ def migrate_rotation(cfg):
 
 def normalize(cfg,strict=False):
     migrate_rotation(cfg)
+    diameter = cfg.get('resource_ball_diameter', 0)
+    if type(diameter) is not int or (diameter != 0 and not FOLD_SIZE_RANGE[0] <= diameter <= FOLD_SIZE_RANGE[1]):
+        if strict:raise ValueError('灵动胶囊圆球直径无效。')
+        diameter = 0
+    cfg['resource_ball_diameter'] = diameter
     # The old value came from the manual record button, not an auto-start preference.
     cfg.pop('resource_app_traffic', None)
     cfg.setdefault('resource_app_fold',DEFAULTS['resource_app_fold'])

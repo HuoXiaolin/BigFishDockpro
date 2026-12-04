@@ -101,6 +101,7 @@ def check_grok_center(checks):
 
     for state in SCENES:
         face.choose(state)
+        paint()
         with patch.object(face,'paint_belts'), patch.object(face,'paint_effect'):
             for elapsed in (0.,.33):
                 now = face.started + elapsed
@@ -115,6 +116,20 @@ def check_grok_center(checks):
         if SCENES[state].effect in ('orbit','radar','progress','pulse','alert'):
             paint()
             assert any(image.pixelColor(50,y).alpha()>40 for y in range(8,16)), state
+        if face.loops_effect:
+            def outer_pixels():
+                return tuple(image.pixel(x,y) for y in range(8,92) for x in range(8,92)
+                             if (x-49.5)**2+(y-49.5)**2>32**2)
+            frames=[]
+            for elapsed in (1.2,1.6,2.3):
+                now=face.started+elapsed
+                paint()
+                frames.append(outer_pixels())
+            assert len(set(frames))==3,state
+        elif SCENES[state].effect in ('pulse','alert'):
+            now=face.started+1.2
+            paint()
+            assert max(image.pixelColor(50,y).alpha() for y in range(8,16))==0,state
     face.choose('idle')
     face.trigger('emphasis')
     now += .255
