@@ -129,6 +129,158 @@ def run(api,runtime,app,output,checks):
     check_manual_end(api,overview,provider,now)
     overview.deleteLater()
     checks.append('All warning rows, hazard glyphs, fallback symbol and distinct official levels render. The shared AI footer fits one or two lines below reset cards and only formats subscription-period metadata.')
+    check_tomorrow_reminder(checks)
+    check_tomorrow_settings(api, runtime.resources, app, output, checks)
+    check_tomorrow_capsule(runtime.resources, alerts['滨海'], app, output, checks)
+
+
+def reminder_forecast_row(now, name='天津市 · 武清区'):
+    day = now.date()
+    return dict(name=name, updated=now.timestamp(),
+                utc_offset_seconds=int(now.astimezone().utcoffset().total_seconds()),
+                temperature=16, code=0, condition='晴', hourly=[],
+                days=[dict(date=(day - timedelta(days=1)).isoformat(), condition='阴', low=2, high=10),
+                      dict(date=day.isoformat(), condition='晴', low=5, high=20),
+                      dict(date=(day + timedelta(days=1)).isoformat(), code=61, condition='雨', low=8, high=16),
+                      dict(date=(day + timedelta(days=2)).isoformat(), code=71, condition='雪', low=-3, high=1)])
+
+
+def check_tomorrow_reminder(checks):
+    from PyQt5.QtCore import QObject
+    from resource_extras import ResourceExtras
+    from resource_options import DEFAULTS
+    from resource_weather import forecast_reminder_times, tomorrow_forecast_reminder
+
+    before = datetime(2026, 12, 4, 17, 59, 59)
+    start = before + timedelta(seconds=1)
+    midnight = datetime(2026, 12, 5)
+    end = midnight + timedelta(hours=2)
+    assert forecast_reminder_times(before, '18:00') == (None, start)
+    assert forecast_reminder_times(start, '18:00') == (start, midnight)
+    assert forecast_reminder_times(midnight, '18:00') == (start, end)
+    assert forecast_reminder_times(end, '18:00') == (None, start + timedelta(days=1))
+    custom = start.replace(hour=19, minute=30)
+    assert forecast_reminder_times(custom, '19:30') == (custom, midnight)
+
+    row = reminder_forecast_row(before)
+    forecast = tomorrow_forecast_reminder(row, start, start)
+    assert forecast['text'] == '明日雨 8～16℃ · 较今天最高降4℃、最低升3℃'
+    assert forecast['code'] == 61 and forecast['date'] == '2026-12-05'
+    assert tomorrow_forecast_reminder(dict(row, days=[]), start, start) is None
+    assert tomorrow_forecast_reminder(dict(row, updated=start.timestamp()-90000), start, start) is None
+
+    service = QObject()
+    service.cfg = dict(DEFAULTS, resource_weather=True, resource_weather_days=1)
+    extra = ResourceExtras(service)
+    try:
+        extra.weather = [row]
+        extra.schedule_expiry(before.timestamp())
+        assert not extra.forecast_reminders and extra.warning_timer.interval() in (1000, 1001)
+        extra.schedule_expiry(start.timestamp())
+        assert extra.forecast_reminders[row['name']] == forecast
+        extra.weather = [dict(row, error='暂时无法更新')]
+        extra.schedule_expiry(midnight.timestamp())
+        after_midnight = extra.forecast_reminders[row['name']]
+        assert after_midnight['id'] == forecast['id']
+        assert after_midnight['text'] == '今日雨 8～16℃ · 较昨天最高降4℃、最低升3℃'
+        extra.schedule_expiry((end-timedelta(seconds=1)).timestamp())
+        assert extra.forecast_reminders and extra.warning_timer.interval() in (1000, 1001)
+        extra.schedule_expiry(end.timestamp())
+        assert not extra.forecast_reminders
+        service.cfg['resource_weather_tomorrow_alert'] = False
+        extra.schedule_expiry((midnight-timedelta(minutes=5)).timestamp())
+        assert not extra.forecast_reminders and not extra.warning_timer.isActive()
+    finally:
+        extra.close()
+    checks.append('Forecast reminders begin at the selected local time, retain the same forecast after midnight, and expire at 02:00.')
+
+
+def check_tomorrow_settings(api, service, app, output, checks):
+    from PyQt5.QtCore import QTime
+    from resource_settings import ResourceOptions
+    from settings_sections import STATUS
+
+    enabled_key = 'resource_weather_tomorrow_alert'
+    time_key = 'resource_weather_tomorrow_time'
+    original = {key: service.cfg[key] for key in (enabled_key, time_key)}
+    settings = ResourceOptions(service)
+    try:
+        settings.show_page(STATUS)
+        time_field = settings.fields[time_key]
+        assert settings.fields[enabled_key].isChecked() and time_field.time() == QTime(18, 0)
+        settings.show()
+        app.processEvents()
+        scroll = settings.tabs.widget(STATUS).layout().itemAt(0).widget()
+        scroll.ensureWidgetVisible(time_field, 16, 84)
+        app.processEvents()
+        settings.grab().save(str(output / 'tomorrow-weather-settings.png'))
+        time_field.setTime(QTime(19, 30))
+        settings.fields[enabled_key].setChecked(False)
+        assert not time_field.isEnabled()
+        settings.show_page(0)
+        settings.show_page(STATUS)
+        restored = settings.fields[time_key]
+        assert not restored.isEnabled() and restored.time() == QTime(19, 30)
+        assert settings.commit()
+        saved = api.load_config()
+        assert not saved[enabled_key] and saved[time_key] == '19:30'
+    finally:
+        settings.reject()
+        settings.deleteLater()
+        service.set_options(**original)
+    checks.append('The weather settings default to an enabled 18:00 notification and keep both the switch and edited time across tab changes and save.')
+
+
+def check_tomorrow_capsule(service, bulletin_data, app, output, checks):
+    now = datetime.now()
+    city = '天津市 · 滨海新区'
+    row = dict(reminder_forecast_row(now, city), **bulletin_data)
+    first = row['warnings'][0]
+    row['warnings'] = [first]
+    time_setting = (now-timedelta(minutes=2)).strftime('%H:%M')
+    auto_compact = service.auto_compact
+    try:
+        with patch.dict(service.cfg, resource_enabled=True, resource_collapsed=True, resource_weather=True,
+                        resource_compact_width=540, resource_alert_weather=True, resource_weather_tomorrow_alert=True,
+                        resource_capsule_taskbar=False, resource_edge_hide=False, resource_app_fold='off',
+                        resource_fold='pill', resource_weather_location=False, resource_weather_cities=[city],
+                        resource_weather_tomorrow_time=time_setting):
+            service.auto_compact = None
+            service.sync()
+            window = service.window
+            extra = service.extras
+            extra.weather = [row]
+            extra.schedule_expiry(now.timestamp())
+            service.display()
+            forecast = extra.forecast_reminders[city]
+            assert service.weather_alert()[1] == first['label']
+            assert window.component_timers['alert_weather'].isActive()
+            window.grab().save(str(output / 'weather-rotation-warning.png'))
+            index = window.reminder_kinds.index('weather_notice')
+            before_width = window.width()
+            before_cell = QRectF(window.reminder_bounds[index])
+            assert window.step_component('alert_weather', 1)
+            forecast_badge = ('weather_notice', f"{forecast['text']} · {forecast['compact_name']}")
+            assert forecast_badge in service.reminders() and len(service.weather_reminders()) == 2
+            assert window.ball_notice() is None and window.compact_notice is None
+            window.grab().save(str(output / 'weather-rotation-forecast.png'))
+            index = window.reminder_kinds.index('weather_notice')
+            assert window.width() == before_width and window.reminder_bounds[index] == before_cell
+            assert window.step_component('alert_weather', 1) and service.weather_alert()[1] == first['label']
+            assert service.fold(False, automatic=True)
+            window.select_page('weather')
+            service.display()
+            weather_view = window.weather_view
+            app.processEvents()
+            buttons = weather_view.warning_list.buttons
+            assert list(buttons) == [first['id'], forecast['id']]
+            assert buttons[forecast['id']].text() == forecast['text']
+            assert buttons[first['id']].height() == buttons[forecast['id']].height()
+            window.grab().save(str(output / 'weather-forecast-and-warning.png'))
+    finally:
+        service.auto_compact = auto_compact
+        service.sync()
+    checks.append('The same compact weather slot rotates warnings and forecasts without resizing, and the weather page shows both in its warning list.')
 
 
 def check_manual_end(api, overview, provider, now):

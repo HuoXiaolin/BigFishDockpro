@@ -404,10 +404,10 @@ def readouts_changed(layout, previous, current, width):
             or any(group[previous.left % len(group)] != group[current.left % len(group)] for group in layout['pinned_groups']))
 
 
-def info_width(cfg,kind,label):
+def info_width(cfg,kind,label,*,rotating_weather=False):
     """None for a short status, zero for an adaptive title, otherwise a logical-pixel cap."""
     if kind not in INFO_REMINDERS:return None
-    if kind=='weather_notice':
+    if kind=='weather_notice' and not rotating_weather:
         from resource_weather import RAIN_NOTICES
         if label.partition(' · ')[0] in (*RAIN_NOTICES,'雪','雾'):return None
     if cfg.get('resource_info_auto_'+kind,False):return 0
@@ -426,7 +426,10 @@ def badge_slots(window,items,capacity,limit,priority=False,*,reserve_auto=False)
             text_width=natural-CONTENT_TEXT_LEFT-CONTENT_PADDING
         else:
             text_width=metrics.horizontalAdvance(label)
-            cap=info_width(window.service.cfg,kind,label)
+            weather=(window.service.weather_rotation_labels() if kind=='weather_notice' else ())
+            if len(weather)>1:
+                text_width=max(metrics.horizontalAdvance(candidate) for candidate in weather)
+            cap=info_width(window.service.cfg,kind,label,rotating_weather=len(weather)>1)
             if cap is None:cap=144 if kind=='quota_notice' else 110 if kind=='weather_notice' else 72
             elif cap==0:cap=44 if reserve_auto else limit
             natural=min(cap,max(44,text_width+25))
@@ -535,6 +538,8 @@ def _make_plan(window,limit,height,*,scale=1.,preserve_overflow=False):
     component_counts = {'resources':len(hardware)}
     if any(kind == 'almanac' and width >= STACKED_MIN_WIDTH for kind, _, width, _ in (*active, *routine)):
         component_counts['alert_almanac'] = len(almanac_badge_lines(cfg))
+    if any(kind=='weather_notice' and width>=37 for kind,_,width,_ in active):
+        component_counts['alert_weather'] = len(window.service.weather_rotation_labels())
     periods = {'left':lcm(len(pages),*(len(g) for g in pinned_groups)), 'right':len(capsule_headers(cfg,clock)) if clock else 1}
     count=lcm(*periods.values())
     pages=(pages*((count+len(pages)-1)//len(pages)))[:count]
@@ -542,7 +547,7 @@ def _make_plan(window,limit,height,*,scale=1.,preserve_overflow=False):
     prefix=max((sum(min(cell_width(r,dense,window,side),room) for r in rows)+gap*max(0,len(rows)-1) for _,rows in pages),default=0)
     natural=16+face+face_gap+tail+runner_width+mail_width+used+(gap if used and prefix else 0)+min(prefix,room)
     needs={kind:max(0,text_width+25-width) for kind,label,width,text_width in (*active,*routine)
-           if info_width(cfg,kind,label)==0}
+           if info_width(cfg,kind,label,rotating_weather=component_counts.get('alert_weather',0)>1)==0}
     if needs:
         from capsule_order_layout import share_space
         page_rows=pages[window.page_turns.left%len(pages)][1]
@@ -595,6 +600,10 @@ def reminder_weather(window,kind,label):
     if kind!='weather_notice':return None
     title=label.partition(' · ')[0].split(' +')[0]
     extra=window.service.extras
+    forecasts=getattr(extra,'forecast_reminders',{})
+    forecast=next(iter(forecasts.values()),None)
+    if forecast and label==f"{forecast['text']} · {forecast['compact_name']}":
+        return forecast
     alert=extra.leading_warning() if extra else None
     return alert if alert and alert['label']==title else {'label':title}
 

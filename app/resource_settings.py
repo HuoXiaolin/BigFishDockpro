@@ -1,11 +1,11 @@
 """Preferences shared by the desktop monitor and the independent taskbar readout."""
 from weakref import proxy
 from component_settings import section
-from PyQt5.QtCore import Qt, QRectF, QSignalBlocker, QUrl
+from PyQt5.QtCore import Qt, QRectF, QSignalBlocker, QTime, QUrl
 from PyQt5.QtGui import QColor, QDesktopServices, QPainter
 from PyQt5.QtWidgets import (QWidget,QDialog,QStackedWidget,QFrame,QLabel,QPushButton,QLineEdit,QColorDialog,QScrollArea,QDoubleSpinBox,
                              QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QListWidget,QListWidgetItem,
-                             QAbstractItemView,QSizePolicy)
+                             QAbstractItemView,QSizePolicy,QTimeEdit)
 from appearance_presets import BACKDROP_MODES,COLOR_MODES,CONTENT_MODES,material_choices
 from window_backdrop import BACKDROP_HINT
 from component_passthrough import CHOICES,LEGACY,individual,selection_changes
@@ -207,7 +207,8 @@ class ResourceOptions(QDialog):
          'resource_runner_enabled','resource_runner_animal','resource_runner_speed','resource_runner_metric','resource_runner_device'},
         {'resource_compact_auto_width','resource_compact_width','resource_compact_height','resource_ball_diameter','resource_compact_badge_height','resource_content_scale','resource_expanded_width','resource_expanded_height',
          'resource_compact_density','resource_compact_rings','resource_compact_rotate_interval',*ZONE_ROTATION_KEYS.values()},
-        {'resource_alert_battery','resource_alert_weather','resource_device_palette', *('resource_alert_'+key for key in DEVICE_ALERTS)},
+        {'resource_alert_battery','resource_alert_weather','resource_weather_tomorrow_alert','resource_weather_tomorrow_time',
+         'resource_device_palette', *('resource_alert_'+key for key in DEVICE_ALERTS)},
         {'resource_music','resource_lyrics','resource_music_text','resource_equalizer'},
         {'resource_mail','resource_mail_notifications','resource_alert_mail_code','resource_mail_interval','resource_mail_icon'},
         {'resource_news'},
@@ -238,6 +239,8 @@ class ResourceOptions(QDialog):
                         widget.setCurrentIndex(max(0, widget.findData(value)))
                     elif isinstance(widget, QLineEdit):
                         widget.setText(value)
+                    elif isinstance(widget, QTimeEdit):
+                        widget.setTime(QTime.fromString(value, 'HH:mm'))
                     elif isinstance(widget,(QDoubleSpinBox,BallDiameterField)):
                         widget.setValue(value)
                     elif isinstance(widget, ModernSpinBox):
@@ -269,6 +272,8 @@ class ResourceOptions(QDialog):
                 self.fields['resource_face_switch_minutes'].setEnabled(self.fields['resource_face_auto_switch'].isChecked())
             elif index == 7:
                 self.weather_cities.setText(draft['text'])
+            elif index == STATUS:
+                self.sync_weather_reminder_fields()
             elif index == NEWS:
                 self.news_feeds.setPlainText(draft['feeds'])
         root = self.tabs.widget(index)
@@ -296,7 +301,13 @@ class ResourceOptions(QDialog):
             return widget.value()
         if isinstance(widget, QLineEdit):
             return widget.text().strip()
+        if isinstance(widget, QTimeEdit):
+            return widget.time().toString('HH:mm')
         return widget.isChecked()
+
+    def sync_weather_reminder_fields(self, *_):
+        tomorrow = self.fields['resource_weather_tomorrow_alert']
+        self.fields['resource_weather_tomorrow_time'].setEnabled(tomorrow.isChecked())
 
     def sync_limit_labels(self,enabled):
         from hardware_calibration import REFERENCE_MAX
@@ -948,6 +959,22 @@ class ResourceOptions(QDialog):
             compact=section(layout,'收起时自动提醒')
             for key in ('resource_alert_battery','resource_alert_weather'):
                 self.fields[key]=check(REMINDER_OPTIONS[key],cfg[key]);compact.addWidget(self.fields[key])
+            weather = self.fields['resource_alert_weather']
+            weather.setToolTip('控制胶囊收起时的天气提醒色块。')
+            tomorrow = self.fields['resource_weather_tomorrow_alert'] = check('明日天气提醒', cfg['resource_weather_tomorrow_alert'])
+            compact.addWidget(tomorrow)
+            reminder_time = self.fields['resource_weather_tomorrow_time'] = QTimeEdit()
+            reminder_time.setDisplayFormat('HH:mm')
+            reminder_time.setButtonSymbols(QTimeEdit.NoButtons)
+            reminder_time.setMaximumWidth(110)
+            reminder_time.setTime(QTime.fromString(cfg['resource_weather_tomorrow_time'], 'HH:mm'))
+            reminder_time.setAccessibleName('明日天气提醒时间')
+            reminder_time.setToolTip('按本机时间开始显示，持续到次日 02:00。')
+            timing = QFormLayout()
+            timing.addRow('提醒时间（本机）', reminder_time)
+            compact.addLayout(timing)
+            tomorrow.toggled.connect(self.sync_weather_reminder_fields)
+            self.sync_weather_reminder_fields()
             devices=section(layout,'键盘与设备状态')
             form=QFormLayout();devices.addLayout(form)
             palette=combo(form,'resource_device_palette','图标配色',[(v,k) for k,v in DEVICE_PALETTES.items()],cfg['resource_device_palette'],self.fields)

@@ -161,7 +161,7 @@ REMINDER_OPTIONS={
     'resource_alert_water':'喝水时间到', 'resource_alert_battery':'电脑电量低于或等于 15%',
     'resource_alert_almanac':'节气与节日提醒',
     'resource_alert_mail_code':'收起时显示邮箱验证码',
-    'resource_alert_weather':'气象预警与雨雪雾等天气提醒',
+    'resource_alert_weather':'天气提醒（气象预警与预报）',
 }
 REMINDER_OPTIONS.update({'resource_alert_'+key: title for key,title in DEVICE_ALERTS.items()})
 COMPACT_BADGE_HEIGHT_RANGE=(16,40)
@@ -204,6 +204,7 @@ DEFAULTS.update(resource_traffic=True,resource_app_traffic_auto_start=False,reso
                 resource_face_auto_switch=False,resource_face_switch_minutes=FACE_SWITCH_DEFAULT,
                 resource_weather=False,resource_alert_weather=True,resource_weather_location=True,resource_weather_alert_sound=False,
                 resource_weather_cities=[],resource_weather_compact=True,resource_weather_days=3,resource_weather_warning_hours=8,
+                resource_weather_tomorrow_alert=True,resource_weather_tomorrow_time='18:00',
                 resource_weather_thresholds=list(WEATHER_THRESHOLDS),
                  resource_news=False,resource_news_feeds=[url for _,url in NEWS_FEED_PRESETS],resource_news_disabled_feeds=[],
                 resource_task_music=True,resource_task_music_colorful=False,resource_task_media_parts=list(TASK_MEDIA_PARTS),
@@ -397,6 +398,12 @@ def normalize(cfg,strict=False):
         if strict:raise ValueError('预警显示时长必须是 1 至 168 小时的整数。')
         hours=DEFAULTS['resource_weather_warning_hours']
     cfg['resource_weather_warning_hours']=hours
+    reminder_time = cfg.get('resource_weather_tomorrow_time', DEFAULTS['resource_weather_tomorrow_time'])
+    if not isinstance(reminder_time, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', reminder_time):
+        if strict:
+            raise ValueError('明日天气提醒时间须为有效的 24 小时时间。')
+        reminder_time = DEFAULTS['resource_weather_tomorrow_time']
+    cfg['resource_weather_tomorrow_time'] = reminder_time
     cfg['resource_weather_thresholds']=clean_weather_thresholds(cfg.get('resource_weather_thresholds',list(WEATHER_THRESHOLDS)),strict)
     if cfg.get('resource_air_source','auto') not in ('auto','cams','qweather'):
         if strict:raise ValueError('空气质量来源无效。')
@@ -510,7 +517,7 @@ def normalize(cfg,strict=False):
                 'resource_agenda','resource_water_enabled','resource_compact_ai','resource_compact_music','resource_reminder_sound',
                 'resource_face_auto_switch','resource_runner_enabled','resource_tray_runner_enabled',
                 'resource_mail','resource_mail_notifications','resource_mail_icon','resource_weather_location',
-                'resource_weather_alert_sound','resource_clock_weekday','resource_clock_lunar','resource_clock_festival',
+                'resource_weather_alert_sound','resource_weather_tomorrow_alert','resource_clock_weekday','resource_clock_lunar','resource_clock_festival',
                 'resource_auto_calibrate',*('resource_info_auto_'+k for k in INFO_REMINDERS),
                 *('resource_almanac_'+k for k in ALMANAC_CATEGORIES),*ZONE_ROTATION_KEYS.values(),*REMINDER_OPTIONS):
         if type(cfg.get(key,DEFAULTS[key])) is not bool:

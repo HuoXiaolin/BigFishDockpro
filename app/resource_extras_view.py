@@ -432,22 +432,29 @@ class WeatherWarnings(QWidget):
         while self.box.count():
             widget=self.box.takeAt(0).widget();widget.hide();widget.deleteLater()
         for alert in alerts:
-            issued=datetime.fromtimestamp(alert['issued'],BEIJING)
-            source=alert['source'];identifier=alert['id']
-            url=(f'https://weather.cma.cn/web/alarm/{identifier}.html' if source==CMA else
-                 f'https://www.nmc.cn/publish/alarm/{identifier}.html')
-            summary=f"{alert['label']} · {alert['area']}" if alert['area'] else alert['label']
+            identifier=alert['id']
+            if alert.get('forecast'):
+                summary=alert['text']
+                meta=f"{alert['name']} · Open-Meteo · {alert['date']} 天气预报"
+                detail_text=f'{escape(meta)}<br>{escape(alert["text"])}'
+            else:
+                issued=datetime.fromtimestamp(alert['issued'],BEIJING)
+                source=alert['source']
+                url=(f'https://weather.cma.cn/web/alarm/{identifier}.html' if source==CMA else
+                     f'https://www.nmc.cn/publish/alarm/{identifier}.html')
+                summary=f"{alert['label']} · {alert['area']}" if alert['area'] else alert['label']
+                meta=f'{source} · {issued:%m/%d %H:%M} 发布（北京时间）'
+                if row.get('warning_status')=='unavailable':meta+=' · 上次更新'
+                body=escape(alert['description'] or alert['title']).replace('\n','<br>')
+                detail_text=f'{body}<br>{escape(meta)} · <a href="{url}">查看原文</a>'
             button=WeatherAction(self.owner,alert);button.setText(summary);button.setAccessibleName(summary)
             button.setCheckable(True);button.setChecked(identifier in expanded)
             button.setFixedHeight(26);button.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
-            meta=f'{source} · {issued:%m/%d %H:%M} 发布（北京时间）'
-            if row.get('warning_status')=='unavailable':meta+=' · 上次更新'
-            button.setToolTip(meta)
+            button.setToolTip(f'{summary}\n{meta}' if alert.get('forecast') else meta)
             self.box.addWidget(button);self.buttons[identifier]=button
             detail=QLabel();detail.setWordWrap(True);detail.setTextFormat(Qt.RichText);detail.setOpenExternalLinks(True)
             detail.setContentsMargins(9,2,8,5)
-            body=escape(alert['description'] or alert['title']).replace('\n','<br>')
-            detail.setText(f'{body}<br>{escape(meta)} · <a href="{url}">查看原文</a>')
+            detail.setText(detail_text)
             self.box.addWidget(detail);detail.setVisible(button.isChecked());button.toggled.connect(detail.setVisible)
         self.setVisible(bool(alerts))
 
@@ -488,7 +495,11 @@ class WeatherView(QWidget):
     def refresh_warnings(self):
         row=self.cards.selected_row()
         from weather_alerts import active_alerts
-        self.warning_list.update_row(row,active_alerts(row,hours=self.owner.service.cfg['resource_weather_warning_hours']))
+        service=self.owner.service
+        alerts=active_alerts(row,hours=service.cfg['resource_weather_warning_hours'])
+        if service.extras and (forecast:=service.extras.forecast_reminders.get(row.get('name'))):
+            alerts.append(forecast)
+        self.warning_list.update_row(row,alerts)
     def refresh(self):
         service=self.owner.service;extra=service.extras
         self.setVisible(service.cfg['resource_weather'])

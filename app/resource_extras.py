@@ -1,5 +1,7 @@
 """Background weather updates for the enabled resource capsule or card."""
-from PyQt5.QtCore import QObject,QTimer,Qt
+from datetime import datetime
+
+from PyQt5.QtCore import QObject, QTimer, Qt
 
 
 class ResourceExtras(QObject):
@@ -11,7 +13,9 @@ class ResourceExtras(QObject):
         self.location_retry=QTimer(self);self.location_retry.setSingleShot(True);self.location_retry.setTimerType(Qt.PreciseTimer)
         self.location_retry.timeout.connect(self.refresh_weather)
         self.warning_timer=QTimer(self);self.warning_timer.setSingleShot(True)
+        self.warning_timer.setTimerType(Qt.PreciseTimer)
         self.warning_timer.timeout.connect(self.expire_warnings)
+        self.forecast_reminders = {}
     def sync(self):
         if self.closed:return
         cfg=self.service.cfg;cities=tuple(cfg['resource_weather_cities']);source=cfg['resource_air_source']
@@ -30,7 +34,9 @@ class ResourceExtras(QObject):
             elif not self.weather_timer.isActive():self.refresh_weather()
             if not self.weather_timer.isActive():self.weather_timer.start()
             self.schedule_expiry()
-        else:self.pause();self.weather_key=();self.weather=[];self.location_status='disabled';self.location_name=None
+        else:
+            self.pause();self.weather_key=();self.weather=[];self.location_status='disabled';self.location_name=None
+            self.forecast_reminders.clear()
     def located_city(self):
         return self.location_name or next((row['name'] for row in self.weather if row.get('located')),None)
 
@@ -49,12 +55,15 @@ class ResourceExtras(QObject):
     def leading_warning(self):
         return max(self.published(),key=lambda item:(item[0]['rank'],item[0]['issued']),default=(None,None))[0]
 
-    def schedule_expiry(self):
+    def schedule_expiry(self, now=None):
         import time
         from weather_alerts import display_until
-        now=time.time()
+        now=time.time() if now is None else now
         hours=self.service.cfg['resource_weather_warning_hours']
-        deadline=min((display_until(a,row,hours) for row in self.weather for a in self.warnings(row,now)),default=None)
+        deadlines=[display_until(a,row,hours) for row in self.weather for a in self.warnings(row,now)]
+        if (boundary := self.update_forecast_reminders(datetime.fromtimestamp(now))) is not None:
+            deadlines.append(boundary.timestamp())
+        deadline=min(deadlines,default=None)
         if deadline is None:self.warning_timer.stop()
         else:self.warning_timer.start(max(1,int((deadline-now)*1000)+1))
 
@@ -62,6 +71,21 @@ class ResourceExtras(QObject):
         if self.closed:return
         self.schedule_expiry()
         self.service.display()
+
+    def update_forecast_reminders(self, now):
+        cfg = self.service.cfg
+        self.forecast_reminders.clear()
+        if not (cfg['resource_weather'] and cfg['resource_weather_tomorrow_alert']):
+            return None
+        from resource_weather import forecast_reminder_times, tomorrow_forecast_reminder
+
+        start, boundary = forecast_reminder_times(now, cfg['resource_weather_tomorrow_time'])
+        if start is not None:
+            self.forecast_reminders.update(
+                (reminder['name'], reminder) for row in self.weather
+                if (reminder := tomorrow_forecast_reminder(row, start, now)) is not None
+            )
+        return boundary
 
     def weather_alert(self, *, compact=False):
         from resource_weather import active_weather_notice, compact_place_name

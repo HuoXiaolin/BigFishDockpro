@@ -215,7 +215,8 @@ def build(toolchain):
     for item in pin['files']:
         if sha(ROOT/'references/ShellStyler'/item['name'])!=item['sha256']:
             raise ValueError('Pinned shell source changed: '+item['name'])
-    sources=[*(p for p in SOURCE.iterdir() if p.suffix in ('.cpp','.h','.manifest')),ROOT/'tools/prepare_shell_appearance.py',* (ROOT/'references/ShellStyler').glob('*'),*(ROOT/'references/MinHook').rglob('*.c'),*(ROOT/'references/MinHook').rglob('*.h')]
+    app_icon=ROOT/'assets/dock.ico'
+    sources=[app_icon,*(p for p in SOURCE.iterdir() if p.suffix in ('.cpp','.h','.manifest')),ROOT/'tools/prepare_shell_appearance.py',* (ROOT/'references/ShellStyler').glob('*'),*(ROOT/'references/MinHook').rglob('*.c'),*(ROOT/'references/MinHook').rglob('*.h')]
     fingerprint=hashlib.sha256(''.join(str(p.relative_to(ROOT))+sha(p) for p in sorted(sources) if p.is_file()).encode()).hexdigest()
     stamp=BUILD/'stamp.json'
     if stamp.is_file() and all((PAYLOAD/name).is_file() for name in (*NAMES,'manifest.json')):
@@ -289,8 +290,10 @@ def build(toolchain):
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(run,engine_commands))
     print('Building '+NAMES[0],flush=True)
-    run([compiler,*cxx,'-static','-municode','-mwindows',SOURCE/'launcher.cpp','-lshell32','-ladvapi32','-Wl,--no-insert-timestamp','-o',PAYLOAD/NAMES[0]])
     windres=toolchain/'mingw/mingw64/bin/windres.exe'
+    (BUILD/'launcher.rc').write_text(f'1 ICON "{app_icon.as_posix()}"\n',encoding='utf-8')
+    run([windres,'-i',BUILD/'launcher.rc','-o',BUILD/'launcher-res.o'])
+    run([compiler,*cxx,'-static','-municode','-mwindows',SOURCE/'launcher.cpp',BUILD/'launcher-res.o','-lshell32','-ladvapi32','-Wl,--no-insert-timestamp','-o',PAYLOAD/NAMES[0]])
     (BUILD/'probe.rc').write_text('1 24 "'+(SOURCE/'probe.manifest').as_posix()+'"\n')
     run([windres,'-i',BUILD/'probe.rc','-o',BUILD/'probe-res.o'])
     run([compiler,*cxx,'-static','-municode','-mwindows',SOURCE/'probe.cpp',BUILD/'probe-res.o','-lshell32','-o',BUILD/'BigFishShellProbe.exe'])

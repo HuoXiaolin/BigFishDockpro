@@ -7,11 +7,14 @@ import subprocess
 from pathlib import Path
 from urllib.request import Request,urlopen
 
+from PyInstaller.utils.win32.icon import CopyIcons_FromIco
+
 ROOT=Path(__file__).resolve().parents[1]
 URL='https://github.com/GameTechDev/PresentMon/releases/download/v2.3.1/PresentMon-2.3.1-x64.exe'
 SHA='364e5d98d4d134bd54dd25c22ed2ca2f4883f8bc3ed6502bee0c151e3436d30c'
 TARGET=ROOT/'artifacts'/'presentmon'/'PresentMon.exe'
 ORIGINAL=TARGET.with_name('PresentMon-2.3.1-original.exe')
+APP_ICON=ROOT/'assets'/'dock.ico'
 
 def verified(path):
     return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == SHA
@@ -19,7 +22,6 @@ def verified(path):
 
 def prepare():
     import pefile
-    from PyInstaller.utils.win32.icon import CopyIcons_FromIco
 
     TARGET.parent.mkdir(parents=True, exist_ok=True)
     if not verified(ORIGINAL):
@@ -36,7 +38,7 @@ def prepare():
 
     staged = TARGET.with_suffix('.pending.exe')
     shutil.copyfile(ORIGINAL, staged)
-    CopyIcons_FromIco(str(staged), [str(ROOT/'assets'/'dock.ico')])
+    CopyIcons_FromIco(str(staged), [str(APP_ICON)])
     # An icon resource changes the Authenticode hash of the derivative.
     with pefile.PE(str(staged)) as image, pefile.PE(str(ORIGINAL)) as vendor:
         directory = image.OPTIONAL_HEADER.DATA_DIRECTORY[4]
@@ -56,12 +58,13 @@ def prepare_desktop_probe(toolchain):
     target = TARGET.with_name('DesktopFrameProbe.exe')
     stamp = target.with_suffix('.sha256')
     args = ['-std=c++17', '-O2', '-static', '-Wall', '-Wextra', '-Werror']
-    fingerprint = hashlib.sha256(source.read_bytes() + os.fsencode(compiler) +
+    fingerprint = hashlib.sha256(source.read_bytes() + APP_ICON.read_bytes() + os.fsencode(compiler) +
                                  subprocess.check_output([compiler, '-dumpfullversion']) +
                                  ' '.join(args).encode('ascii')).hexdigest()
     if not target.is_file() or not stamp.is_file() or stamp.read_text('ascii') != fingerprint:
         staged = target.with_suffix('.pending.exe')
         subprocess.run([compiler, *args, str(source), '-o', str(staged), '-ld3d11', '-ldxgi', '-ldxguid'], check=True)
+        CopyIcons_FromIco(str(staged), [str(APP_ICON)])
         os.replace(staged, target)
         stamp.write_text(fingerprint, encoding='ascii')
     return target

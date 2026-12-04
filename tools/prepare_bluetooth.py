@@ -20,6 +20,7 @@ TASKBAR=ROOT/'tools'/'TaskbarSpace.cs'
 APP_TRAFFIC=ROOT/'tools'/'AppTraffic.cs'
 TOUCHPAD=ROOT/'tools'/'TouchpadEvents.cs'
 TARGET=ROOT/'artifacts'/'generated'/'DesktopResourceProbe.exe'
+APP_ICON=ROOT/'assets'/'dock.ico'
 SHARED_DOTNET=Path(r'D:\Agant\toolchain\dotnet\dotnet.exe')
 
 
@@ -28,7 +29,7 @@ def prepare(dotnet: Path = SHARED_DOTNET):
     libraries=prepare_fan_monitor.prepare()
     fan_monitor=next(p for p in libraries if p.name=='LibreHardwareMonitorLib.dll')
     sources=(SOURCE,PERIPHERALS,CUSTOM_PERIPHERALS,SENSORS,GPU_MEMORY,CPU,EXTENDED,FANS,TASKBAR,APP_TRAFFIC,LOCATION,TOUCHPAD)
-    inputs=(*sources,*MODULES,*libraries,Path(__file__),Path(prepare_fan_monitor.__file__))
+    inputs=(*sources,*MODULES,*libraries,APP_ICON,Path(__file__),Path(prepare_fan_monitor.__file__))
     if TARGET.is_file() and TARGET.stat().st_mtime_ns>=max(p.stat().st_mtime_ns for p in inputs):return TARGET
     dotnet=dotnet.resolve()
     env=dict(os.environ,DOTNET_CLI_TELEMETRY_OPTOUT='1',DOTNET_NOLOGO='1',
@@ -51,7 +52,7 @@ def prepare(dotnet: Path = SHARED_DOTNET):
     with tempfile.TemporaryDirectory(dir=TARGET.parent) as folder:
         output=Path(folder)/TARGET.name
         args=[str(dotnet),str(compiler),'/nologo','/noconfig','/nostdlib+','/optimize+',
-              '/target:exe','/platform:x64','/out:'+str(output)]
+              '/target:exe','/platform:x64','/win32icon:'+str(APP_ICON),'/out:'+str(output)]
         args+=['/resource:'+str(module)+','+module.name for module in MODULES]
         args+=['/resource:'+str(library)+',FanMonitor.'+library.name for library in libraries]
         result=subprocess.run(args+['/reference:'+str(p) for p in refs]+[str(p) for p in sources],

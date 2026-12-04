@@ -2,7 +2,7 @@
 import json
 import math
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, time as local_time, timezone, timedelta
 from urllib.parse import urlencode
 from PyQt5.QtCore import pyqtSignal
 from background_worker import BackgroundWorker
@@ -203,9 +203,58 @@ def forecast(name,lookup=fetch_json,coordinates=None):
                 utc_offset_seconds=offset,updated=time.time())
 
 
-def weather_time(row):
+def weather_time(row, now=None):
     # Sunrise and sunset from this response use the same fixed offset.
-    return datetime.now(timezone(timedelta(seconds=row.get('utc_offset_seconds',SHANGHAI_OFFSET))))
+    zone = timezone(timedelta(seconds=row.get('utc_offset_seconds', SHANGHAI_OFFSET)))
+    return datetime.now(zone) if now is None else now.astimezone(zone)
+
+
+def forecast_reminder_times(now, reminder_time):
+    start = datetime.combine(now.date(), local_time.fromisoformat(reminder_time), tzinfo=now.tzinfo)
+    if now < start:
+        start -= timedelta(days=1)
+    next_start = start + timedelta(days=1)
+    midnight = next_start.replace(hour=0, minute=0)
+    end = midnight + timedelta(hours=2)
+    if now >= end:
+        return None, next_start
+    return start, min(next_start, midnight if now < midnight else end)
+
+
+def tomorrow_forecast_reminder(row, start, now):
+    updated = number(row.get('updated'))
+    if updated is None or updated > now.timestamp() or updated < start.timestamp() - 24 * 3600:
+        return None
+    today_date = weather_time(row, start).date()
+    tomorrow_date = today_date + timedelta(days=1)
+    days = {day['date']: day for day in row.get('days', ())}
+    today = days.get(today_date.isoformat(), {})
+    tomorrow = days.get(tomorrow_date.isoformat(), {})
+    low, high = number(tomorrow.get('low')), number(tomorrow.get('high'))
+    weather = tomorrow.get('condition')
+    if low is None or high is None or low > high or not weather or weather == '—':
+        return None
+
+    changes = []
+    for key, label, new_temperature in (('high', '最高', high), ('low', '最低', low)):
+        previous_temperature = number(today.get(key))
+        if previous_temperature is None:
+            continue
+        change = round(new_temperature - previous_temperature, 1)
+        if change:
+            direction = '升' if change > 0 else '降'
+            changes.append(f'{label}{direction}{abs(change):g}℃')
+        else:
+            changes.append(f'{label}持平')
+    after_midnight = weather_time(row, now).date() >= tomorrow_date
+    day_label = '今日' if after_midnight else '明日'
+    compare_day = '昨天' if after_midnight else '今天'
+    comparison = f"较{compare_day}{'、'.join(changes)}" if changes else f'昼夜温差 {round(high - low, 1):g}℃'
+    label = f'{day_label}{weather} {low:.0f}～{high:.0f}℃'
+    return dict(id=f'forecast:{row["name"]}:{tomorrow_date}', forecast=True, name=row['name'],
+                compact_name=compact_place_name(row), date=tomorrow_date.isoformat(),
+                code=tomorrow.get('code'), condition=weather, label=label, comparison=comparison,
+                text=f'{label} · {comparison}')
 
 
 def measurement(value):

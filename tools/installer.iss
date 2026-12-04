@@ -45,9 +45,9 @@ Source: "..\artifacts\taskbar-payload\WinUI-x64.appx"; DestDir: "{app}\_internal
 Source: "install_taskbar_frameworks.ps1"; DestDir: "{app}\_internal\taskbar-payload"; Check: SupportsTaskbarComponent; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\大肥鱼Dock"; Filename: "{app}\BigFishDockpro.exe"
+Name: "{group}\大肥鱼Dock"; Filename: "{app}\BigFishDockpro.exe"; IconFilename: "{app}\BigFishDockpro.exe"
 Name: "{group}\卸载大肥鱼Dock"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\大肥鱼Dock"; Filename: "{app}\BigFishDockpro.exe"; Tasks: desktopicon
+Name: "{autodesktop}\大肥鱼Dock"; Filename: "{app}\BigFishDockpro.exe"; IconFilename: "{app}\BigFishDockpro.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\BigFishDockpro.exe"; Description: "启动大肥鱼Dock"; Flags: nowait postinstall skipifsilent
@@ -56,6 +56,29 @@ Filename: "{app}\BigFishDockpro.exe"; Description: "启动大肥鱼Dock"; Flags:
 Filename: "{app}\BigFishDockpro.exe"; Parameters: "--remove-startup"; Flags: runhidden; RunOnceId: "RemoveOwnedLogonTask"
 
 [Code]
+const
+  SHCNE_UPDATEITEM = $00002000;
+  SHCNF_PATHW = $0005;
+
+procedure SHChangeNotifyPath(EventId: LongInt; Flags: Cardinal; Path: String; Other: LongInt);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+procedure NotifyIconChanged(const Path: String);
+begin
+  if FileExists(Path) then
+    SHChangeNotifyPath(SHCNE_UPDATEITEM, SHCNF_PATHW, Path, 0);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    NotifyIconChanged(ExpandConstant('{app}\BigFishDockpro.exe'));
+    NotifyIconChanged(ExpandConstant('{group}\大肥鱼Dock.lnk'));
+    NotifyIconChanged(ExpandConstant('{autodesktop}\大肥鱼Dock.lnk'));
+  end;
+end;
+
 function SupportsTaskbarComponent: Boolean;
 var
   Version: TWindowsVersion;

@@ -515,7 +515,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.setMouseTracking(True)
         self.press=None;self.press_locked=False;self.origin=QPoint();self.moved=False
         self.page_turns=PageTurns();self.last_layer=None
-        self.component_pages = {'resources':0, 'alert_almanac':0}
+        self.component_pages = {'resources':0, 'alert_almanac':0, 'alert_weather':0}
         self.taskbar_placement=None
         self.taskbar_size=None
         self.page_key='resources';self._displayed_compact=None;self.halo_phase=0.;self.compact_pages=1
@@ -940,15 +940,23 @@ class ResourceWindow(Foldable,ResourceContentHost):
         from resource_compact import plan
         return plan(self,self.width())
 
-    def sync_rotation(self):
+    def visible_rotation_count(self, layout, key):
         from resource_compact import visible_component_count
+        if key=='alert_weather' and layout is None and self.service.compact and self.isVisible():
+            edge=getattr(self,'edge_reveal',None)
+            if self.fold_shape()=='ball' and (edge is None or edge.fraction>0) and not self.ball_notice():
+                return len(self.service.weather_rotation_labels())
+        return visible_component_count(layout,key)
+
+    def sync_rotation(self):
         zones = self.rotating_zones()
         layout = self.readout_layout()
         cfg = self.service.cfg
         counts = layout['component_counts'] if layout else {}
         for key,timer in self.component_timers.items():
             interval = cfg['resource_almanac_interval' if key=='alert_almanac' else 'resource_compact_rotate_interval']*1000
-            timer.sync(interval if counts.get(key,0)>1 else 0, visible_component_count(layout,key)>1)
+            visible=self.visible_rotation_count(layout,key)
+            timer.sync(interval if max(visible,counts.get(key,0))>1 else 0, visible>1)
         if layout and automatic_step(layout,self.page_turns,zones):
             interval = self.service.cfg['resource_compact_rotate_interval']*1000
             if not self.rotate.isActive() or self.rotate.interval()!=interval:self.rotate.start(interval)
@@ -959,14 +967,15 @@ class ResourceWindow(Foldable,ResourceContentHost):
         for key,rect in zip(self.reminder_kinds, self.reminder_bounds):
             if key=='almanac' and rect.contains(QPointF(point)):
                 return 'alert_almanac'
+            if key=='weather_notice' and rect.contains(QPointF(point)):
+                return 'alert_weather'
         for key,rect in zip(getattr(self,'compact_shown',()), getattr(self,'compact_bounds',())):
             if key in RESOURCE_READINGS and rect.contains(QPointF(point)):
                 return 'resources'
         return None
 
     def step_component(self, key, step, *, automatic=False):
-        from resource_compact import visible_component_count
-        count = visible_component_count(self.readout_layout(),key)
+        count = self.visible_rotation_count(self.readout_layout(),key)
         if count <= 1:
             return False
         if automatic and (self.press is not None or (self.underMouse() and self.component_at(self.mapFromGlobal(QCursor.pos())) == key)):
@@ -1575,6 +1584,13 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 if any(kind=='mail_code' and area.contains(point) for kind,area in zip(self.reminder_kinds,self.reminder_bounds)):
                     QToolTip.showText(event.globalPos(),'点击复制验证码',self)
                     return True
+                forecasts=getattr(self.service.extras,'forecast_reminders',{})
+                if forecasts and self.component_at(event.pos())=='alert_weather' and (weather:=self.service.weather_alert(compact=True)):
+                    from resource_compact import reminder_weather
+                    forecast=reminder_weather(self,'weather_notice',f'{weather[1]} · {weather[0]}')
+                    if forecast.get('forecast'):
+                        QToolTip.showText(event.globalPos(),f"{forecast['name']}\n{forecast['text']}",self)
+                        return True
                 rect=self.status_bounds.get('mail')
                 if rect is not None and rect.contains(point):
                     QToolTip.showText(event.globalPos(),'有新邮件 · 点击查看' if self.service.mail and self.service.mail.unseen else '邮箱 · 点击查看',self)

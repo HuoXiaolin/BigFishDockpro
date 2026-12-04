@@ -395,11 +395,20 @@ class ResourceCapsule(QObject):
         if edge and edge.notify(notice):return
         if notice and self.compact:window.present_notice(notice)
 
+    def active_notice(self):
+        edge=getattr(self.window,'edge_reveal',None)
+        return (edge.notice if edge and edge.notice and edge.peek_until>time.monotonic()
+                else getattr(self.window,'compact_notice',None))
+
     def play_reminder_sound(self,kind):
         quota=getattr(self.deck,'alert','') if kind=='quota' else ''
-        badge_kind={'weather':'weather_notice','alarm':'alarm_due'}.get(kind,kind)
-        notice=(('quota_notice',quota) if quota else
-                next((item for item in self.reminders() if item[0]==badge_kind),None))
+        badge_kind='alarm_due' if kind=='alarm' else kind
+        if kind=='weather':
+            current=(self.extras.weather_alert(compact=True) if self.extras and self.cfg['resource_alert_weather'] else None)
+            notice=('weather_notice',f'{current[1]} · {current[0]}') if self.compact and current else None
+        else:
+            notice=(('quota_notice',quota) if quota else
+                    next((item for item in self.reminders() if item[0]==badge_kind),None))
         self.peek_reminder(notice)
         if (self.closed or self.runtime.session_ending or not self.cfg['resource_reminder_sound']
                 or self.runtime.dock.preview or self.runtime.game_active):return
@@ -411,9 +420,7 @@ class ResourceCapsule(QObject):
 
     def reminders(self):
         badges=[]
-        edge=getattr(self.window,'edge_reveal',None)
-        notice=(edge.notice if edge and edge.notice and edge.peek_until>time.monotonic()
-                else getattr(self.window,'compact_notice',None))
+        notice=self.active_notice()
         code=self.mail.current_code() if self.compact and self.mail else None
         if code:badges.append(('mail_code',code.value))
         due=self.agenda.due() if self.agenda else ()
@@ -441,10 +448,33 @@ class ResourceCapsule(QObject):
                     badges.remove(live);badges.insert(0,live)
         return tuple(badges)
 
-    def weather_alert(self, *, compact=False):
+    def weather_reminders(self, *, compact=False):
         if self.extras and self.cfg['resource_weather'] and self.cfg['resource_alert_weather']:
-            return self.extras.weather_alert(compact=compact)
-        return None
+            current = self.extras.weather_alert(compact=compact)
+            forecasts = getattr(self.extras, 'forecast_reminders', {})
+            forecast = next(iter(forecasts.values()), None)
+            if forecast:
+                name = forecast['compact_name'] if compact else forecast['name']
+                upcoming = name, forecast['text']
+                return (current, upcoming) if current else (upcoming,)
+            if current:
+                return (current,)
+        return ()
+
+    def weather_alert(self, *, compact=False):
+        choices = self.weather_reminders(compact=compact)
+        if not choices:
+            return None
+        notice = self.active_notice()
+        if notice and notice[0] == 'weather_notice':
+            return choices[0]
+        pages = getattr(self.window, 'component_pages', {})
+        return choices[pages.get('alert_weather', 0) % len(choices)]
+
+    def weather_rotation_labels(self):
+        if not getattr(self.extras, 'forecast_reminders', None):
+            return ()
+        return tuple(f'{label} · {city}' for city,label in self.weather_reminders(compact=True))
 
     def low_battery(self):
         if self.cfg['resource_alert_battery'] and self.cfg['resource_enabled']:

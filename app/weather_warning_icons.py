@@ -145,6 +145,10 @@ def official_image(data):
 
 
 def paint_warning(p,rect,alert,ink):
+    if alert.get('forecast'):
+        from resource_weather_style import paint_weather_icon
+        paint_weather_icon(p,rect,alert,True,color_override=ink)
+        return
     from PyQt5.QtCore import QRectF,Qt
     from PyQt5.QtGui import QColor,QPainter
     raw=alert.get('icon_png')

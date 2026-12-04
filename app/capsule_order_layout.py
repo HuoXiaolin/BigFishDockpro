@@ -204,7 +204,9 @@ def make_plan(window, limit, height=None, *, scale=None):
         key = badge_key(badge[0],active)
         chip = badge_slots(window,[badge],max(25,inner),limit)[0][0]
         width=chip[2]
-        if info_width(cfg,*badge)==0:
+        if badge[0]=='weather_notice':
+            component_counts[key]=len(window.service.weather_rotation_labels())
+        if info_width(cfg,*badge,rotating_weather=component_counts.get('alert_weather',0)>1)==0:
             growth_targets[key]=width
             width=min(width,44)
         items[key] = Slot(key,'badge',width,chip)

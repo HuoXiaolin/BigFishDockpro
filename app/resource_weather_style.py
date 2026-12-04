@@ -88,7 +88,7 @@ def air_quality_style(aqi,light):
     return index,band_ink(aqi,start,AIR_BANDS[index],AIR_HUES[index],light)
 
 
-def paint_weather_icon(p,rect,row,light):
+def paint_weather_icon(p,rect,row,light,*,color_override=None):
     kind=weather_kind(row)
     color={
         'sun':('#be8007','#ffc868'), 'cloud':('#5682a1','#aacde5'),
@@ -98,10 +98,10 @@ def paint_weather_icon(p,rect,row,light):
     }[kind][0 if light else 1]
     p.save()
     p.translate(rect.topLeft());p.scale(rect.width()/16,rect.height()/16)
-    ink=QColor(color)
+    ink=QColor(color if color_override is None else color_override)
     if kind in ('sun','cloud'):
         center=QPointF(8,8) if kind=='sun' else QPointF(10,5)
-        sun=QColor('#c58912' if light else '#ffd275')
+        sun=QColor('#c58912' if light else '#ffd275') if color_override is None else ink
         p.setBrush(sun);p.setPen(Qt.NoPen);p.drawEllipse(center,3.5,3.5)
         p.setPen(QPen(sun,1.1,Qt.SolidLine,Qt.RoundCap))
         for i in range(8):
@@ -122,7 +122,8 @@ def paint_weather_icon(p,rect,row,light):
         for x in (5,10):
             p.drawLine(QPointF(x,13),QPointF(x,15));p.drawLine(QPointF(x-1,14),QPointF(x+1,14))
     elif kind=='storm':
-        p.setPen(QPen(QColor('#b0780c' if light else '#ffcf77'),1.5,Qt.SolidLine,Qt.RoundCap))
+        lightning=QColor('#b0780c' if light else '#ffcf77') if color_override is None else ink
+        p.setPen(QPen(lightning,1.5,Qt.SolidLine,Qt.RoundCap))
         p.drawLine(QPointF(9,10),QPointF(6.5,13));p.drawLine(QPointF(6.5,13),QPointF(8.8,13))
         p.drawLine(QPointF(8.8,13),QPointF(7.5,15))
     elif kind=='fog':
