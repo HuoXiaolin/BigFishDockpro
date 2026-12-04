@@ -7,6 +7,7 @@ from PyQt5 import sip
 from PyQt5.QtCore import QEvent, QEasingCurve, QPoint, QPointF, QRect, QRectF, QSizeF, Qt, QVariantAnimation
 from PyQt5.QtGui import QBackingStore, QPainter, QPixmap, QRegion
 from PyQt5.QtWidgets import QWidget
+from desktop_idle_fade import visible_opacity
 from resource_liquid_shape import body_path
 
 
@@ -31,7 +32,16 @@ class Frame(NamedTuple):
     def capture(cls, window, corners):
         if isinstance(corners, (int, float)):
             corners = (corners,) * 4
-        image = window.grab()
+        effect = getattr(window, '_idle_opacity_effect', None)
+        faded = effect is not None and effect.isEnabled()
+        if faded:
+            effect.setEnabled(False)
+        try:
+            # The proxy applies the fade once to both unmodified snapshots.
+            image = window.grab()
+        finally:
+            if faded:
+                effect.setEnabled(True)
         return cls(window.geometry(), corners, image, native_origin(window))
 
 
@@ -56,7 +66,8 @@ class FoldSurface(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.owner = owner
-        self.opacity = owner.windowOpacity()
+        self.base_opacity = owner.windowOpacity()
+        self.opacity = visible_opacity(owner)
         self.first = self.last = first
         self.corners = first.corners
         self.progress = 0.
@@ -116,6 +127,9 @@ class FoldSurface(QWidget):
         # Both layers are ready. Exchange their opacity together, before any
         # layout, native resize, repaint or event processing can intervene.
         self.setWindowOpacity(self.opacity)
+        effect = getattr(self.owner, '_idle_opacity_effect', None)
+        if effect is not None:
+            effect.setEnabled(False)
         self.owner.setWindowOpacity(min(self.opacity, 1 / 255))
 
     def prime_first_frame(self):
@@ -232,9 +246,12 @@ class FoldSurface(QWidget):
         self.animation.stop()
         self.owner._fold_surface = None
         self.owner.removeEventFilter(self)
+        effect = getattr(self.owner, '_idle_opacity_effect', None)
+        if effect is not None:
+            effect.setEnabled(effect.opacity() < 1.)
         if self.owner.isVisible():
             self.owner.repaint()
-        self.owner.setWindowOpacity(self.opacity)
+        self.owner.setWindowOpacity(self.base_opacity if effect is not None else self.opacity)
         self.setWindowOpacity(0.)
         self.hide()
         self.first = self.last = None

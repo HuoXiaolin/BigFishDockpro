@@ -1538,12 +1538,17 @@ class ResourceWindow(Foldable,ResourceContentHost):
             event.accept()
         else:event.ignore()
     def enterEvent(self,event):
+        edge=getattr(self,'edge_reveal',None)
+        if edge and edge.over_app and not edge.visible_at_cursor():
+            super().enterEvent(event)
+            return
         self.outside_since = None
         if self.service.cfg['resource_expand_mode']=='hover' and not self.testAttribute(Qt.WA_TransparentForMouseEvents) and self.service.compact:self.enter_timer.start()
         super().enterEvent(event)
     def expand_hover(self):
         edge=getattr(self,'edge_reveal',None)
-        if self.compact_notice or edge and (edge.wait_for_hover_leave or edge.peek_until or edge.fraction<1.):return
+        if self.compact_notice or edge and (edge.wait_for_hover_leave or edge.peek_until or edge.fraction<1.
+                                             or edge.over_app and not edge.visible_at_cursor()):return
         cursor=QCursor.pos()
         if self.service.cfg['resource_expand_mode']=='hover' and not self.testAttribute(Qt.WA_TransparentForMouseEvents) and self.press is None and not self.liquid.landing and self.isVisible() and self.geometry().contains(cursor):
             self.expand_from(self.mapFromGlobal(cursor),automatic=True)
@@ -1637,7 +1642,9 @@ class ResourceWindow(Foldable,ResourceContentHost):
     def fold_idle(self):
         # Native leave events can be lost when a popup or mouse grab takes over.
         cursor=QCursor.pos();slot=self.taskbar_slot()
-        if (self.press is not None or self.tab_drag is not None or self.liquid.landing or self.geometry().contains(cursor)
+        edge=getattr(self,'edge_reveal',None)
+        hovering=edge.visible_at_cursor() if edge and edge.over_app else self.geometry().contains(cursor)
+        if (self.press is not None or self.tab_drag is not None or self.liquid.landing or hovering
                 or (slot is not None and slot.contains(cursor))
                 or popup_blocks_folding(self.service.options_dialog)):
             self.outside_since = None

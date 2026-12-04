@@ -47,6 +47,7 @@ class ContentContrast(QObject):
         self.widget = widget
         self.spec = self.result = None
         self.last_measurement = None
+        self.chromium_samples = {}
         self.ink_background = None
         self.uses_custom_ink = False
         self.surface_samples = ()
@@ -72,6 +73,7 @@ class ContentContrast(QObject):
             self.timer.start(100)
         elif event.type() == QEvent.Hide:
             self.timer.stop()
+            self.chromium_samples.clear()
         return False
 
     def measure(self):
@@ -90,6 +92,8 @@ class ContentContrast(QObject):
         paper_source=None
         needs_background = mode == 'auto' and any(follows_backdrop(layer[3]/255, prefer_material) for layer in layers)
         self.live = needs_background and backdrop_mode == 'dynamic'
+        if not self.live:
+            self.chromium_samples.clear()
         if needs_background:
             try:
                 # Never create a native HWND for an embedded label or card.
@@ -99,7 +103,8 @@ class ContentContrast(QObject):
                 if self.live:
                     from desktop_underlay import window_samples
                     unreadable=set()
-                    pixels = window_samples(top, rect, sources=sources,unreadable=unreadable)
+                    pixels = window_samples(top, rect, sources=sources, unreadable=unreadable,
+                                            previous_chromium=self.chromium_samples)
                     if diagnostics is not None and pixels:
                         sampled=pixels
                         app_cells=sum(color is not None for color in pixels)
@@ -221,6 +226,7 @@ def transparent_surface(widget, dock, enabled):
         state.live = False
         state.surface_samples = ()
         state.texture = None
+        state.chromium_samples.clear()
         state.regions.clear()
         state.timer.stop()
     return None

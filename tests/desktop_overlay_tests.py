@@ -11,6 +11,7 @@ from PyQt5.QtCore import QRect, Qt
 from PyQt5.QtGui import QColor, QImage, QRegion
 from PyQt5.QtWidgets import QApplication
 
+from desktop_idle_fade import visible_opacity
 from desktop_panel_tests import wait_for
 from window_layers import TOPMOST, client_frame, native, restack, window_class
 
@@ -165,12 +166,12 @@ def run(runtime,output,checks):
                     service.peek_reminder(notice)
                     assert edge.as_pill and edge.fraction==1 and edge.notice==notice and pointer()
                     remaining=edge.peek_until-time.monotonic()
-                    assert 4.5<remaining<=5 and abs(w.windowOpacity()-.5)<.01
+                    assert 4.5<remaining<=5 and abs(visible_opacity(w)-.5)<.01
                     try:wait_for(app,lambda:edge.fraction==0 and not edge.as_pill,7)
                     except AssertionError as exc:
                         raise AssertionError((edge.over_app,edge.target,edge.fraction,edge.notice,edge.idle.remainingTime(),
                                               service.compact,w.geometry().getRect())) from exc
-                    assert runtime.idle_fade.states[w] is fade and abs(w.windowOpacity()-.5)<.01
+                    assert runtime.idle_fade.states[w] is fade and abs(visible_opacity(w)-.5)<.01
                 runtime.idle_fade.sync_window(w)
                 assert w.mask().boundingRect().width()==shape.width()
                 application.hide();stack();edge.check_application()

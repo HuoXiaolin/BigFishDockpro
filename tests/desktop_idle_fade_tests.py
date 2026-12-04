@@ -79,6 +79,55 @@ def check_pointer_recovery(runtime, app, first, second, child):
         policy.refresh()
 
 
+def check_fold_handoff(checks):
+    from PyQt5.QtGui import QColor, QPainter
+    from desktop_idle_fade import WindowFade, visible_opacity
+    from fold_transition import transition
+
+    class PaintedWindow(QWidget):
+        def paintEvent(self, event):
+            painter = QPainter(self)
+            painter.fillRect(self.rect(), QColor('#bd285c'))
+
+    window = PaintedWindow(None, Qt.Tool | Qt.FramelessWindowHint)
+    window.setAttribute(Qt.WA_TranslucentBackground)
+    window.setAttribute(Qt.WA_ShowWithoutActivating)
+    window.setGeometry(80, 80, 120, 48)
+    window.setWindowOpacity(.8)
+    window.show()
+    QApplication.processEvents()
+    state = WindowFade(window, {})
+    state.delay.stop()
+
+    def alpha():
+        image = window.grab().toImage()
+        return image.pixelColor(image.rect().center()).alpha()
+
+    try:
+        state.paint_opacity(.5)
+        assert 126 <= alpha() <= 128 and abs(visible_opacity(window)-.4)<.01
+        target = QRect(80, 80, 120, 132)
+        with transition(window,True,lambda:12,target_rect=lambda:target):
+            proxy = window._fold_surface
+            first = proxy.first.image.toImage()
+            assert first.pixelColor(first.rect().center()).alpha()==255
+            assert abs(proxy.opacity-.4)<.01 and window.windowOpacity()<.01
+            window.setGeometry(target)
+        last = proxy.last.image.toImage()
+        assert last.pixelColor(last.rect().center()).alpha()==255
+        state.paint_opacity(.25)
+        assert abs(proxy.opacity-.2)<.01
+        proxy.animation.setCurrentTime(proxy.animation.duration())
+        assert window._fold_surface is None and abs(window.windowOpacity()-.8)<.01
+        assert 62 <= alpha() <= 64 and abs(visible_opacity(window)-.2)<.01
+    finally:
+        state.release()
+        assert window.graphicsEffect() is None and abs(visible_opacity(window)-.8)<.01
+        window.close()
+        window.deleteLater()
+    checks.append('A faded translucent surface hands off unfaded snapshots to the fold animation and restores one per-pixel fade, even when the factor changes mid-fold.')
+
+
 def run(api, runtime, output, checks):
     from desktop_idle_fade import IDLE_MS, add_action
     from idle_fade_options import SINGLE_FIELDS, enabled
@@ -86,7 +135,7 @@ def run(api, runtime, output, checks):
     from PyQt5.QtWidgets import QMenu
     from dock_extras import DockQuickSettings
     from settings_effects import save_changes
-    from window_layers import is_topmost
+    from window_layers import TOPMOST, is_topmost, restack
 
     cfg = runtime.dock.cfg
     fields = ('desktop_layer_mode','passthrough_mode','desktop_idle_fade_mode','component_idle_fade','desktop_idle_fade_amount',*SINGLE_FIELDS.values(),
@@ -96,6 +145,9 @@ def run(api, runtime, output, checks):
     app = QApplication.instance()
     widgets = []
     popup = None
+    cover = QWidget(None,Qt.Window | Qt.FramelessWindowHint)
+    cover.setAttribute(Qt.WA_ShowWithoutActivating)
+    cover.setGeometry(12,12,480,110)
     clock_was_visible = runtime.clock.isVisible()
 
     def change(**values):
@@ -139,7 +191,11 @@ def run(api, runtime, output, checks):
         strip,capsule = floating('taskbar',255),floating('resource',365)
         slot = [QRect(0,0,80,30)]
         capsule.taskbar_slot = lambda:slot[0]
+        cover.show()
+        assert restack(int(cover.winId()),0)
         for w in widgets:w.show()
+        for w in (first,second):
+            assert restack(int(w.winId()),TOPMOST)
         app.processEvents()
         assert first in policy.states and second not in policy.states
         menu=QMenu()
@@ -156,7 +212,7 @@ def run(api, runtime, output, checks):
         assert first.windowOpacity()>.99
         app.sendEvent(second_label,QEvent(QEvent.Enter))
         wait_for(app,lambda:abs(first.windowOpacity()-.5)<.02,seconds=2.5)
-        assert second.windowOpacity()>.99
+        assert cover.isVisible() and is_topmost(int(first.winId())) and second.windowOpacity()>.99
         assert strip.windowOpacity()==capsule.windowOpacity()==1.
         change(desktop_layer_mode='top')
         assert abs(first.windowOpacity()-.5)<.02
@@ -193,8 +249,9 @@ def run(api, runtime, output, checks):
         second.hide()
         assert second not in policy.states and second.windowOpacity()>.99
         checks.append('Native Dock and desktop clock cycle through top, bottom and their individual layers; passthrough restores mixed per-component choices.')
-        checks.append('Opt-in fresh/legacy/reset defaults, per-instance menu and persistence, six-second fade/recovery, global on/off/custom restoration, layer independence and taskbar exclusion verified.')
+        checks.append('Opt-in fresh/legacy/reset defaults, per-instance menu and persistence, six-second fade/recovery above an ordinary window, global on/off/custom restoration and taskbar exclusion verified.')
         checks.append('Pass-through hover, clicks and wheel leave opacity and the idle deadline alone. Alt unlock and disabling pass-through recover the actual child under a stationary cursor. Conditional input changes apply on the first event.')
+        check_fold_handoff(checks)
     finally:
         if popup is not None:
             popup.close()
@@ -202,5 +259,7 @@ def run(api, runtime, output, checks):
         for w in widgets:
             w.hide()
             w.deleteLater()
+        cover.hide()
+        cover.deleteLater()
         if not clock_was_visible:runtime.clock.hide()
         change(**previous)

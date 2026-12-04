@@ -111,8 +111,9 @@ def snapshot(service):
     frame=client_frame(hwnd)
     edge=getattr(w,'edge_reveal',None)
     screen=w.screen()
+    from desktop_idle_fade import visible_opacity
     report['胶囊']={'HWND':hex(hwnd),'实际置顶':is_topmost(hwnd),'胶囊是否收起':service.compact,
-                    '显示器':screen.name() if screen else None,'缩放':w.devicePixelRatioF(),'窗口不透明度':w.windowOpacity(),
+                    '显示器':screen.name() if screen else None,'缩放':w.devicePixelRatioF(),'窗口不透明度':visible_opacity(w),
                     '窗口位置与尺寸（物理像素）':frame,'Qt 鼠标穿透':w.testAttribute(Qt.WA_TransparentForMouseEvents),
                     'Windows 鼠标穿透':bool(native().GetWindowLongW(hwnd,-20)&0x20),
                     '应用覆盖判定':edge.over_app if edge else None,

@@ -4,7 +4,7 @@ from ctypes import wintypes as W
 from functools import lru_cache
 
 from taskbar_surface import _bindings, _sample_screen_dc
-from window_layers import (WALLPAPER_HOSTS, _dwm_window_attribute, client_frame, native,
+from window_layers import (WALLPAPER_HOSTS, _dwm_window_attribute, chromium_window, client_frame, cursor_position, native,
                            points_in_surface, surface_role, visible_frame, window_class)
 
 
@@ -43,11 +43,34 @@ def _exposed_colors(hwnd, frame, points):
     """GPU windows can have no GDI backing. Use visible pixels of that same HWND."""
     user = _user()
     left, top, right, bottom = frame
-    neighbours = set()
+    # A tiled watermark or folded capsule has native holes inside its frame.
+    # Those points are often much closer than the outside of the whole monitor.
+    neighbours = set(points)
     for x, y in points:
         neighbours.update(((x, top-2), (x, bottom+1), (left-2, y), (right+1, y)))
+    # Input hit testing looks through WS_EX_TRANSPARENT, including painted drag
+    # feedback. A pixel is trustworthy only if it is also visually exposed.
+    candidates = sorted(neighbours)
+    pending = list(range(len(candidates)))
+    pointer = cursor_position()
+    if pointer:
+        radius = max(user.GetSystemMetrics(13),user.GetSystemMetrics(14),32)
+        pending = [i for i in pending if abs(candidates[i][0]-pointer.x)>radius or abs(candidates[i][1]-pointer.y)>radius]
+    current, seen = user.GetTopWindow(None), set()
+    rect, cloaked = W.RECT(),W.DWORD()
+    attribute = _dwm_window_attribute()
+    while current and current!=hwnd and current not in seen and pending:
+        seen.add(current)
+        if user.IsWindowVisible(current) and not user.IsIconic(current) and user.GetWindowRect(current,C.byref(rect)):
+            inside = [i for i in pending if rect.left<=candidates[i][0]<rect.right and rect.top<=candidates[i][1]<rect.bottom]
+            if inside and not (attribute(current,14,C.byref(cloaked),C.sizeof(cloaked))==0 and cloaked.value):
+                hidden = set(points_in_surface(current,rect,user.GetWindowLongW(current,-20),candidates,inside))
+                pending = [i for i in pending if i not in hidden]
+        current = user.GetWindow(current,2)
+    if current!=hwnd:return []
     exposed = []
-    for x, y in sorted(neighbours):
+    for i in pending:
+        x,y = candidates[i]
         hit = user.WindowFromPoint(W.POINT(x, y))
         if hit and user.GetAncestor(hit, 2) == hwnd:  # GA_ROOT
             exposed.append((x, y))
@@ -63,7 +86,7 @@ def _nearest_colors(exposed, points):
 def _window_colors(hwnd, frame, rect, points, flags, name):
     local = [(x-rect.left, y-rect.top) for x, y in points]
     compositor = flags & 0x00200000  # WS_EX_NOREDIRECTIONBITMAP
-    if name.startswith('Chrome_WidgetWin_'):
+    if chromium_window(name):
         # Chromium owns its GPU swap chain. A periodic WM_PRINT/PW_RENDERFULLCONTENT
         # request to Chrome, Edge or Electron can stall or blank their front end.
         exposed = _exposed_colors(hwnd,frame,points)
@@ -148,24 +171,27 @@ def exposed_wallpaper_samples(window,local_rect):
     return tuple(min(samples,key=lambda s:(s[0][0]-x)**2+(s[0][1]-y)**2)[1] for x,y in points)
 
 
-def window_samples(window, local_rect, *, sources=None, unreadable=None):
+def window_samples(window, local_rect, *, sources=None, unreadable=None, previous_chromium=None):
     """Return a 16 by 8 grid. Empty cells belong to the wallpaper or are unavailable."""
     grid = _sample_grid(window,local_rect)
     if not grid:
+        if previous_chromium is not None:
+            previous_chromium.clear()
         return None
-    return underlay_samples(*grid,sources=sources,unreadable=unreadable)
+    return underlay_samples(*grid, sources=sources, unreadable=unreadable, previous_chromium=previous_chromium)
 
 
-def underlay_samples(hwnd, frame, points, *, sources=None, unreadable=None):
+def underlay_samples(hwnd, frame, points, *, sources=None, unreadable=None, previous_chromium=None):
     """Sample the windows beneath a native frame at the supplied physical points."""
     from PyQt5.QtWidgets import QWidget
     user = _user()
     pending = list(range(len(points)))
     result = [None] * len(points)
+    confirmed_chromium = {}
     current = hwnd
     seen = {hwnd}
     attribute = _dwm_window_attribute()
-    rect, cloaked, affinity = W.RECT(), W.DWORD(), W.DWORD()
+    rect, cloaked, affinity, pid = W.RECT(), W.DWORD(), W.DWORD(), W.DWORD()
     while pending:
         current = user.GetWindow(current, 2)  # GW_HWNDNEXT
         if not current or current in seen:
@@ -193,20 +219,37 @@ def underlay_samples(hwnd, frame, points, *, sources=None, unreadable=None):
         if not inside:
             continue
         method='桌面区域'
+        chromium = chromium_window(name)
+        thread = 0
+        if sources is not None or (chromium and previous_chromium is not None):
+            pid.value = 0
+            thread = user.GetWindowThreadProcessId(current,C.byref(pid))
         if role=='application':
             if user.GetWindowDisplayAffinity(current,C.byref(affinity)) and affinity.value:
                 method='窗口启用显示保护'
             else:
-                colors,method = _window_colors(current,frame,rect,[points[i] for i in inside],flags,name)
+                region = [points[i] for i in inside]
+                colors,method = _window_colors(current,frame,rect,region,flags,name)
+                if chromium and previous_chromium is not None and thread and pid.value:
+                    # A hover preview can momentarily cover all exposed points.
+                    # Remember only colors of this HWND, native rect and pixels.
+                    key = (current, thread, pid.value, rect.left, rect.top, rect.right, rect.bottom)
+                    previous = previous_chromium.get(key, {})
+                    if any(color is None and point in previous for point,color in zip(region,colors)):
+                        colors = [previous.get(point) if color is None else color for point,color in zip(region,colors)]
+                        method = '沿用同一 Chromium 窗口的有效取色'
+                    if any(color is not None for color in colors):
+                        confirmed_chromium[key] = {point:color for point,color in zip(region,colors) if color is not None}
                 for i,color in zip(inside,colors):
                     result[i] = color
-                if unreadable is not None and name.startswith('Chrome_WidgetWin_'):
+                if unreadable is not None and chromium:
                     unreadable.update(i for i in inside if result[i] is None)
         if sources is not None:
-            pid=W.DWORD()
-            user.GetWindowThreadProcessId(current,C.byref(pid))
             sources.append({'HWND':hex(current),'PID':pid.value,'窗口类':name,'取色方式':method,
                             '覆盖点数':len(inside),'成功读取点数':sum(result[i] is not None for i in inside)})
         covered = set(inside)
         pending = [i for i in pending if i not in covered]
+    if previous_chromium is not None:
+        previous_chromium.clear()
+        previous_chromium.update(confirmed_chromium)
     return tuple(result) if any(color is not None for color in result) else None

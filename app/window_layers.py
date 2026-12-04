@@ -11,6 +11,11 @@ LAYER_FLAGS = 0x0213  # NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
 _user = None
 
 
+class _GuiThreadInfo(C.Structure):
+    _fields_ = [('size',W.DWORD),('flags',W.DWORD),('active',W.HWND),('focus',W.HWND),
+                ('capture',W.HWND),('menu',W.HWND),('move_size',W.HWND),('caret',W.HWND),('rect',W.RECT)]
+
+
 def native():
     global _user
     if _user is None:
@@ -36,6 +41,7 @@ def native():
         user.GetAsyncKeyState.argtypes = [C.c_int]
         user.GetAsyncKeyState.restype = C.c_short
         user.GetCapture.restype = W.HWND
+        user.GetGUIThreadInfo.argtypes = [W.DWORD, C.POINTER(_GuiThreadInfo)]
         user.GetClassNameW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
         user.GetClassNameW.restype = C.c_int
         user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
@@ -125,9 +131,39 @@ def dragging_window(hwnd):
 
 WALLPAPER_HOSTS = frozenset({'Progman','WorkerW','SHELLDLL_DefView'})
 DESKTOP_WINDOW_CLASSES=WALLPAPER_HOSTS | {'Shell_TrayWnd','Shell_SecondaryTrayWnd'}
-_HUD_CLASSES = {'CEF-OSC-WIDGET','tooltips_class32','SysShadow'}
+_HUD_CLASSES = {'CEF-OSC-WIDGET','tooltips_class32','SysShadow','SysDragImage'}
 WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_LAYERED = 0x80, 0x40000, 0x80000
 WS_EX_NOREDIRECTIONBITMAP, WS_EX_NOACTIVATE = 0x200000, 0x08000000
+WS_CAPTION, WS_POPUP = 0x00c00000, 0x80000000
+
+
+def chromium_window(name):
+    return name.startswith('Chrome_WidgetWin_')
+
+
+def chromium_feedback(hwnd, name, flags):
+    """Noninteractive browser previews and Windows drag images belonging to that browser."""
+    if not chromium_window(name) and name not in ('tooltips_class32','SysDragImage'):
+        return False
+    style = native().GetWindowLongW(hwnd,-16)
+    if flags & WS_EX_APPWINDOW or style & WS_CAPTION:
+        return False
+    if chromium_window(name):
+        if not (flags & WS_EX_NOACTIVATE and style & WS_POPUP):
+            return False
+    owner = owner_of(hwnd)
+    if owner:
+        return chromium_window(window_class(owner))
+    # Shell drag images and native tooltips can be unowned. Restrict this
+    # case to the foreground Chromium process, including its OLE drag thread.
+    foreground = native().GetForegroundWindow()
+    if not chromium_window(window_class(foreground)):
+        return False
+    source_pid, foreground_pid = W.DWORD(), W.DWORD()
+    user = native()
+    return bool(user.GetWindowThreadProcessId(hwnd,C.byref(source_pid)) and
+                user.GetWindowThreadProcessId(foreground,C.byref(foreground_pid)) and
+                source_pid.value == foreground_pid.value)
 
 
 def window_class(hwnd):
@@ -162,10 +198,17 @@ def classify_surface(hwnd, name, flags):
         alpha, mode = W.BYTE(), W.DWORD()
         if native().GetLayeredWindowAttributes(hwnd,None,C.byref(alpha),C.byref(mode)) and mode.value & 2 and not alpha.value:
             return 'overlay','整个窗口的透明度为零'
-    if not flags & WS_EX_APPWINDOW and not native().GetWindowLongW(hwnd,-16) & 0xc00000:  # WS_CAPTION
+    if flags & WS_EX_APPWINDOW:
+        return 'application','应用窗口覆盖此点'
+    style = native().GetWindowLongW(hwnd,-16)
+    if not style & WS_CAPTION:
         owner = owner_of(hwnd)
-        if owner and window_class(owner) in WALLPAPER_HOSTS:
+        owner_class = window_class(owner) if owner else ''
+        if owner_class in WALLPAPER_HOSTS:
             return 'overlay','桌面宿主拥有的无标题窗口'
+        if (style & WS_POPUP and flags & WS_EX_NOACTIVATE
+                and chromium_window(name) and chromium_window(owner_class)):
+            return 'overlay','Chromium 标题悬停提示或预览'
         tool = flags & WS_EX_TOOLWINDOW
         passive = flags & WS_EX_NOACTIVATE
         composited = flags & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)
@@ -219,6 +262,29 @@ def points_in_surface(hwnd, rect, flags, points, indices):
 def cursor_position():
     point=W.POINT()
     return point if native().GetCursorPos(C.byref(point)) else None
+
+
+def receives_pointer(window, global_pos):
+    """Read the native mouse target without touching any transparent window's mask."""
+    from PyQt5.QtCore import Qt
+    if not window.isVisible() or window.testAttribute(Qt.WA_TransparentForMouseEvents):
+        return False
+    local = window.mapFromGlobal(global_pos)
+    if not window.rect().contains(local):
+        return False
+    mask = window.mask()
+    if not mask.isEmpty() and not mask.contains(local):
+        return False
+    hwnd = int(window.winId())
+    user = native()
+    info = _GuiThreadInfo(size=C.sizeof(_GuiThreadInfo))
+    if user.GetGUIThreadInfo(0,C.byref(info)) and info.capture:
+        return user.GetAncestor(info.capture,2) == hwnd
+    frame = client_frame(hwnd)
+    if not frame:return False
+    x,y,width,height = frame
+    point = W.POINT(x+int((local.x()+.5)*width/window.width()),y+int((local.y()+.5)*height/window.height()))
+    return user.GetAncestor(user.WindowFromPoint(point),2) == hwnd
 
 
 def alt_pressed():
@@ -369,13 +435,15 @@ def repair_bottom(windows, applications):
 
 class ForegroundLayers:
     """Coalesce native foreground/fullscreen changes. No idle polling."""
-    def __init__(self, parent, refresh):
+    def __init__(self, parent, refresh, top_windows=None):
         from PyQt5.QtCore import QTimer
         self.timer = QTimer(parent)
         self.timer.setSingleShot(True);self.timer.setInterval(35)
         self.refresh=refresh
         self.revealed=set()
         self.foreground_changed=False
+        from chromium_overlays import ChromiumOverlays
+        self.overlays = ChromiumOverlays(parent,top_windows) if top_windows else None
         self.timer.timeout.connect(self.flush)
         self.user = user = native()
         proto = C.WINFUNCTYPE(None,W.HANDLE,W.DWORD,W.HWND,W.LONG,W.LONG,W.DWORD,W.DWORD)
@@ -383,14 +451,24 @@ class ForegroundLayers:
         user.SetWinEventHook.restype=W.HANDLE
         user.UnhookWinEvent.argtypes=[W.HANDLE]
         self.callback = proto(self.event)
-        self.hooks = [hook for event in (3,0x17,0x8002,0x8004,0x800b)
+        events = (3,0x17,0x8002,0x8004,0x800b)
+        if self.overlays:events += (0x800c,)
+        self.hooks = [hook for event in events
                       if (hook:=user.SetWinEventHook(event,event,None,self.callback,0,0,2))]
 
     def event(self, hook, event, hwnd, obj, child, thread, stamp):
+        if event==0x800c:
+            if obj==-9 and not child and self.overlays and self.overlays.timer.isActive():
+                self.overlays.check_cursor()
+            return
         if not hwnd or obj or child:return
         foreground=(event==3 or hwnd==self.user.GetForegroundWindow())
-        if event==0x800b and not foreground:return
         if self.user.GetAncestor(hwnd,2)!=hwnd:return
+        if self.overlays:
+            if event==3:self.overlays.sync()
+            elif event in (0x8002,0x8004,0x800b) and self.overlays.feedback_shown(hwnd):
+                return
+        if event==0x800b and not foreground:return
         self.foreground_changed|=foreground
         self.revealed.add(hwnd)
         if not self.timer.isActive():self.timer.start()
@@ -401,6 +479,7 @@ class ForegroundLayers:
         self.refresh(revealed,foreground_changed=foreground)
 
     def close(self):
+        if self.overlays:self.overlays.close()
         self.timer.stop()
         self.revealed.clear()
         for hook in self.hooks:self.user.UnhookWinEvent(hook)

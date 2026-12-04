@@ -150,7 +150,7 @@ class RuntimeController:
         from memory_budget import MemoryBudget
         self.memory_budget=MemoryBudget(self)
         from window_layers import ForegroundLayers
-        self.foreground_layers=None if dock.preview else ForegroundLayers(dock,self.refresh_layers)
+        self.foreground_layers=None if dock.preview else ForegroundLayers(dock,self.refresh_layers,self.top_windows)
         if not dock.preview and not os.environ.get('FISHDOCK_TEST_DESKTOP'):
             QTimer.singleShot(0, self.migrate_cursor_styles)
             status=api.config_status()
@@ -278,6 +278,10 @@ class RuntimeController:
         return ((w,top,owned) for w,top,owned in self.floating_layers()
                 if w is not None and w.isWindow() and w.isVisible())
 
+    def top_windows(self):
+        from window_layers import effective_top
+        return (w for w,top,_ in self.visible_layers() if effective_top(self.dock.cfg,top))
+
     def refresh_layers(self,revealed=(),*,foreground_changed=True):
         if self.closed:return
         from window_layers import effective_top,native,repair_bottom,repair_top
@@ -302,6 +306,9 @@ class RuntimeController:
     def apply_settings(self,changed=None):
         from idle_fade_options import POLICY_FIELDS
         if changed is not None:changed=set(changed)
+        layers=getattr(self,'foreground_layers',None)
+        if layers and (changed is None or any(key.endswith('_layer') or key in ('layer','desktop_layer_mode') for key in changed)):
+            layers.overlays.resync.start(0)
         if changed is None or changed & POLICY_FIELDS:
             self.idle_fade.refresh()
         if changed is not None:

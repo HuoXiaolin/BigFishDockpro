@@ -48,8 +48,8 @@ class EdgeLight(QWidget):
             if not owner.testAttribute(Qt.WA_TransparentForMouseEvents):
                 # Windows hit-tests layered windows by pixel alpha. Keep even a
                 # clear, faded ball clickable with one displayed alpha level.
-                transition=getattr(owner,'_fold_surface',None)
-                opacity=transition.opacity if transition else owner.windowOpacity()
+                from desktop_idle_fade import visible_opacity
+                opacity=visible_opacity(owner)
                 p.setPen(Qt.NoPen);p.setBrush(QColor(0,0,0,ceil(1/max(.05,opacity))))
                 p.drawEllipse(rect.adjusted(.5,.5,-.5,-.5))
             self.glass.paint(p,self,owner.service.runtime.dock,rect.height()/2,
@@ -129,6 +129,7 @@ class EdgeReveal(QObject):
             hwnd=int(w.winId())
             if not is_topmost(hwnd) and effective_top(w.service.cfg,w.service.cfg['resource_layer']=='top'):
                 w.layer()
+                if not is_topmost(hwnd):return  # Layer restoration is still pending.
             if is_topmost(hwnd):
                 frame=client_frame(hwnd)
                 if not frame:return
@@ -149,7 +150,7 @@ class EdgeReveal(QObject):
         if active==self.over_app:
             # Leave/Release can go to the newly focused app. The coverage poll
             # must also finish a reveal whose single-shot idle timer has ended.
-            if active and self.target==1. and not self.idle.isActive():
+            if active and (self.target==1. or not w.service.compact) and not self.idle.isActive():
                 if not self.visible_at_cursor():
                     self.manual_hover=False;self.hovered_strip=None
                 self.settle()
@@ -263,7 +264,11 @@ class EdgeReveal(QObject):
         self.move_to(0.)
 
     def visible_at_cursor(self):
-        point=self.window.mapFromGlobal(QCursor.pos())
+        cursor=QCursor.pos()
+        if self.over_app:
+            from window_layers import receives_pointer
+            return receives_pointer(self.window,cursor)
+        point=self.window.mapFromGlobal(cursor)
         mask=self.window.mask()
         return self.window.rect().contains(point) if mask.isEmpty() else mask.contains(point)
 

@@ -4,7 +4,7 @@ from weakref import WeakKeyDictionary
 from PyQt5 import sip
 from PyQt5.QtCore import QEvent, QObject, Qt, QTimer, QVariantAnimation, QEasingCurve
 from PyQt5.QtGui import QCursor
-from PyQt5.QtWidgets import QApplication, QWidget
+from PyQt5.QtWidgets import QApplication, QGraphicsOpacityEffect, QWidget
 from idle_fade_options import HINT, LABEL, enabled, individual, selection_changes
 from ui_style import ModernCheckBox
 
@@ -14,6 +14,30 @@ INPUT_EVENTS = frozenset((QEvent.Enter, QEvent.MouseMove, QEvent.HoverMove,
                           QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick,
                           QEvent.Wheel, QEvent.KeyPress, QEvent.TouchBegin, QEvent.TouchUpdate,
                           QEvent.TabletMove, QEvent.DragEnter, QEvent.DragMove))
+
+
+def visible_opacity(window):
+    surface = getattr(window, '_fold_surface', None)
+    if surface is not None:
+        return surface.opacity
+    effect = getattr(window, '_idle_opacity_effect', None)
+    return window.windowOpacity() * (effect.opacity() if effect is not None and effect.isEnabled() else 1.)
+
+
+class _WindowOpacityEffect(QGraphicsOpacityEffect):
+    def draw(self, painter):
+        mask = self.parent().mask()
+        if mask.isEmpty():
+            super().draw(painter)
+            return
+        # QWidget::render places the mask's bounding box at the start of the
+        # source pixmap. Put it back at its position inside the native window.
+        pixmap, offset = self.sourcePixmap(Qt.LogicalCoordinates, self.NoPad)
+        if not pixmap.isNull():
+            painter.save()
+            painter.setOpacity(self.opacity())
+            painter.drawPixmap(offset + mask.boundingRect().topLeft(), pixmap)
+            painter.restore()
 
 
 class FadeCheckBox(ModernCheckBox):
@@ -53,7 +77,11 @@ class WindowFade(QObject):
         super().__init__(window)
         self.cfg = cfg
         surface = getattr(window, '_fold_surface', None)
-        self.base = surface.opacity if surface else window.windowOpacity()
+        self.base = surface.base_opacity if surface else window.windowOpacity()
+        self.pixel_alpha = (window.property('desktopLayerKey') != 'watermark'
+                            and window.testAttribute(Qt.WA_TranslucentBackground)
+                            and bool(window.windowFlags() & Qt.FramelessWindowHint)
+                            and window.graphicsEffect() is None)
         self.factor = self.target = 1.
         self.idle = False
         self.had_hover = window.testAttribute(Qt.WA_Hover)
@@ -73,13 +101,24 @@ class WindowFade(QObject):
         opacity = self.base * self.factor
         window = self.parent()
         surface = getattr(window, '_fold_surface', None)
+        if self.pixel_alpha:
+            # Keep the HWND's blend constant. Compose the fade into the finished
+            # ARGB frame so an animated child cannot publish a different blend.
+            effect = getattr(window, '_idle_opacity_effect', None)
+            if effect is None and self.factor < 1.:
+                effect = window._idle_opacity_effect = _WindowOpacityEffect(window)
+                effect.setEnabled(False)
+                window.setGraphicsEffect(effect)
+            if effect is not None:
+                effect.setOpacity(self.factor)
+                effect.setEnabled(surface is None and self.factor < 1.)
         if surface is not None:
             # The folding animation temporarily owns the visible pixels and
             # restores its recorded opacity when it hands the window back.
             surface.opacity = opacity
             if not surface.preparing:
                 surface.setWindowOpacity(opacity)
-        else:
+        elif not self.pixel_alpha:
             window.setWindowOpacity(opacity)
             edge=getattr(window,'edge_reveal',None)
             if edge and edge.visible_ball is not None:edge.visible_ball.update()
@@ -104,6 +143,7 @@ class WindowFade(QObject):
             self.delay.start()
             return
         self.idle = True
+        # Window overlap and backdrop updates do not change the idle opacity.
         self.fade_to(1. - self.cfg['desktop_idle_fade_amount'] / 100., 240)
 
     def interact(self):
@@ -116,7 +156,11 @@ class WindowFade(QObject):
         self.animation.stop()
         if self.factor != 1.:
             self.paint_opacity(1.)
-        self.parent().setAttribute(Qt.WA_Hover, self.had_hover)
+        window = self.parent()
+        if self.pixel_alpha and hasattr(window, '_idle_opacity_effect'):
+            del window._idle_opacity_effect
+            window.setGraphicsEffect(None)
+        window.setAttribute(Qt.WA_Hover, self.had_hover)
         self.deleteLater()
 
 
@@ -136,8 +180,8 @@ class DesktopIdleFade(QObject):
         state = self.states.get(window)
         if state is None or window.testAttribute(Qt.WA_TransparentForMouseEvents):
             return
-        hit = self.app.widgetAt(QCursor.pos())
-        if hit is not None and hit.window() is window:
+        from window_layers import receives_pointer
+        if receives_pointer(window,QCursor.pos()):
             state.interact()
 
     def owns_floating_window(self, window, key):
@@ -188,7 +232,7 @@ class DesktopIdleFade(QObject):
                 edge = getattr(window, 'edge_reveal', None)
                 # A masked capsule still has its full native rectangle. A synthetic
                 # enter over the clipped-away area must not restart its idle timer.
-                if kind==QEvent.KeyPress or not (edge and edge.capsule and edge.fraction<1.) or edge.visible_at_cursor():
+                if kind==QEvent.KeyPress or not (edge and edge.capsule and (edge.over_app or edge.fraction<1.)) or edge.visible_at_cursor():
                     state.interact()
         return False
 

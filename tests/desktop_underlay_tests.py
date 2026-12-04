@@ -6,6 +6,7 @@ from PyQt5.QtCore import QPoint, QRectF, Qt
 from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import QApplication, QWidget
 
+from desktop_idle_fade import visible_opacity
 from desktop_panel_tests import wait_for
 from ui_test_events import Events
 from window_layers import place_desktop, restack
@@ -22,9 +23,116 @@ class TestBackground(QWidget):
         painter.fillRect(self.width()//2, 0, self.width(), self.height(), QColor(self.colors[1]))
 
 
+def check_chromium_hover(runtime, checks):
+    from component_contrast import content_contrast
+    from desktop_underlay import window_samples
+    from window_layers import (TOPMOST, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+                               client_frame, native, set_owner, window_class)
+
+    app, cfg = QApplication.instance(), runtime.dock.cfg
+    fade = runtime.idle_fade
+    user = native()
+    base, preview, card = [TestBackground('#334455') for _ in range(3)]
+    card.runtime = runtime
+    key = 'custom:chromium-hover'
+    card.setProperty('clickThroughKey', key)
+    card.setAttribute(Qt.WA_TranslucentBackground)
+    for widget, geometry in ((base,(20,20,700,390)), (preview,(45,56,330,155)), (card,(68,73,124,50))):
+        widget.setAttribute(Qt.WA_ShowWithoutActivating)
+        widget.setGeometry(*geometry)
+        widget.show()
+    browser, popup, overlay = (int(widget.winId()) for widget in (base,preview,card))
+    assert set_owner(popup,browser)
+    assert restack(browser,0) and restack(popup,TOPMOST) and restack(overlay,TOPMOST)
+    exstyle, process = user.GetWindowLongW, user.GetWindowThreadProcessId
+    passive = True
+    browser_color = (32,50,73)
+    read = []
+
+    def class_for(hwnd):
+        return 'Chrome_WidgetWin_1' if hwnd in (browser,popup) else window_class(hwnd)
+
+    def styles(hwnd, index):
+        if hwnd == popup:
+            return WS_POPUP if index==-16 else WS_EX_NOREDIRECTIONBITMAP | (WS_EX_NOACTIVATE if passive else 0)
+        return exstyle(hwnd,index) | (WS_EX_NOREDIRECTIONBITMAP if hwnd==browser and index==-20 else 0)
+
+    def foreign_process(hwnd, pid):
+        thread = process(hwnd,pid)
+        if hwnd in (browser,popup):
+            pid._obj.value += 1
+        return thread
+
+    def exposed(hwnd, frame, points):
+        read.append(hwnd)
+        color = browser_color if hwnd==browser else (245,245,245)
+        return [(points[0], color)] if color is not None else []
+
+    try:
+        with patch.dict(cfg, desktop_layer_mode='top', custom_cards=[], motion_enabled=False, card_edge_hide=False,
+                        desktop_idle_fade_mode='custom', component_idle_fade={key:True}, desktop_idle_fade_amount=50,
+                        custom_backdrop_mode='dynamic', component_passthrough={key:'apps'}, passthrough_mode='custom'), \
+             patch('window_layers.window_class',side_effect=class_for), \
+             patch('desktop_underlay.window_class',side_effect=class_for), \
+             patch('desktop_underlay._exposed_colors',side_effect=exposed), \
+             patch.object(user,'GetWindowLongW',side_effect=styles), \
+             patch.object(user,'GetWindowThreadProcessId',side_effect=foreign_process):
+            style = dict(theme='light',material='clear')
+            assert not content_contrast(card,runtime.dock,style,'auto',card.update,regional=True)
+            contrast = card._content_contrast
+            assert set(contrast.surface_samples) == {browser_color} and read == [browser]
+            fade.sync_window(card)
+            state = fade.states[card]
+            state.delay.stop()
+            state.dim()
+            assert state.idle and state.factor == .5 and abs(visible_opacity(card)-.5)<.01
+
+            # The preview can obscure the screen pixels without changing the covered app.
+            browser_color = None
+            for _ in range(3):
+                preview.hide()
+                contrast.refresh()
+                preview.show()
+                restack(popup,TOPMOST)
+                restack(overlay,TOPMOST)
+                runtime.refresh_layers((popup,),foreground_changed=False)
+                contrast.refresh()
+                app.processEvents()
+                assert state.idle and state.factor == .5 and not state.delay.isActive()
+            assert not contrast.result and popup not in read
+            assert set(contrast.surface_samples) == {(32,50,73)}
+
+            # An interactive dialog remains a valid surface and a later page repaint
+            # replaces the earlier colors immediately.
+            passive = False
+            assert window_samples(card,card.rect()) == ((245,245,245),)*128 and popup in read
+            passive = True
+            browser_color = (228,240,249)
+            contrast.refresh()
+            assert contrast.result and set(contrast.surface_samples) == {browser_color}
+            # Losing this browser or moving the widget invalidates retained pixels.
+            browser_color = None
+            previous_frame = client_frame(overlay)
+            card.move(card.x()+164,card.y()+5)
+            assert client_frame(overlay)!=previous_frame
+            contrast.refresh()
+            assert not contrast.chromium_samples
+            preview.hide()
+            base.hide()
+            runtime.refresh_layers((browser,popup),foreground_changed=False)
+            app.processEvents()
+            assert state.idle and abs(visible_opacity(card)-.5)<.01
+    finally:
+        for widget in (card,preview,base):
+            widget.hide()
+            widget.deleteLater()
+    checks.append('Chromium title hover previews do not replace the application under a desktop card. A missing sample retains the last valid colors; a real dialog/page repaint is sampled. The card follows its idle fade without resetting on the preview or browser hiding.')
+
+
 def run(runtime, output, checks):
     from desktop_overlay_tests import run as check_overlays
     check_overlays(runtime,output,checks)
+    check_chromium_hover(runtime,checks)
     from custom_card_data import normalize_cards
     from custom_cards import CustomCard, CustomCards
     from daily_picture_card import DailyPictureCard

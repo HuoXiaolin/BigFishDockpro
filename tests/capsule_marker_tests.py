@@ -159,7 +159,7 @@ def check_ball(w,edge,checks):
 
 
 def check_fade(runtime,w,edge,checks):
-    from desktop_idle_fade import IDLE_MS
+    from desktop_idle_fade import IDLE_MS, visible_opacity
     cfg=runtime.dock.cfg
     with patch.dict(cfg,resource_idle_fade=True,desktop_idle_fade_mode='custom',desktop_idle_fade_amount=65,
                     passthrough_mode='all',passthrough_alt_unlock=True), \
@@ -170,7 +170,7 @@ def check_fade(runtime,w,edge,checks):
         state=runtime.idle_fade.states[w]
         assert state.delay.interval()==IDLE_MS==6000
         state.delay.stop();state.dim()
-        assert abs(w.windowOpacity()-.35)<.01 and edge.light.window() is w
+        assert abs(visible_opacity(w)-.35)<.01 and edge.light.window() is w
         QApplication.sendEvent(w,QEvent(QEvent.Enter))
         assert state.idle and edge.fraction==0.
         alt.return_value=True

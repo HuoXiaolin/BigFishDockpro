@@ -3,7 +3,7 @@ import math
 import os
 
 from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PyQt5.QtGui import QColor, QFont, QFontMetricsF, QPainter, QTextLayout, QTextOption, QTransform
+from PyQt5.QtGui import QColor, QFont, QFontMetricsF, QPainter, QRegion, QTextLayout, QTextOption, QTransform
 from PyQt5.QtWidgets import QApplication, QWidget
 
 from window_layers import click_through, desktop_layer, effective_top, native, shell_owner
@@ -92,6 +92,7 @@ class WatermarkWindow(QWidget):
         self.setWindowTitle('桌面文字水印 · 大肥鱼Dock')
         self.signature = None
         self.stamp = None
+        self.tiles = []
 
     def configure(self, cfg, screen):
         tiled = cfg['watermark_mode'] == 'tile'
@@ -106,6 +107,19 @@ class WatermarkWindow(QWidget):
         self.winId()
         self.windowHandle().setScreen(screen)
         self.setGeometry(area if tiled else single_geometry(area, self.stamp.size, cfg['watermark_position']))
+        surface = QRectF(self.rect())
+        centers = tile_centers(surface,self.stamp.size,self.density) if tiled else (surface.center(),)
+        self.tiles = []
+        coverage = QRegion()
+        for center in centers:
+            tile = QRectF(0,0,self.stamp.size.width(),self.stamp.size.height())
+            tile.moveCenter(center)
+            self.tiles.append(tile)
+            coverage |= QRegion(tile.toAlignedRect())
+        # Leave the gaps between stamps open to the compositor and background
+        # sampler, even though one HWND serves the whole monitor.
+        if tiled:self.setMask(coverage)
+        elif not self.mask().isEmpty():self.clearMask()
         self.show()
         # Qt and Win32 both pass input through, including over painted letters.
         user = native()
@@ -123,19 +137,17 @@ class WatermarkWindow(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.TextAntialiasing)
-        area = QRectF(self.rect())
         from component_contrast import graphic_ink, transparent_surface
         dock=self.runtime.dock
         state=transparent_surface(self,dock,dock.cfg['watermark_auto_contrast'])
-        centers=tile_centers(area,self.stamp.size,self.density) if self.tiled else (area.center(),)
-        for center in centers:
+        damage = event.region()
+        for tile in self.tiles:
+            if not damage.intersects(tile.toAlignedRect()):continue
             ink=self.stamp.color
             if state:
-                region=QRectF(0,0,self.stamp.size.width(),self.stamp.size.height())
-                region.moveCenter(center)
-                ink=QColor(graphic_ink(ink.name(),state.background_at(region),4.5))
+                ink=QColor(graphic_ink(ink.name(),state.background_at(tile),4.5))
                 ink.setAlpha(self.stamp.color.alpha())
-            self.stamp.draw(painter,center,ink)
+            self.stamp.draw(painter,tile.center(),ink)
         painter.end()
 
 
