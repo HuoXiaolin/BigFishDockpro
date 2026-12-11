@@ -52,6 +52,28 @@ internal static class Program
     [DllImport("kernel32")]
     static extern int WerSetFlags(uint flags);
 
+    [UnmanagedCallersOnly]
+    public static int RunHosted(nint payload)
+    {
+        var arguments = JsonSerializer.Deserialize<string[]>(Marshal.PtrToStringUni(payload) ?? "[]") ?? [];
+        int exitCode = 0;
+        // The standalone apphost establishes STA through Main's attribute.
+        // A managed entry invoked by hostfxr needs to establish it explicitly.
+        var thread = new Thread(() =>
+        {
+            try { Main(arguments); }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                exitCode = 1;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        return exitCode;
+    }
+
     [STAThread]
     static void Main(string[] args)
     {

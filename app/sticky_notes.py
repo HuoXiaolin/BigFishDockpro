@@ -7,6 +7,7 @@ from pathlib import Path
 import uuid
 from types import SimpleNamespace
 from weakref import proxy
+from PyQt5 import sip
 from PyQt5.QtCore import Qt,QObject,QTimer,QRectF,QEvent,QPoint,QPointF,pyqtSignal,QVariant
 from PyQt5.QtGui import QPainter,QPainterPath,QColor,QPen,QLinearGradient,QFont,QTextCharFormat,QTextListFormat,QTextCursor,QTextDocument,QPalette,QIcon
 from PyQt5.QtWidgets import QWidget,QDialog,QLayout,QVBoxLayout,QHBoxLayout,QFormLayout,QLineEdit,QTextEdit,QToolButton,QLabel,QSizeGrip,QApplication,QListWidget,QListWidgetItem,QTabBar,QMessageBox,QShortcut
@@ -110,6 +111,7 @@ class NoteWindow(QWidget):
     def __init__(self,manager,identity,parent=None):
         super().__init__(parent,Qt.Widget if parent else Qt.Tool|Qt.FramelessWindowHint)
         self.embedded=parent is not None
+        self.collapsed=False
         self.manager,self.runtime,self.dock=manager,manager.runtime,manager.runtime.dock
         from interaction_motion import attach
         attach(self,lambda:self.dock.cfg)
@@ -174,6 +176,7 @@ class NoteWindow(QWidget):
         self.identity=identity
         self.setProperty('clickThroughKey','note:'+str(identity))
         row=self.row()
+        self.collapsed=row['collapsed']
         self.title.setText(row['title'])
         self.editor.setHtml(clean_editor_html(row['html']))
         self.pages.animation.stop();self.pages.frames=None
@@ -441,12 +444,13 @@ class NoteWindow(QWidget):
     def reposition(self):
         if self.embedded:return
         self.geometry_timer.stop();row=self.row();screens=screen_records();record=row.get('layout',{})
+        if not screens:return
         if not record:
             geometry=row.get('geometry')
             if not geometry:
-                screen=QApplication.primaryScreen().availableGeometry();offset=list(self.manager.rows()).index(row)*18
-                factor=initial_card_factor(list(screen.getRect()))
-                geometry=[screen.left()+40+offset%180,screen.top()+50+offset%180,round(300*factor),round(260*factor)]
+                screen=screens[0]['area'];offset=list(self.manager.rows()).index(row)*18
+                factor=initial_card_factor(screen)
+                geometry=[screen[0]+40+offset%180,screen[1]+50+offset%180,round(300*factor),round(260*factor)]
                 from card_metrics import new_geometry,metrics
                 geometry=new_geometry(self.dock.cfg,geometry,screens)
                 _,factor,_=metrics(self.dock.cfg,geometry,screens)
@@ -462,6 +466,7 @@ class NoteWindow(QWidget):
         self.loading=False
     def apply_style(self):
         row=self.row();collapsed=row['collapsed'];self.loading=True
+        self.collapsed=collapsed
         self.navigation.setVisible(not collapsed)
         self.tools.setVisible(not collapsed and not row.get('flipped'));self.pages.setVisible(not collapsed);self.footer.setVisible(not collapsed)
         factor=self.ui_factor;bar=max(30,round(42*factor));small_before=self.height()<max(80,bar+2)
@@ -877,7 +882,9 @@ class NotesManager(QObject):
         for window in self.windows.values():window.dispose()
         self.windows.clear();self.pending.clear();self.sync()
     def reposition(self):
-        for window in self.windows.values():window.reposition();window.apply_style()
+        for window in tuple(self.windows.values()):
+            if not sip.isdeleted(window) and not window.disposed:
+                window.reposition();window.apply_style()
     def manage(self):
         if self.dialog is None:
             self.dialog=NotesDialog(self)

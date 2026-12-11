@@ -3,6 +3,7 @@ import copy
 import ctypes
 from ctypes import wintypes
 
+from PyQt5 import sip
 from PyQt5.QtCore import QAbstractNativeEventFilter
 
 
@@ -39,6 +40,8 @@ def primary_work_area(screen):
     if not query(0x0030, 0, ctypes.byref(work), 0):  # SPI_GETWORKAREA
         return None
     ratio = screen.devicePixelRatio()
+    if ratio <= 0:
+        return None
     left, top, right, bottom = (round(edge / ratio) for edge in (work.left, work.top, work.right, work.bottom))
     if right > left and bottom > top:
         return [left, top, right - left, bottom - top]
@@ -47,8 +50,13 @@ def primary_work_area(screen):
 
 def screen_records():
     from PyQt5.QtWidgets import QApplication
-    app=QApplication.instance();primary=app.primaryScreen()
-    ordered=([primary] if primary else [])+[screen for screen in app.screens() if screen is not primary]
+    app=QApplication.instance()
+    if app is None:
+        return []
+    current=[screen for screen in app.screens() if not sip.isdeleted(screen)]
+    primary=app.primaryScreen()
+    ordered=([primary]+[screen for screen in current if screen is not primary]
+             if any(screen is primary for screen in current) else current)
     records=[]
     for screen in ordered:
         serial=screen.serialNumber().strip()
@@ -144,8 +152,9 @@ class DisplayEvents(QAbstractNativeEventFilter):
                 return True,0
             self.layout.runtime.set_session_ending(False)
         elif msg.message==0x001a and msg.wParam==20:  # SPI_SETDESKWALLPAPER
-            if msg.hWnd==int(self.layout.dock.winId()):
-                self.layout.runtime.wallpaper_changed()
+            from PyQt5.QtWidgets import QWidget
+            if msg.hWnd and QWidget.find(msg.hWnd) is self.layout.dock:
+                self.layout.apply_wallpaper()
         elif msg.message==0x001a and msg.wParam==0x002f:self.layout.changed()  # SPI_SETWORKAREA
         elif msg.message==0x007e:  # WM_DISPLAYCHANGE
             self.layout.changed()
@@ -159,25 +168,27 @@ class DisplayEvents(QAbstractNativeEventFilter):
             if msg.wParam in (1, 2, 3, 4, 8, 9, 15):
                 self.layout.session_changed()
         elif msg.message==0x02e0:  # WM_DPICHANGED: let Qt remain the DPI owner.
-            windows=[self.layout.dock,*self.layout.runtime.time_windows.values(),*self.layout.runtime.panels.windows.values(),*self.layout.runtime.notes.windows.values()]
-            for window in windows:
-                try:handle=window.windowHandle()
-                except RuntimeError:continue
-                if handle is not None and int(handle.winId())==int(msg.hWnd or 0):
-                    dragging=getattr(window,'drag_origin',None) is not None or getattr(window,'drag',None) is not None
-                    if not dragging or self.layout.pending:self.layout.changed()
-                    break
+            from PyQt5.QtWidgets import QWidget
+            # Look up an existing HWND without creating native handles while Qt is processing DPI.
+            window=QWidget.find(msg.hWnd) if msg.hWnd else None
+            if window is not None and (window is self.layout.dock or any(
+                    window is other for other in self.layout.component_windows())):
+                dragging=getattr(window,'drag_origin',None) is not None or getattr(window,'drag',None) is not None
+                if not dragging or self.layout.pending:self.layout.changed()
         return False,0
 
 
 class DisplayLayout:
     SESSION_SETTLE_MS = 2600
+    SCREEN_SIGNALS = ('geometryChanged','availableGeometryChanged','logicalDotsPerInchChanged')
 
     def __init__(self,runtime):
         from PyQt5.QtCore import QTimer
         from PyQt5.QtWidgets import QApplication
         self.runtime=runtime;self.dock=runtime.dock;self.pending=False;self.applying=False;self.closed=False
         self.session_transition = False
+        self._projected = None
+        self.wallpaper_pending = False
         self.bound=[];self.revision=0
         self.timer=QTimer(self.dock);self.timer.setSingleShot(True);self.timer.setInterval(180);self.timer.timeout.connect(self.apply_pending)
         self.settle_timer=QTimer(self.dock);self.settle_timer.setSingleShot(True);self.settle_timer.setInterval(450);self.settle_timer.timeout.connect(self.finish)
@@ -197,7 +208,11 @@ class DisplayLayout:
     def check_work_area(self):
         # Also catch remote viewers which change the Windows work area without
         # a Qt screen notification. Reuse the Dock's existing position check.
-        if self.pending or self.closed:
+        if self.closed or self.applying:
+            return
+        if self.pending:
+            if not (self.timer.isActive() or self.settle_timer.isActive()) and self.screens():
+                self.changed()
             return
         screens = self.screens()
         if screens and screens[0]['area'] != list(self.dock.available_area().getRect()):
@@ -207,27 +222,51 @@ class DisplayLayout:
         self.session_transition = True
         self.changed()
 
+    def apply_wallpaper(self):
+        if self.closed:
+            return
+        if self.pending or self.applying:
+            self.wallpaper_pending = True
+        else:
+            self.runtime.wallpaper_changed()
+
+    def component_windows(self):
+        runtime=self.runtime
+        return (*runtime.panels.windows.values(), *runtime.notes.windows.values(), *runtime.time_windows.values())
+
     def bind_screens(self):
-        current=self.app.screens()
-        self.bound=[old for old in self.bound if any(old is screen for screen in current)]
+        current=[screen for screen in self.app.screens() if not sip.isdeleted(screen)]
+        for old in self.bound:
+            if not any(old is screen for screen in current):
+                self.disconnect_screen(old)
         for screen in current:
             if any(old is screen for old in self.bound):continue
-            self.bound.append(screen)
-            for name in ('geometryChanged','availableGeometryChanged','logicalDotsPerInchChanged'):
+            for name in self.SCREEN_SIGNALS:
                 getattr(screen,name).connect(self.changed)
+        self.bound=current
+
+    def disconnect_screen(self, screen):
+        if not sip.isdeleted(screen):
+            for name in self.SCREEN_SIGNALS:
+                try:getattr(screen,name).disconnect(self.changed)
+                except (TypeError,RuntimeError):pass
 
     def changed(self,*args):
         if self.closed:return
         self.pending=True;self.revision+=1
         self.settle_timer.stop()
-        self.bind_screens()
-        for window in self.runtime.panels.windows.values():
-            window.resize_timer.stop();window.fit_timer.stop();window.expand_timer.stop();window.collapse_timer.stop();window.manual_resize=False
-        for window in getattr(getattr(self.runtime,'notes',None),'windows',{}).values():
-            window.geometry_timer.stop();window.refresh_timer.stop();window.collapse_timer.stop();window.expand_timer.stop()
-        for clock in self.runtime.time_windows.values():
-            clock.geometry_timer.stop();clock.refresh_timer.stop()
         self.timer.start()
+
+    def pause_geometry_timers(self):
+        for window in tuple(self.runtime.panels.windows.values()):
+            if sip.isdeleted(window) or window.disposed:continue
+            window.resize_timer.stop();window.fit_timer.stop();window.expand_timer.stop();window.collapse_timer.stop();window.manual_resize=False
+        for window in tuple(self.runtime.notes.windows.values()):
+            if sip.isdeleted(window) or window.disposed:continue
+            window.geometry_timer.stop();window.refresh_timer.stop();window.collapse_timer.stop();window.expand_timer.stop()
+        for clock in tuple(self.runtime.time_windows.values()):
+            if sip.isdeleted(clock):continue
+            clock.geometry_timer.stop();clock.refresh_timer.stop()
 
     def record(self,identity):
         state=self.dock.cfg.get('display_layout',{})
@@ -301,14 +340,22 @@ class DisplayLayout:
         if state!=self.dock.cfg.get('display_layout'):
             if self.runtime.api.save_config(dict(self.dock.cfg,display_layout=state)) is not False:self.dock.cfg['display_layout']=state
 
-    def update_dock(self, screens=None):
+    def update_dock(self, screens=None, *, refresh_backdrop=True):
         screens=self.screens() if screens is None else screens
         if not screens:return
         record=self.dock.cfg.get('display_layout',{}).get('dock',{})
         from PyQt5.QtCore import QRect
-        self.dock._display_area=QRect(*screens[0]['area'])
-        self.dock.display_scale=scale(record,screens[0])
-        self.dock.reload()
+        area=QRect(*screens[0]['area'])
+        previous=getattr(self.dock,'_display_area',None)
+        factor=scale(record,screens[0])
+        resize=(previous is None or previous.size()!=area.size() or factor!=self.dock.display_scale
+                or self.dock.base_icon!=self.dock.cfg['icon_size'])
+        self.dock._display_area=area
+        self.dock.display_scale=factor
+        if resize:
+            self.dock.reload(refresh_backdrop=refresh_backdrop)
+        elif previous!=area or self.dock.geometry()!=self.dock.target_geometry():
+            self.dock.reposition()
 
     def apply_pending(self):
         self.apply(settling=True)
@@ -319,51 +366,67 @@ class DisplayLayout:
         self.apply()
 
     def apply(self,settling=False):
-        if self.closed:return
+        if self.closed or self.applying:return
+        self.bind_screens()
         screens=self.screens()
         if not screens:
             self.pending=True
+            self._projected=None
             return  # Wait for the next display notification, without polling or saving fallback coordinates.
-        self.applying=True;revision=self.revision
-        try:
-            self.update_dock(screens)
-            self.runtime.panels.reposition()
-            if getattr(self.runtime,'notes',None):self.runtime.notes.reposition()
-            for component in self.runtime.time_windows.values():
-                component.reposition();component.refresh_timer.start()
-            flash=getattr(self.runtime,'flash',None)
-            if flash:flash.reposition()
-            resources=getattr(self.runtime,'resources',None)
-            if resources:resources.reposition()
-            spectrum=getattr(self.runtime,'spectrum',None)
-            if spectrum:spectrum.reposition()
-            daily=getattr(self.runtime,'daily_picture',None)
-            if daily:daily.reposition()
-            watermarks=getattr(self.runtime,'watermarks',None)
-            if watermarks:watermarks.sync()
-            custom=getattr(self.runtime,'custom_cards',None)
-            if custom:custom.reposition()
-            dialog=getattr(self.runtime.tray,'settings_dialog',None)
-            if dialog and hasattr(dialog,'adapt_interface'):dialog.adapt_interface()
-            self.runtime.refresh_corners()
-        finally:
-            self.applying=False;self.pending=bool(settling or revision!=self.revision)
+        revision=self.revision
+        # Multiple messages in one switch often describe the same layout. Recheck after
+        # settling, but rebuild only if Windows supplied new geometry or another event.
+        key=(revision,tuple((record['screen'],tuple(record['area'])) for record in screens))
+        if self._projected != key:
+            self.applying=True
+            try:
+                self.pause_geometry_timers()
+                self.reposition_windows(screens)
+                self._projected=key if settling else None
+            finally:
+                self.applying=False
+                self.pending=bool(settling or revision!=self.revision)
+        else:
+            self.pending=settling
         if revision!=self.revision:
             self.timer.start();return
-        if not settling:
-            self.timer.stop();self.settle_timer.stop()
-            self.ensure_profiles()
-            self.native_filter.watch_session()
-            if self.session_transition:
-                self.session_transition = False
-                self.runtime.check_fullscreen()
-                if self.dock.isVisible() and self.dock.isMinimized():
-                    self.dock.showNormal()
-                    self.dock.reposition()
-            else:
-                self.runtime.apply_visibility()
-            if self.dock.isVisible():
-                self.dock.apply_layer()
+        if settling:
+            return
+        self._projected=None
+        self.timer.stop();self.settle_timer.stop()
+        self.ensure_profiles()
+        self.native_filter.watch_session()
+        if self.session_transition:
+            self.session_transition=False
+            self.runtime.check_fullscreen()
+            if self.dock.isVisible() and self.dock.isMinimized():
+                self.dock.showNormal()
+                self.dock.reposition()
+        else:
+            self.runtime.apply_visibility()
+        if self.wallpaper_pending:
+            self.wallpaper_pending=False
+            self.apply_wallpaper()
+        if not self.pending and self.dock.isVisible():
+            self.dock.apply_layer()
+            self.dock.start_backdrop()
+
+    def reposition_windows(self, screens):
+        self.update_dock(screens, refresh_backdrop=False)
+        runtime=self.runtime
+        runtime.panels.reposition()
+        runtime.notes.reposition()
+        for component in tuple(runtime.time_windows.values()):
+            if not sip.isdeleted(component):
+                component.reposition()
+                component.refresh_timer.start()
+        for component in (runtime.flash,runtime.resources,runtime.spectrum,runtime.daily_picture,runtime.custom_cards):
+            if component is not None:
+                component.reposition()
+        runtime.watermarks.sync()
+        dialog=getattr(runtime.tray,'settings_dialog',None)
+        if dialog is not None and not sip.isdeleted(dialog):
+            dialog.adapt_interface()
 
     def close(self):
         if self.closed:return
@@ -374,7 +437,5 @@ class DisplayLayout:
             try:signal.disconnect(self.changed)
             except (TypeError,RuntimeError):pass
         for screen in self.bound:
-            for name in ('geometryChanged','availableGeometryChanged','logicalDotsPerInchChanged'):
-                try:getattr(screen,name).disconnect(self.changed)
-                except (TypeError,RuntimeError):pass
+            self.disconnect_screen(screen)
         self.bound.clear()

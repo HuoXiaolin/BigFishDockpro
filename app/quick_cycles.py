@@ -1,6 +1,6 @@
 """Persistent custom slots for settings that cycle between presets."""
 import copy,re
-from appearance_presets import APPEARANCE_SOURCES, DOCK_PRESETS, MATERIALS
+from appearance_presets import APPEARANCE_SOURCES, DOCK_PRESETS, MATERIALS, migrate_appearance
 from shell_appearance_model import SOURCES
 from resource_options import HALO_COLOR_MODES, RUNNER_ANIMALS
 from spectrum_palettes import SPECTRUM_STYLES
@@ -54,7 +54,7 @@ def normalize_custom(value):
     if not isinstance(value,dict):return {}
     result={};appearance=value.get('appearance')
     if isinstance(appearance,dict) and all(key in appearance for key in APPEARANCE_FIELDS):
-        candidate={key:appearance[key] for key in APPEARANCE_FIELDS}
+        candidate=migrate_appearance({key:appearance[key] for key in APPEARANCE_FIELDS})
         valid=(candidate['theme'] in ('auto','light','dark') and isinstance(candidate['dock_material'],str) and candidate['dock_material'] in {key for _,key in MATERIALS}
                and all(type(candidate[key]) is bool for key in ('glass','clear_background'))
                and all(type(candidate[key]) is int and low<=candidate[key]<=high for key,low,high in [('transparency',0,100),('blur_px',0,30),('dock_highlight',0,100)])

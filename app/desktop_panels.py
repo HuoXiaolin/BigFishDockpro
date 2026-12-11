@@ -3,6 +3,7 @@ import copy
 import os
 import uuid
 from pathlib import Path
+from PyQt5 import sip
 from PyQt5.QtCore import QObject, QFileSystemWatcher, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
 from app_catalog import path_key
@@ -637,7 +638,8 @@ class DesktopPanels(QObject):
                 if window.option('auto_hide'):window.collapse_timer.start()
 
     def reposition(self):
-        for window in self.windows.values():
+        for window in tuple(self.windows.values()):
+            if sip.isdeleted(window) or window.disposed:continue
             window.restoring=True
             try:
                 window.apply_options()

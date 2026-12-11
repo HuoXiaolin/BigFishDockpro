@@ -29,6 +29,8 @@ class Probe(QObject):
 def run(app, checks):
     from resource_fps import DesktopCapture, FrameMonitor
     from resource_devices import Device, device_key
+    from component_process import command
+    from resource_probes import binary
 
     clock = SimpleNamespace(now=100.)
     stream = io.BytesIO(b'bad sample\n0 0\n30 500000\n0 500000\n')
@@ -42,7 +44,7 @@ def run(app, checks):
         desktop.run()
     assert [r[0] for r in observed] == [60., 0.] and stream.closed
     assert all(r[1] == '桌面更新帧率 · DXGI' for r in observed)
-    assert str(launch.call_args.args[0][0]).endswith('DesktopFrameProbe.exe')
+    assert launch.call_args.args[0] == command(binary('DesktopFrameProbe.exe'), [])
     desktop.deleteLater()
 
     class Owner(QObject):

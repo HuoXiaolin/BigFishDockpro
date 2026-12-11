@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import sys
 from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path
@@ -11,6 +12,9 @@ from PyQt5.QtGui import QColor
 from probe_lifecycle import allowed
 
 
+CONTROL_CLASS = 'TTB_WorkerWindow'
+OWNER_PROPERTY = 'BigFishDock.TaskbarBackend'
+READY_PROPERTY = OWNER_PROPERTY + '.Ready'
 _ENUM_CHILD = getattr(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE)(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
@@ -21,7 +25,7 @@ class ModuleEntry(ctypes.Structure):
                 ('name', wintypes.WCHAR * 256), ('path', wintypes.WCHAR * 260)]
 
 
-def explorer_taskbar_library(pid):
+def explorer_taskbar_library(pid, name='explorertap.dll'):
     """Read the module loaded by the taskbar owner, not the worker executable."""
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
@@ -36,7 +40,7 @@ def explorer_taskbar_library(pid):
         module = ModuleEntry(size=ctypes.sizeof(ModuleEntry))
         available = kernel.Module32FirstW(snapshot, ctypes.byref(module))
         while available:
-            if module.name.casefold() == 'explorertap.dll' and module.path:
+            if module.name.casefold() == name and module.path:
                 return Path(module.path)
             available = kernel.Module32NextW(snapshot, ctypes.byref(module))
     finally:
@@ -62,6 +66,8 @@ def user32():
     user.RegisterWindowMessageW.restype = wintypes.UINT
     user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user.PostMessageW.restype = wintypes.BOOL
+    user.GetPropW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+    user.GetPropW.restype = wintypes.HANDLE
     return user
 
 
@@ -229,17 +235,20 @@ def program_path(pid):
 
 
 def resident_program():
-    """Identify the TranslucentTB control window on this desktop, including portable copies."""
+    """Identify the Dock backend or an already running standalone TranslucentTB."""
     user = user32()
-    window = user.FindWindowW('TrayWindow', 'TranslucentTB')
+    window = user.FindWindowW(CONTROL_CLASS, CONTROL_CLASS)
+    if not window or not user.GetPropW(window, OWNER_PROPERTY):
+        window = user.FindWindowW('TrayWindow', 'TranslucentTB')
     return program_path(window_pid(user, window)) if window else None
 
 
 def worker_ready(program, owned_pid, *, rediscover=False):
     """Identify the resident worker. Only rediscover a changed XAML tree on request."""
     user = user32()
-    tray = user.FindWindowW('TrayWindow', 'TranslucentTB')
-    worker = user.FindWindowW('TTB_WorkerWindow', 'TTB_WorkerWindow')
+    worker = user.FindWindowW(CONTROL_CLASS, CONTROL_CLASS)
+    hosted_worker = worker and user.GetPropW(worker, OWNER_PROPERTY)
+    tray = worker if hosted_worker else user.FindWindowW('TrayWindow', 'TranslucentTB')
     if not (tray and worker):
         return False
     pid = window_pid(user, tray)
@@ -251,7 +260,7 @@ def worker_ready(program, owned_pid, *, rediscover=False):
     elif program_path(pid) != program:
         return False
     if not rediscover:
-        return True
+        return not hosted_worker or bool(user.GetPropW(worker, READY_PROPERTY))
     message = user.RegisterWindowMessageW('TaskbarCreated')
     return bool(message and user.PostMessageW(worker, message, 0, 0))
 
@@ -269,7 +278,13 @@ class XamlTaskbar:
         # signals. Qt would otherwise buffer unread output for its entire lifetime.
         self.process.setStandardOutputFile(QProcess.nullDevice())
         self.process.setStandardErrorFile(QProcess.nullDevice())
-        self.program = self.directory / 'TranslucentTB.exe'
+        if getattr(sys, 'frozen', False):
+            from component_process import hosted
+            executable, *parameters = hosted('taskbar', [os.getpid()])
+            self.program = Path(executable)
+            self.process.setArguments(parameters)
+        else:
+            self.program = self.directory / 'TranslucentTB.exe'
         self.process.setProgram(str(self.program))
         self.process.setWorkingDirectory(str(self.directory))
         self.process.finished.connect(self.finished)

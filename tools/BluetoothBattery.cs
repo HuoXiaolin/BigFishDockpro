@@ -1,6 +1,7 @@
 // Short-lived reader for paired, connected Windows peripherals. Never initiates pairing.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,7 +12,7 @@ using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Enumeration;
 using Windows.Storage.Streams;
 
-internal static class BluetoothBattery {
+public static class BluetoothBattery {
     // The inbox .NET compiler references split OS WinMD files. Await their native
     // completion callback directly, without depending on a separately installed SDK.
     internal static System.Runtime.CompilerServices.TaskAwaiter<T> GetAwaiter<T>(this Windows.Foundation.IAsyncOperation<T> op) {
@@ -154,9 +155,18 @@ internal static class BluetoothBattery {
         return found.Values.ToList();
     }
 
+    public static int RunHosted(string arguments) {
+        return Main(new JavaScriptSerializer().Deserialize<string[]>(arguments));
+    }
+
     [MTAThread]
     static int Main(string[] args) {
         try {
+            // A windowed worker inherits a pipe or file even without a console.
+            // Attach the writer directly instead of setting the console code page.
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) {
+                AutoFlush = true
+            });
             if(args.Length==1 && args[0]=="--app-traffic") return AppTraffic.Run();
             if(args.Length==1 && args[0]=="--touchpad-events") return TouchpadEvents.Watch();
             object result;
@@ -173,8 +183,10 @@ internal static class BluetoothBattery {
             else if(args.Length==1 && args[0]=="--bluetooth-links") result=Connections().GetAwaiter().GetResult();
             else if(args.Length==0) result=Scan().GetAwaiter().GetResult();
             else return 1;
-            Console.OutputEncoding=new UTF8Encoding(false);
             Console.WriteLine(new JavaScriptSerializer().Serialize(result));return 0;
-        } catch(Exception) { return 1; }
+        } catch(Exception error) {
+            Console.Error.WriteLine(error.GetType().Name);
+            return 1;
+        }
     }
 }

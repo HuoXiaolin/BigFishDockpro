@@ -7,6 +7,12 @@ from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication
 
 
+def deck_program():
+    if getattr(sys, 'frozen', False):
+        return Path(sys._MEIPASS) / 'deck-bridge/BigFishDeckBridge.dll'
+    return Path(__file__).resolve().parents[1] / 'artifacts/deck-bridge/BigFishDeckBridge.exe'
+
+
 def start_headless(process, executable, data_dir, runtime):
     env = QProcessEnvironment.systemEnvironment()
     env.insert('DOTNET_ROOT_X64', str(runtime))
@@ -165,8 +171,7 @@ class DeckBridge(QObject):
             runtime=installed_runtime()
             if not runtime:
                 self.status=self.ai_status='AI / 音乐需要 .NET 10 桌面运行库，可在设置中打开下载页';return
-            root=Path(sys._MEIPASS) if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[1]/'artifacts'
-            exe=root/'deck-bridge/BigFishDeckBridge.exe'
+            exe=deck_program()
             if not exe.is_file():self.status=self.ai_status='未找到 AI / 音乐组件';return
             self.launched_at=time.monotonic()
             self.launch_timed_out=False

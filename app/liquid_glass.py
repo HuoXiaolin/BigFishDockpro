@@ -21,8 +21,6 @@ SURFACE_FINISHES = {
                      grad=((0,28),(.38,4),(1,10)), hl=((0,30),(.12,4),(1,0))),
     'celadon': dict(border=('#497f6e','#93cbb5',146), border_w=1., corner=.41, spec=33, spec_wide=1.6,
                     grad=((0,88),(.28,40),(.72,0),(1,24)), hl=((0,49),(.5,12),(1,0))),
-    'velvet': dict(border=('#98535c','#da928b',146), border_w=.9, corner=.32, spec=7, spec_wide=1.8,
-                   grad=((0,12),(.48,4),(1,2)), hl=((0,15),(.6,6),(1,0))),
 }
 
 
@@ -128,7 +126,7 @@ def dock_text_tint(colors, cfg, has_wallpaper):
 
 def material_palette(colors, material):
     colors = dict(colors)
-    strength = {'gloss':1.55, 'acrylic':.22, 'mica':.08, 'clear':.12, 'solid':0}.get(material, 1)
+    strength = {'gloss':1.55, 'mica':.08, 'clear':.12, 'solid':0}.get(material, 1)
     colors['material'] = material
     tint=colors.get('theme_color','')
     family='vivid' if material=='liquid' and tint==VIVID_BLUE else material
@@ -136,7 +134,7 @@ def material_palette(colors, material):
         colors['fg']=QColor(THEME_INKS[family] if colors.get('light',True) else '#ffffff')
     if material == 'liquid':
         colors['tint_floor'] = round(colors['tint_floor'] * .42)
-    if material!='clear' and (material!='liquid' or tint in ('',LIQUID_TINT,'#b8d9ef',VIVID_BLUE)):
+    if material not in ('clear','acrylic') and (material!='liquid' or tint in ('',LIQUID_TINT,'#b8d9ef',VIVID_BLUE)):
         colors['wash']=THEME_GRADIENTS.get(family)
     if material=='flowing' and tint not in ('',FLOWING_TINT,'#ffe0e9'):
         tone=QColor(tint)
@@ -167,17 +165,24 @@ def material_palette(colors, material):
         colors['grad']=[(0,62),(0.28,28),(0.72,12),(1,26)] if material!='paper_glass' else [(0,24),(.5,10),(1,14)]
         colors['hl']=[(0,54),(.55,10),(1,0)] if material=='crystal' else [(0,24),(.65,7),(1,0)]
         return colors
+    if material=='acrylic':
+        light=colors.get('light',True)
+        colors.update(
+            border=QColor(239,248,255,156) if light else QColor(201,224,247,86),
+            border_w=.9,corner=.40,gloss=False,spec=18,spec_wide=1.6,
+            grad=[(0,44),(.32,23),(1,14)],hl=[(0,30),(.6,6),(1,0)])
+        return colors
     if material=='mica':
         tint = QColor(colors['tint'])
         colors['tint'] = tint.darker(106) if colors.get('light',True) else tint.lighter(110)
-    if material in ('acrylic','mica','clear'):
+    if material in ('mica','clear'):
         border = QColor(colors['border'])
-        border.setAlpha({'acrylic':55,'mica':30,'clear':45}[material])
+        border.setAlpha({'mica':30,'clear':45}[material])
         colors['border'] = border
     colors['gloss'] = material == 'gloss'
     for key in ('grad','hl'):
         colors[key] = [(pos,min(255,round(alpha*strength))) for pos,alpha in colors[key]]
-    colors['spec'] = min(255,round(colors['spec']*({'mica':0,'acrylic':.12,'clear':.15}.get(material,strength))))
+    colors['spec'] = min(255,round(colors['spec']*({'mica':0,'clear':.15}.get(material,strength))))
     return colors
 
 
@@ -265,8 +270,6 @@ def grain_tile(material):
                 # Elongated, low-contrast fibres keep the graphite finish matte.
                 channel=225 if (y*17+x//12)%7<3 else 18
                 alpha=3+(value&3)
-            elif material=='velvet':
-                alpha=2+(value&7)
             tile.setPixelColor(x,y,QColor(channel,channel,channel,alpha))
     return tile
 
@@ -296,12 +299,6 @@ def _material_wash(painter, rect, material, colors):
     elif material=='celadon':
         stops=((0,'#ffffec',90),(.34,'#d4efd5',86),(.60,'#77b694',108),(1,'#447c64',116))
         dark_strength=.42
-    elif material=='velvet':
-        # A broad pool of side light leaves the right edge in plum shadow.
-        center=QPointF(rect.left()+rect.width()*.12,rect.top()+rect.height()*.2)
-        gradient=QRadialGradient(center,max(rect.width()*.92,rect.height(),1.))
-        stops=((0,'#ffad83',105),(.35,'#ef8879',66),(.67,'#843854',42),(1,'#372039',122))
-        dark_strength=1.
     elif material=='flowing':
         stops=((0,wash[0],68),(1,wash[1],54))
         dark_strength=.76
@@ -440,7 +437,7 @@ def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops, *, ba
         tint = QColor(c['tint'])
         tint.setAlpha(tint_a)
         p.fillRect(path_rect, tint)
-    if material in ('acrylic', 'mica', 'obsidian', 'velvet'):
+    if material in ('acrylic', 'mica', 'obsidian'):
         p.fillRect(path_rect, QBrush(grain_tile(material)))
 
     _material_wash(p, path_rect, material, c)

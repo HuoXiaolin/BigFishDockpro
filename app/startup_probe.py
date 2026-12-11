@@ -53,10 +53,10 @@ class StartupProbe:
         bundle = Path(sys._MEIPASS)
         helper_pid = 0
         if (private := private_runtime()) is not None:
-            from resource_deck import DeckBridge, start_headless
+            from resource_deck import DeckBridge, deck_program, start_headless
             assert runtime.resources.deck is None
             bridge = runtime.resources.deck = DeckBridge(runtime.resources)
-            start_headless(bridge.process, bundle/'deck-bridge/BigFishDeckBridge.exe',
+            start_headless(bridge.process, deck_program(),
                            self.output/'deck-test-data', private)
             if not bridge.process.waitForStarted(5000):
                 raise RuntimeError('Cannot start the bundled bridge for the session test')

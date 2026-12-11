@@ -1,5 +1,6 @@
 """Adaptive settings-window density, based on immutable compact-layout metrics."""
-from PyQt5.QtCore import Qt,QTimer
+from PyQt5 import sip
+from PyQt5.QtCore import Qt,QRect,QTimer
 from PyQt5.QtGui import QCursor
 from PyQt5.QtWidgets import QApplication,QWidget
 from ui_style import UI_DENSITY,ModernComboBox,label,density_stylesheet
@@ -35,13 +36,16 @@ def canvas_factor(mode, area, density):
 
 def available_settings_area(dialog):
     handle = dialog.windowHandle()
-    if dialog.isVisible() and handle and handle.screen():
-        return handle.screen().availableGeometry()
     owner = handle.transientParent() if handle else None
-    if owner and owner.screen():
-        return owner.screen().availableGeometry()
-    screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
-    return screen.availableGeometry()
+    current = QApplication.screens()
+    preferred = handle.screen() if dialog.isVisible() and handle else None
+    for screen in (preferred, owner.screen() if owner else None,
+                   QApplication.screenAt(QCursor.pos()), QApplication.primaryScreen(), *current):
+        if screen is not None and not sip.isdeleted(screen) and any(screen is item for item in current):
+            area = screen.availableGeometry()
+            if area.isValid():
+                return area
+    return QRect(0, 0, *SETTINGS_SIZE)
 
 
 def capture_density(root):
@@ -136,9 +140,17 @@ class SettingsSizingMixin:
         super().showEvent(event)
         handle=self.windowHandle()
         if handle and not getattr(self,'_bound_settings_screen',False):
-            self._bound_settings_screen=True;handle.screenChanged.connect(lambda *_:QTimer.singleShot(0,self._adapt_if_auto))
+            self._bound_settings_screen=True
+            self._screen_adapt_timer=QTimer(self)
+            self._screen_adapt_timer.setSingleShot(True)
+            self._screen_adapt_timer.timeout.connect(self._adapt_if_auto)
+            handle.screenChanged.connect(self._schedule_screen_adapt)
+    def _schedule_screen_adapt(self, _screen):
+        self._screen_adapt_timer.start()
     def _adapt_if_auto(self):
-        if self.size_mode.currentData()=='auto':self.adapt_interface()
+        layout=getattr(getattr(self.tray,'runtime',None),'layout',None)
+        if self.isVisible() and not (layout and layout.pending) and self.size_mode.currentData()=='auto':
+            self.adapt_interface()
 
 
 def fit_auxiliary_dialog(dialog,cfg):

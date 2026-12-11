@@ -23,7 +23,7 @@ try {
         $parent = Split-Path -Parent $BackendDirectory
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
         $source = Join-Path $PSScriptRoot 'backend'
-        foreach ($name in 'TranslucentTB.exe','ExplorerTAP.dll','ExplorerHooks.dll','Xaml.dll','ProgramLog.dll','resources.pri') {
+        foreach ($name in 'ExplorerTAP.dll','ExplorerHooks.dll') {
             if ((Get-Item -LiteralPath (Join-Path $source $name)).Length -le 0) { throw "Incomplete backend: $name" }
         }
         $stageName = 'taskbar-install-' + [guid]::NewGuid().ToString('N')

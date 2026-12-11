@@ -12,8 +12,7 @@ from taskbar_xaml import effect_key, effect_settings, taskbar_surfaces_requested
 MODES = [('跟随系统', 'system'), ('全透明', 'clear'), ('自定义颜色', 'color'),
          ('亚克力模糊', 'acrylic'), ('玻璃模糊', 'glass')]
 BACKEND_VERSION = '2026.2-flyouts-2'
-BACKEND_FILES = ('TranslucentTB.exe', 'ExplorerTAP.dll', 'ExplorerHooks.dll',
-                 'Xaml.dll', 'ProgramLog.dll', 'resources.pri')
+BACKEND_FILES = ('ExplorerTAP.dll', 'ExplorerHooks.dll')
 
 
 class AccentPolicy(ctypes.Structure):
@@ -110,7 +109,7 @@ class TaskbarAppearance:
             self.directory = Path(os.environ['LOCALAPPDATA']) / 'BigFishDock' / 'TaskbarBackend' / BACKEND_VERSION
             payload = Path(getattr(sys, '_MEIPASS', '')) / 'taskbar-payload'
             native_arch = os.environ.get('PROCESSOR_ARCHITEW6432') or os.environ.get('PROCESSOR_ARCHITECTURE')
-            if native_arch == 'AMD64' and getattr(sys, 'frozen', False) and (payload / 'backend/TranslucentTB.exe').is_file():
+            if native_arch == 'AMD64' and getattr(sys, 'frozen', False) and backend_ready(payload / 'backend'):
                 self.payload = payload
                 try:
                     upgrade_installed_backend(payload,self.directory)

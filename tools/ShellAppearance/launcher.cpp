@@ -6,7 +6,7 @@
 #include <string>
 #include "container.h"
 
-static int attach(DWORD pid,const std::wstring& kind) {
+static int attach(DWORD pid,const std::wstring& kind,const std::filesystem::path& payload) {
     DWORD ours=0,theirs=0;
     if(!ProcessIdToSessionId(GetCurrentProcessId(),&ours)||!ProcessIdToSessionId(pid,&theirs)||ours!=theirs)return 20;
     HANDLE process=OpenProcess(PROCESS_QUERY_INFORMATION|PROCESS_CREATE_THREAD|PROCESS_VM_OPERATION|PROCESS_VM_WRITE|PROCESS_VM_READ|SYNCHRONIZE,FALSE,pid);
@@ -21,8 +21,7 @@ static int attach(DWORD pid,const std::wstring& kind) {
     valid=valid && ((kind==L"start"&&(_wcsicmp(name.c_str(),L"StartMenuExperienceHost.exe")==0||_wcsicmp(name.c_str(),L"SearchHost.exe")==0)) ||
         (kind==L"notifications"&&(_wcsicmp(name.c_str(),L"ShellExperienceHost.exe")==0||_wcsicmp(name.c_str(),L"ShellHost.exe")==0)));
     if(!valid){CloseHandle(process);return 22;}
-    wchar_t executable[32768];GetModuleFileNameW(nullptr,executable,32768);
-    auto library=std::filesystem::path(executable).parent_path()/(kind==L"start"?L"BigFishStartStyle.dll":L"BigFishNotificationStyle.dll");
+    auto library=payload/(kind==L"start"?L"BigFishStartStyle.dll":L"BigFishNotificationStyle.dll");
     if(!std::filesystem::is_regular_file(library)){CloseHandle(process);return 23;}
     auto eventName=BF_EventName(process,pid,BIGFISH_BUILD_ID);
     if(eventName.empty()){CloseHandle(process);return 28;}
@@ -48,11 +47,29 @@ static int attach(DWORD pid,const std::wstring& kind) {
     }
     return 27;
 }
-int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
-    int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);int result=2;
+static int dispatch(int count,wchar_t** args,const std::filesystem::path& payload) {
     if(count==4&&wcscmp(args[1],L"--attach")==0) {
         wchar_t* tail=nullptr;unsigned long id=wcstoul(args[2],&tail,10);
-        if(id&&tail&&!*tail&&(wcscmp(args[3],L"start")==0||wcscmp(args[3],L"notifications")==0))result=attach(id,args[3]);
-    } else if(count==2&&wcscmp(args[1],L"--self-test")==0)result=0;
-    LocalFree(args);return result;
+        if(id&&tail&&!*tail&&(wcscmp(args[3],L"start")==0||wcscmp(args[3],L"notifications")==0))
+            return attach(id,args[3],payload);
+    } else if(count==2&&wcscmp(args[1],L"--self-test")==0)return 0;
+    return 2;
 }
+
+#ifdef DOCK_COMPONENT
+extern "C" __declspec(dllexport) int WINAPI DockComponentMainW(int count,wchar_t** args) {
+    if(count==2&&wcscmp(args[1],L"--self-test")==0)return 0;
+    return count==5?dispatch(count-1,args+1,args[1]):2;
+}
+#else
+int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
+    wchar_t executable[32768];
+    if(!GetModuleFileNameW(nullptr,executable,32768))return 2;
+    int count=0;
+    auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+    if(!args)return 2;
+    int result=dispatch(count,args,std::filesystem::path(executable).parent_path());
+    LocalFree(args);
+    return result;
+}
+#endif

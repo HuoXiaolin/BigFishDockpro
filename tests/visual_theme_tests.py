@@ -13,7 +13,7 @@ def run(api, runtime, main, app, output, checks):
     from PyQt5.QtGui import QImage, QPixmap, QPainter, QColor, QFont, QPainterPath, QLinearGradient
     from PyQt5.QtWidgets import QWidget
     from desktop_panel_tests import wait_for
-    from appearance_presets import NEW_PRESET_IDS, PRESET_IDS, PANEL_PRESETS, DOCK_PRESETS
+    from appearance_presets import NEW_PRESET_IDS, PRESET_IDS, PANEL_PRESETS, DOCK_PRESETS, ACRYLIC_STYLE, THEME_INKS
     from appearance_profiles import apply_profile, snapshot, clean_snapshot, selected_mode
     from clock_appearance import STYLES, normalize
     from desktop_clock import draw_clock
@@ -29,7 +29,7 @@ def run(api, runtime, main, app, output, checks):
     original['clock_appearance']['work']['start']='08:45'
     custom=snapshot(original);original['appearance_custom']=custom
     assert clean_snapshot(custom)==custom
-    assert PRESET_IDS==('crystal','liquid','flowing','vivid','paper_glass','transparent','obsidian','celadon','velvet')
+    assert PRESET_IDS==('crystal','liquid','flowing','vivid','paper_glass','transparent','obsidian','celadon','acrylic')
     liquid=DOCK_PRESETS[PRESET_IDS.index('liquid')][1]
     assert liquid['dock_highlight']==36 and liquid['transparency']==100
     configs=[]
@@ -44,6 +44,21 @@ def run(api, runtime, main, app, output, checks):
         configs.append(cfg)
         assert material_palette(runtime.dock.base_theme_colors('dark'),mode)['fg'].name()=='#ffffff'
         assert material_palette(runtime.dock.base_theme_colors('light'),mode)['fg'].hsvSaturationF()>.4
+    retired=dict(material='velvet',theme='dark',color='#80374b',opacity=93,blur=8,highlight=18)
+    legacy=copy.deepcopy(configs[-1])
+    legacy.update(appearance_mode='velvet',dock_material='velvet',theme='dark',theme_color=retired['color'],
+                  transparency=7,blur_px=8,dock_highlight=18,card_design='velvet',note_appearance=retired)
+    legacy.update({'panel_'+key:value for key,value in retired.items()})
+    for component in ('clock','calendar'):
+        legacy[component+'_appearance'].update(retired,design='velvet',text_color='#ffffff')
+    legacy['appearance_applied']=snapshot(legacy)
+    migrated=api.normalize_features(legacy)
+    assert selected_mode(migrated)=='acrylic'
+    assert snapshot(migrated)==snapshot(configs[-1])
+    assert migrated['appearance_custom']==custom and migrated['items']==legacy['items']
+    from resource_options import clean_background
+    assert clean_background(retired,strict=True)==ACRYLIC_STYLE
+    assert clean_background(dict(retired,opacity=68,color='#123456'),strict=True)==dict(ACRYLIC_STYLE,opacity=68,color='#123456')
     reset=apply_profile(original,'default',defaults)
     assert reset['card_design']=='crystal' and reset['dock_material']=='crystal' and reset['clock_style']=='digital'
     assert reset['clock_appearance']['layout']=='auto' and reset['clock_appearance']['text_effect']=='clear'
@@ -121,7 +136,8 @@ def run(api, runtime, main, app, output, checks):
     previews=[]
     try:
         dialog.reveal();app.processEvents()
-        for key in ('obsidian','celadon','velvet'):
+        assert dialog.dock_preset.findText('落霞丝绒')==-1
+        for key in ('obsidian','celadon','acrylic'):
             name,values=PANEL_PRESETS[PRESET_IDS.index(key)]
             dialog.dock_preset.setCurrentIndex(dialog.dock_preset.findText(name));app.processEvents()
             assert dialog.fields['dock_material'].currentData()==key
@@ -133,10 +149,11 @@ def run(api, runtime, main, app, output, checks):
             assert preview.save(str(output/('dock-preview-'+key+'.png')))
         # Sample just inside the bar's horizontal edge, clear of the application icons.
         fraction=.16 if dialog.fields['position'].currentData()=='top' else .84
-        dark,light,velvet=[image.pixelColor(image.width()//2,round(image.height()*fraction)) for image in previews]
+        dark,light,acrylic=[image.pixelColor(image.width()//2,round(image.height()*fraction)) for image in previews]
         assert light.lightness()-dark.lightness()>70,(dark.name(),light.name())
-        assert velvet.red()-velvet.green()>36 and velvet.red()-dark.red()>40,(velvet.name(),dark.name())
-        checks.append('Selected each new preset through Dock Settings and measured distinct graphite, celadon and berry surfaces in the live preview.')
+        from clock_legibility import contrast
+        assert acrylic.blue()>acrylic.red() and contrast(QColor(THEME_INKS['acrylic']),acrylic)>=4.5,acrylic.name()
+        checks.append('Dock Settings shows the acrylic preset and renders a readable cool frosted surface; former velvet configurations and independent custom values migrate on load.')
     finally:dialog.reject();dialog.deleteLater()
 
     # Small progress cards keep each period label separate from its percentage.
@@ -190,4 +207,4 @@ def run(api, runtime, main, app, output, checks):
         assert attach(window,lambda:cfg) is motion
     finally:
         motion.stop();window.close();window.deleteLater();app.processEvents()
-    checks.append(f'{len(configs)} shared materials render across Dock, cards, notes and all six clock/calendar faces; all {len(PRESET_IDS)} presets retain their identifiers, custom appearance round-trips preserve content and layout, finite motion stops on finish or hide.')
+    checks.append(f'{len(configs)} shared materials render across Dock, cards, notes and all six clock/calendar faces; all {len(PRESET_IDS)} presets use consistent identifiers, custom appearance round-trips preserve content and layout, finite motion stops on finish or hide.')

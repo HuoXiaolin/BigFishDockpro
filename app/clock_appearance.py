@@ -1,6 +1,6 @@
 """Independent, validated desktop clock appearance."""
 import re
-from appearance_presets import LIQUID_TINT, MATERIALS, PANEL_PRESETS, PRESET_IDS, preset_design, DEFAULT_PRESET_ID, THEME_INKS, THEME_GRADIENTS, dock_appearance, material_design
+from appearance_presets import LIQUID_TINT, MATERIALS, PANEL_PRESETS, PRESET_IDS, preset_design, DEFAULT_PRESET_ID, THEME_INKS, THEME_GRADIENTS, dock_appearance, material_design, migrate_surface
 
 ACCENT_VERSION=2
 LEGACY_ACCENTS={'crystal':'#ff755e','flowing':'#ff68a1','paper_glass':'#ffad37','vivid':'#5b8def'}
@@ -39,6 +39,7 @@ def normalize(value, cfg=None):
     if isinstance(value,dict):
         for key in result:
             if key in value:result[key]=value[key]
+    result=migrate_surface(result)
     if isinstance(value,dict):
         if 'typography_version' not in value and value.get('font','Segoe UI')=='Segoe UI':
             if value.get('font_scale',100)==100:result['font_scale']=110

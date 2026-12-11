@@ -15,6 +15,12 @@ Liquid Glass Dock —— Windows 11 仿 macOS / iOS 液态玻璃桌面图标栏
      命令行运行  python dock.py --reset          清空所有已固定的图标
 """
 
+import sys
+
+if __name__ == '__main__' and getattr(sys, 'frozen', False) and sys.argv[1:2] == ['--dock-component']:
+    from component_worker import run
+    raise SystemExit(run(sys.argv[2:]))
+
 import ctypes
 from collections import OrderedDict
 import json
@@ -24,7 +30,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import tempfile
 import time
@@ -2160,6 +2165,9 @@ class Dock(QWidget):
                 self.backdrop = None
                 self.update()
             return
+        layout=getattr(getattr(self.tray,'runtime',None),'layout',None)
+        if layout and (layout.pending or layout.applying):
+            return
         from glass_capture import backdrop_key
         key=backdrop_key(self,self.blur_divisor())
         if key is not None and key==getattr(self,'_backdrop_key',None) and self.backdrop is not None:return
@@ -2283,7 +2291,7 @@ class Dock(QWidget):
             pass
         super(Dock, self).closeEvent(e)
 
-    def reload(self):
+    def reload(self, *, refresh_backdrop=True):
         self.base_icon = int(self.cfg["icon_size"])
         self.ui_mult = self._ui_mult()
         self.icon_size = self._scaled(self.base_icon)
@@ -2292,7 +2300,8 @@ class Dock(QWidget):
         self.pad_y = int(self.icon_size * 0.34)
         self._build_items()
         self.reposition()
-        self.start_backdrop()
+        if refresh_backdrop:
+            self.start_backdrop()
         self.extras.sync_clock()
         self.sync_background_polling()
         self._kick()

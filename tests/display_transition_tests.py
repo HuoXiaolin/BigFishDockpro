@@ -95,11 +95,21 @@ def run(api,runtime,root,app,output,checks):
                 painter.end();assert image.save(str(Path(output)/('display-layout-%d.png'%index)))
                 measures.append({'work_area':[w,h],'dock':list(dock.geometry().getRect()),'card':list(panel.geometry().getRect()),'card_expanded':expected,'icon':dock.icon_size,'dpr':panel.devicePixelRatioF()})
             assert measures[0]==measures[-1]
+            # A burst of screen/DPI notifications must not touch native widgets
+            # from the callback. The final pass reuses matching geometry.
+            with patch.object(layout,'reposition_windows',wraps=layout.reposition_windows) as placements, \
+                    patch.object(dock,'reload',wraps=dock.reload) as rebuild:
+                for _ in range(12):
+                    layout.changed()
+                assert layout.pending and placements.call_count==0
+                wait_for(app,lambda:not layout.pending,seconds=4)
+                assert placements.call_count==1 and rebuild.call_count==0
             # A collapsed tool window may receive a transient expanded rectangle
             # after WM_DPICHANGED. The native notification guards it before Qt
             # applies that rectangle, and the quiet-period pass repairs it.
             msg=wintypes.MSG();msg.hWnd=int(panel.winId());msg.message=0x02e0;msg.wParam=144|(144<<16)
-            assert layout.native_filter.nativeEventFilter(b'windows_generic_MSG',ctypes.addressof(msg))==(False,0)
+            with patch.object(panel,'windowHandle',side_effect=AssertionError('native DPI filter queried a QWidget handle')):
+                assert layout.native_filter.nativeEventFilter(b'windows_generic_MSG',ctypes.addressof(msg))==(False,0)
             assert layout.pending
             panel.setMinimumSize(1,1);panel.setMaximumSize(16777215,16777215);panel.resize(work_w,work_h);panel.move(left,top);app.processEvents()
             assert panel.collapsed and not panel.content.isVisible()
@@ -118,7 +128,9 @@ def run(api,runtime,root,app,output,checks):
             assert layout.pending and cfg['display_layout']==anchor
             layout.settle_timer.stop();layout.finish()
             assert layout.pending and not layout.timer.isActive() and not layout.settle_timer.isActive()
-            current[:]=[actual];layout.changed();wait_for(app,lambda:not layout.pending,seconds=4)
+            dock.check_position()
+            assert layout.pending and not layout.timer.isActive()
+            current[:]=[actual];dock.check_position();wait_for(app,lambda:not layout.pending,seconds=4)
             assert cfg['display_layout']==anchor and QRect(*actual['area']).contains(dock.geometry())
             # A VM can connect before the remote display and taskbar report their final size.
             remote=dict(screen='connector|remote',area=[left,top,round(work_w*.67),round(work_h*.78)])
@@ -161,6 +173,7 @@ def run(api,runtime,root,app,output,checks):
         (Path(output)/'display-transition-metrics.json').write_text(json.dumps(measures,ensure_ascii=False,indent=2),encoding='utf-8')
         checks.append('display transition: all components derive from original anchors across four resolution/aspect maps; Dock stays visible, centered and in bounds with proportional height/icon size and clamped extreme offset; native WM_DISPLAYCHANGE and WM_DPICHANGED guards protect saved positions, repair an oversized collapsed card, restore after no screens, and finish without idle polling')
         checks.append('remote-session display transition: native connect message refreshes after late work-area changes, restores a minimized Dock and its layer, preserves saved anchors, and detects a missed screen event through the existing position timer')
+        checks.append('display notifications: a burst projects unchanged geometry once without rebuilding Dock items; the native DPI callback resolves an existing window without requesting a native handle')
     finally:
         if 'icons' in locals():icons.stop()
         layout.timer.stop();layout.settle_timer.stop();layout.pending=False;layout.applying=False;layout.screens=provider

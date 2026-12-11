@@ -14,7 +14,8 @@ import time
 from PyQt5.QtCore import QObject, QProcess, QTimer, Qt, pyqtSignal
 from shell_appearance_model import KINDS, appearance, panel_ink, settings, encode_ini, samples_backdrop, shows_backdrop
 
-PAYLOAD_FILES = ('BigFishShellAppearance.exe', 'BigFishStartStyle.dll', 'BigFishNotificationStyle.dll')
+PAYLOAD_FILES = ('BigFishShellAppearance.exe', 'BigFishStartStyle.dll', 'BigFishNotificationStyle.dll',
+                 'BigFishShellAppearance.dll')
 BUILD_ID = re.compile(r'[0-9a-f]{16}')
 HOSTS = {'startmenuexperiencehost.exe': 'start', 'searchhost.exe': 'start',
          'shellexperiencehost.exe': 'notifications', 'shellhost.exe': 'notifications'}
@@ -796,8 +797,14 @@ class ShellAppearance(QObject):
         process = self.process = QProcess(self)
         container = self.containers.get(pid)
         payload = container['payload'] if container else self.payload
-        process.setProgram(str(payload / PAYLOAD_FILES[0]))
-        process.setArguments(['--attach', str(pid), kind])
+        arguments = ['--attach', str(pid), kind]
+        if getattr(sys, 'frozen', False):
+            from component_process import hosted
+            executable, *arguments = hosted('shell-appearance', [payload, *arguments])
+        else:
+            executable = str(payload / PAYLOAD_FILES[0])
+        process.setProgram(executable)
+        process.setArguments(arguments)
         process.finished.connect(self.finished)
         process.errorOccurred.connect(self.process_error)
         process.start()

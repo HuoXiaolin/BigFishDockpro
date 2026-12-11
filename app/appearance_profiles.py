@@ -1,7 +1,7 @@
 """Bounded appearance snapshots, deliberately excluding user content and geometry."""
 import copy
 import re
-from appearance_presets import DOCK_PRESETS, PANEL_PRESETS, PRESET_IDS, preset_design, DEFAULT_PRESET_ID, DEFAULT_DOCK_STYLE, normalize_note_appearance
+from appearance_presets import DOCK_PRESETS, PANEL_PRESETS, PRESET_IDS, preset_design, DEFAULT_PRESET_ID, DEFAULT_DOCK_STYLE, migrate_appearance, normalize_note_appearance
 from clock_appearance import DEFAULTS as CLOCK_DEFAULTS, normalize as normalize_clock
 
 TOP_DEFAULTS = dict(DEFAULT_DOCK_STYLE, card_design=DEFAULT_PRESET_ID, panel_appearance_source='custom',
@@ -26,13 +26,13 @@ def clean_snapshot(value):
     """Imported snapshots may contain only valid style values, at most 64 notes."""
     if not isinstance(value,dict) or not isinstance(value.get('values'),dict):return {}
     from quick_cycles import normalize_custom
-    dock=normalize_custom({'appearance':value['values']}).get('appearance')
+    raw=migrate_appearance(dict(value['values']))
+    dock=normalize_custom({'appearance':raw}).get('appearance')
     if not dock:return {}
     values=dict(dock)
     from card_design import DESIGNS
     from clock_appearance import STYLES
     choices={'card_design':{v for _,v in DESIGNS},'note_style':{'glass','paper','plain'},'clock_style':{v for _,v in STYLES}}
-    raw=value['values']
     for key,options in choices.items():
         if not isinstance(raw.get(key),str) or raw[key] not in options:return {}
         values[key]=raw[key]

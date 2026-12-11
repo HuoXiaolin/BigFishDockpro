@@ -79,7 +79,7 @@ def verify_bundled_runtime(output):
     import sys
     from PyQt5.QtWidgets import QApplication
     from deck_runtime import installed_runtime
-    from resource_deck import start_headless
+    from resource_deck import deck_program, start_headless
 
     root = Path(sys._MEIPASS) / 'dotnet'
     assert installed_runtime() == root
@@ -88,7 +88,7 @@ def verify_bundled_runtime(output):
     trace = output / 'private-dotnet-host.txt'
     trace.unlink(missing_ok=True)
     with patch.dict(os.environ, {'DOTNET_HOST_TRACE': '1', 'DOTNET_HOST_TRACEFILE': str(trace)}):
-        start_headless(process, root.parent / 'deck-bridge/BigFishDeckBridge.exe', '--self-test', root)
+        start_headless(process, deck_program(), '--self-test', root)
     assert process.waitForFinished(30000), process.errorString()
     rows = [json.loads(row) for row in bytes(process.readAllStandardOutput()).splitlines()]
     assert process.exitCode() == 0 and any(row.get('passed') is True for row in rows), rows

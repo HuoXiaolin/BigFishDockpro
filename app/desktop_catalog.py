@@ -157,7 +157,8 @@ def normalize_desktop(cfg):
         if raw.get('view') in ('small','large','list'): panel['view'] = raw['view']
         if raw.get('icon_alignment') in ('left','center','right'): panel['icon_alignment'] = raw['icon_alignment']
         if raw.get('sort') in ('name_asc', 'name_desc', 'modified_desc', 'modified_asc'): panel['sort'] = raw['sort']
-        from appearance_presets import MATERIALS
+        from appearance_presets import MATERIALS,migrate_surface
+        raw=migrate_surface(raw)
         if raw.get('material') in {key for _,key in MATERIALS}: panel['material'] = raw['material']
         if raw.get('theme') in ('auto', 'light', 'dark'): panel['theme'] = raw['theme']
         if raw.get('theme') == 'follow': panel['theme'] = 'auto'

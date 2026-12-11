@@ -192,8 +192,10 @@ class MinMaxInfo(ctypes.Structure):
 def native_minimum(window,message):
     # Windows retains a caption-sized tracking minimum on frameless tool windows.
     msg=wintypes.MSG.from_address(int(message))
-    collapsed=window.collapsed if hasattr(window,'model') else window.row().get('collapsed',False)
-    if msg.message!=0x24 or not collapsed:return False
+    # Native layout messages can arrive while a note is being replaced or closed.
+    # Read only the state already applied to the window, never its saved content.
+    if msg.message!=0x24 or not msg.lParam or not getattr(window,'collapsed',False):
+        return False
     limits=MinMaxInfo.from_address(msg.lParam)
     limits.min_track.x=1;limits.min_track.y=1
     return True

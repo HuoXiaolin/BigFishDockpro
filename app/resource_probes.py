@@ -28,7 +28,10 @@ def valid_reading(key,row):
 
 
 def binary(name):
-    if getattr(sys,'frozen',False):return Path(sys._MEIPASS)/'resource-probe'/name
+    if getattr(sys,'frozen',False):
+        if name in ('DesktopFrameProbe.exe', 'PresentMon.exe'):
+            name = str(Path(name).with_suffix('.dll'))
+        return Path(sys._MEIPASS)/'resource-probe'/name
     project=Path(__file__).resolve().parents[1]
     directories={'PresentMon.exe':'presentmon','DesktopFrameProbe.exe':'presentmon'}
     return project/'artifacts'/directories.get(name,'generated')/name

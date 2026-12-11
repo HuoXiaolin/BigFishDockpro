@@ -88,7 +88,7 @@ LEGACY_STYLE_DEFAULTS={key:DEFAULTS[key] for key in ('card_design','appearance_m
 LEGACY_STYLE_DEFAULTS.update(transparency=40,theme='auto',glass=True,blur_px=6)
 
 # Fresh installations use the agreed crystal composition; saved values still win.
-from appearance_presets import DEFAULT_DOCK_STYLE,DEFAULT_PANEL_STYLE,DEFAULT_NOTE_APPEARANCE
+from appearance_presets import DEFAULT_DOCK_STYLE,DEFAULT_PANEL_STYLE,DEFAULT_NOTE_APPEARANCE,migrate_appearance
 from clock_appearance import DEFAULT_STYLE
 DEFAULTS.update(DEFAULT_DOCK_STYLE)
 DEFAULTS.update({'panel_'+key:value for key,value in DEFAULT_PANEL_STYLE.items()})
@@ -97,7 +97,7 @@ DEFAULTS.update(card_design='crystal',note_appearance=dict(DEFAULT_NOTE_APPEARAN
 
 
 def normalize(cfg):
-    result = normalize_shell(dict(cfg))
+    result = normalize_shell(migrate_appearance(dict(cfg)))
     if 'resource_taskbar_position' not in result:
         anchor=result.get('resource_taskbar_anchor')
         ratio=anchor.get('ratio') if isinstance(anchor,dict) else None
@@ -284,7 +284,7 @@ def normalize(cfg):
     from appearance_profiles import MODES,clean_snapshot
     if result.get('appearance_mode') not in {value for _,value in MODES}:result['appearance_mode']='custom'
     for key in ('appearance_custom','appearance_applied'):result[key]=clean_snapshot(result.get(key))
-    if result['appearance_mode']=='crystal' and not result['appearance_applied']:
+    if result['appearance_mode'] in ('crystal','acrylic') and not result['appearance_applied']:
         from appearance_profiles import snapshot
         result['appearance_applied']=snapshot(result)
     return result

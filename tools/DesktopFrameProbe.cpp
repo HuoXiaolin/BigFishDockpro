@@ -54,7 +54,11 @@ static HMONITOR selected_monitor(const char* display) {
                     MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
 }
 
+#ifdef DOCK_COMPONENT
+extern "C" __declspec(dllexport) int WINAPI DockComponentMain(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     const char* display = argc >= 3 && std::strcmp(argv[1], "--display") == 0 ? argv[2] : nullptr;
     if (argc > (display ? 4 : 2)) return 1;
     const unsigned limit = argc == (display ? 4 : 2) ? std::strtoul(argv[argc - 1], nullptr, 10) : 0;

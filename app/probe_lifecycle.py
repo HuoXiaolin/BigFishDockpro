@@ -6,6 +6,7 @@ import time
 import weakref
 
 from PyQt5.QtCore import QProcess
+from component_process import command
 
 _ending = False
 _processes = weakref.WeakSet()
@@ -51,17 +52,18 @@ def start(process, program, arguments, *, graceful=False):
     if not allowed():
         return False
     (_graceful if graceful else _processes).add(process)
-    process.start(str(program), arguments)
+    executable, *params = command(program, arguments)
+    process.start(executable, params)
     return True
 
 
 def start_native(arguments, **options):
-    """Register the bundled PresentMon process before shutdown can proceed."""
+    """Register a bundled probe before shutdown can proceed."""
     with _native_lock:
         if not allowed():
             return None
         _native.difference_update([p for p in _native if p.poll() is not None])
-        process = subprocess.Popen(arguments, **options)
+        process = subprocess.Popen(command(arguments[0], arguments[1:]), **options)
         _native.add(process)
         return process
 

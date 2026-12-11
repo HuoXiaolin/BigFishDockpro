@@ -318,8 +318,9 @@ def background(cfg):
 
 
 def clean_background(raw,strict=False):
-    from appearance_presets import MATERIALS,COLOR_MODES
+    from appearance_presets import MATERIALS,COLOR_MODES,migrate_surface
     if raw=={}:return {}
+    raw=migrate_surface(raw)
     ranges={'opacity':(0,100),'blur':(0,30),'highlight':(0,100)}
     valid=(isinstance(raw,dict) and isinstance(raw.get('material'),str) and isinstance(raw.get('theme'),str) and raw.get('material') in {v for _,v in MATERIALS}
            and raw.get('theme') in {v for _,v in COLOR_MODES}

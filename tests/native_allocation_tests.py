@@ -19,6 +19,11 @@ def run(output, checks):
     message.message = 0x24
     message.lParam = ctypes.addressof(points)
     card = SimpleNamespace(model=True, collapsed=True)
+    note = SimpleNamespace(collapsed=True)
+    message.message = 0x02e0  # WM_DPICHANGED, unrelated to the minimum calculation.
+    assert not fold_options.native_minimum(note, ctypes.addressof(message))
+    message.message = 0x24
+    assert fold_options.native_minimum(note, ctypes.addressof(message))
     payload = b'calendar native lifetime test'
     modules = {module.__name__ for module in (shell_appearance, fold_options, resource_calendar_sync, window_activation)}
 

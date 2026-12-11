@@ -514,6 +514,10 @@ def run(output):
         check_idle_fade(api,runtime,output,checks)
         from quick_access_tests import run as check_quick_access
         check_quick_access(api,runtime,app,root.name,output,checks)
+        # The process checks wait for native children. Finish the gesture and
+        # animation checks first so those checks retain their usual timing.
+        from component_process_tests import run as check_component_processes
+        check_component_processes(checks)
         # The temporary Dock extension fixture requests app.quit on close.
         # Keep it last so later tests retain a working native event loop.
         from dock_extension_tests import run as run_dock_extensions

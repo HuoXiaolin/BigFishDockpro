@@ -229,7 +229,6 @@ internal static class AppTraffic {
 
     public static int Run() {
         var json = new JavaScriptSerializer();
-        Console.OutputEncoding = new UTF8Encoding(false);
         if (IntPtr.Size != 8) return Fail(json, 50);
         try { return Capture(json); }
         catch (IOException) { return 0; } // Parent closed its pipe.
