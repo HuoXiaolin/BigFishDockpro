@@ -316,7 +316,7 @@ class Indicators(QObject):
                 items[key]=(key,side,side,'');space-=step
         return [items[key] for key in ordered if key in items]
 
-    def paint(self,p,items,left,middle,colors):
+    def paint(self,p,items,left,middle,colors,overlays=None):
         for kind,side,width,label in items:
             value=self.values[kind]
             active=(not value[1] if kind=='volume' else value!='pending' and (bool(value) or kind in ('input_mode','brightness')))
@@ -335,7 +335,9 @@ class Indicators(QObject):
             if width>side+3:
                 font=ui_font(11,QFont.DemiBold);p.setFont(font)
                 area=box.adjusted(side,0,-3,0);p.setClipRect(area,Qt.IntersectClip)
-                p.drawText(area,Qt.AlignVCenter|Qt.AlignLeft,QFontMetrics(font).elidedText(label,Qt.ElideRight,int(area.width())))
+                if (kind in ('volume','brightness') or overlays is None
+                        or not overlays.marquee(kind,area,label,ink,font)):
+                    p.drawText(area,Qt.AlignVCenter|Qt.AlignLeft,QFontMetrics(font).elidedText(label,Qt.ElideRight,int(area.width())))
             p.restore()
 
 

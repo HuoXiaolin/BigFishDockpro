@@ -20,6 +20,7 @@ from capsule_glass import CapsuleGlass
 from liquid_glass import GLASS_MATERIALS
 from capsule_visuals import accent, ui_family, ui_font
 from capsule_scale import content_scale, content_size, window_rect
+from compact_text import CompactOverlays, marquee_frame
 from capsule_order import PageTurns, ZONES, automatic_step
 from resource_options import RESOURCE_READINGS, ZONE_ROTATION_KEYS, almanac_categories
 from desktop_edge_reveal import popup_blocks_folding
@@ -556,7 +557,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.notice_timer.setSingleShot(True)
         self.notice_timer.setTimerType(Qt.PreciseTimer)
         self.notice_timer.timeout.connect(lambda: self.present_notice(None))
-        self.status_bounds={};self.marquee_title='';self.marquee_since=0.;self.marquee_span=0
+        self.status_bounds={};self.marquees={}
         for key in DESKTOP_COMPONENTS:setattr(self,'_'+key+'_view',None)
         self.empty_page=QLabel('把桌面组件拖回胶囊，或在「组件布局」中选择栏目。')
         self.empty_page.setObjectName('Subtle');self.empty_page.setWordWrap(True)
@@ -879,25 +880,23 @@ class ResourceWindow(Foldable,ResourceContentHost):
             if pending:
                 self.shift_compact_page(pending)
             self.sync_animation()
-        elif self.marquee_span and not cfg['resource_halo']:
+        elif self.marquees and not cfg['resource_halo']:
             interval = self.animation_interval(now)
             if self.animation.interval() != interval:
                 self.animation.setInterval(interval)
         if finishing_scroll:
             self.update()
             return
-        from resource_compact import halo_damage,marquee_frame
+        from resource_compact import halo_damage
         damage=halo_damage(self) if cfg['resource_halo'] else QRegion()
         surface=getattr(self,'_compact_surface',None)
         if self.service.compact and surface:
-            for kind,area,*_ in surface[3]:
-                if kind=='scroll' or kind=='marquee' and self.marquee_span:
-                    # Include the reset frame, then leave the text still during
-                    # its five-second pause while the halo keeps moving.
-                    shift=marquee_frame(now-self.marquee_since,self.marquee_span)[0] if kind=='marquee' else None
-                    if kind=='scroll' or shift!=getattr(self,'_marquee_shift',None):
-                        damage|=QRegion(window_rect(self,area).toAlignedRect().adjusted(-1,-1,1,1))
-                    if kind=='marquee':self._marquee_shift=shift
+            for kind,area,*_ in surface[3].layers:
+                if kind=='scroll':
+                    damage|=QRegion(window_rect(self,area).toAlignedRect().adjusted(-1,-1,1,1))
+            for line in self.marquees.values():
+                if marquee_frame(now-line.since,line.span)[0]!=line.shift:
+                    damage|=QRegion(window_rect(self,line.area).toAlignedRect().adjusted(-1,-1,1,1))
         elif self.service.compact:
             damage=QRegion(self.rect())
         if not damage.isEmpty():self.update(damage)
@@ -909,7 +908,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
             if not surface or self.compact_scroll:
                 self.update()
             else:
-                for kind,area,*_ in surface[3]:
+                for kind,area,*_ in surface[3].layers:
                     if kind=='wave':self.update(window_rect(self,area).toAlignedRect())
         elif not self.service.compact:
             view=getattr(self,'_music_view',None)
@@ -920,11 +919,24 @@ class ResourceWindow(Foldable,ResourceContentHost):
             return 33
         if self.compact_scroll:
             return COMPACT_FRAME_MS
-        if self.marquee_span and not self.service.cfg['resource_halo']:
-            from resource_compact import marquee_frame
-            _, pause = marquee_frame(now - self.marquee_since, self.marquee_span)
+        if self.marquees and not self.service.cfg['resource_halo']:
+            pause = min(marquee_frame(now-line.since,line.span)[1] for line in self.marquees.values())
             return max(COMPACT_FRAME_MS, ceil(pause * 1000))
         return COMPACT_FRAME_MS
+
+    def paint_marquees(self, painter, lines):
+        # Adopt the visible lines only when a layout is rebuilt. A fresh sensor
+        # sample or a change to another slot must not restart a running title.
+        if not lines and not self.marquees:return
+        now=time.monotonic()
+        if lines is not self.marquees:
+            for key,line in lines.items():
+                previous=self.marquees.get(key)
+                line.since=previous.since if previous else now
+            self.marquees=lines
+            self.sync_motion_timer(now)
+        for line in lines.values():
+            line.paint(painter,now)
 
     def tick_clock(self):
         today = date.today()
@@ -1038,32 +1050,30 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.compact_scroll_pending = 0
         self.compact_scroll = None
 
-    def sync_animation(self):
-        cfg=self.service.cfg;visible=self.isVisible()
-        motion=visible and cfg.get('motion_enabled',True)
-        scrollable = motion and self.service.compact and cfg['resource_fold']!='ball' and self.width()>=70
-        if self.compact_scroll and not scrollable:
-            self.settle_compact_scroll()
-        now = time.monotonic()
-        title, span = '', 0
-        if scrollable and self.service.agenda:
-            from resource_compact import agenda_marquee
-            title, span = agenda_marquee(self)
-        if title != self.marquee_title:
-            self.marquee_title = title
-            self.marquee_since = now
-        self.marquee_span = span
+    def sync_motion_timer(self, now):
+        cfg=self.service.cfg
+        motion=self.isVisible() and cfg.get('motion_enabled',True)
+        if not motion or not self.service.compact:
+            self.marquees={}
         if motion and cfg['resource_halo']:
             if not self.animation.isActive() or self.halo_updated_at is None:
                 self.halo_updated_at = now
         else:
             self.halo_updated_at = None
-        if motion and (cfg['resource_halo'] or title or self.compact_scroll):
+        if motion and (cfg['resource_halo'] or self.marquees or self.compact_scroll):
             interval = self.animation_interval(now)
             if not self.animation.isActive() or self.animation.interval() != interval:
                 self.animation.start(interval)
         else:
             self.animation.stop()
+
+    def sync_animation(self):
+        cfg=self.service.cfg;visible=self.isVisible()
+        scrollable = (visible and cfg.get('motion_enabled',True) and self.service.compact
+                      and cfg['resource_fold']!='ball' and self.width()>=70)
+        if self.compact_scroll and not scrollable:
+            self.settle_compact_scroll()
+        self.sync_motion_timer(time.monotonic())
         calendar_kinds=almanac_categories(cfg) if visible and self.service.compact else ()
         if visible and self.service.compact and (cfg['resource_clock'] or calendar_kinds):
             cadence='second' if cfg['resource_clock'] else 'minute' if 'countdown' in calendar_kinds else 'day'
@@ -1493,14 +1503,20 @@ class ResourceWindow(Foldable,ResourceContentHost):
         notice=self.ball_notice() if compact else None
         if notice and (self.width()>=70 or self.width()>self.height()):
             from resource_compact import paint_notice
-            paint_notice(self,p,notice)
+            self._compact_surface=None
+            overlays=CompactOverlays(cfg.get('motion_enabled',True))
+            paint_notice(self,p,notice,overlays)
+            self.paint_marquees(p,overlays.lines)
             return
         if compact and (self.width()<70 or self.fold_shape()=='ball'):
+            self._compact_surface=None
+            overlays=CompactOverlays(cfg.get('motion_enabled',True))
             self.reminder_bounds=[];self.reminder_kinds=[];self.status_bounds={};self.compact_ai_hits=[]
             from capsule_order import has_component_order
             if self.fold_shape()=='ball' and has_component_order(cfg):
                 from capsule_order_layout import paint_ball
-                paint_ball(self,p)
+                paint_ball(self,p,overlays)
+                self.paint_marquees(p,overlays.lines)
                 return
             runner=self.service.runners.get('capsule')
             if runner:
@@ -1510,8 +1526,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
             if self.fold_shape()=='ball' and rect.width()>diameter:
                 from resource_compact import ball_details,paint_badges
                 cells,badges,_=ball_details(self,size.width())
-                if cells:self.service.indicators.paint(p,cells,diameter,size.height()/2,c)
-                if badges:paint_badges(self,p,badges,rect.right(),size.height()/2)
+                if cells:self.service.indicators.paint(p,cells,diameter,size.height()/2,c,overlays)
+                if badges:paint_badges(self,p,badges,rect.right(),size.height()/2,overlays)
                 rect.setWidth(min(diameter-2,rect.width()))
             reading=getattr(self.service.deck,'ball_quota',None)
             if reading and cfg['resource_ai'] and cfg['resource_compact_ai'] and component_location(cfg,'ai')=='capsule':
@@ -1531,6 +1547,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 from resource_compact import paint_mail_status
                 side=min(15,rect.width()/2,rect.height()/2)
                 paint_mail_status(self,p,QRectF(rect.left()+2,rect.bottom()-side-2,side,side))
+            self.paint_marquees(p,overlays.lines)
             if runner:runner.paint(p,self)
             return
         if not compact:
@@ -1830,6 +1847,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.view_release_timer.start()
         self.clear_notice()
         self._compact_surface=None
+        self.marquees={}
         self.clear_tab_drop()
         self.settle_compact_scroll()
         self.animation.stop();self.clock_tick.stop();self.rotate.stop()

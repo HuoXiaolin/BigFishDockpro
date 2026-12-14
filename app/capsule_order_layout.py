@@ -352,7 +352,7 @@ def paint_item(window,p,placed,mid,dense,overlays,clip,clock_turn=0):
         paint_badges(window,p,[(kind,label,width,wanted)],x+width,mid,overlays)
     elif slot.kind=='device':
         kind,side,_,label = data
-        window.service.indicators.paint(p,[(kind,min(side,width),width,label)],x,mid,window.colors)
+        window.service.indicators.paint(p,[(kind,min(side,width),width,label)],x,mid,window.colors,overlays)
     elif slot.kind=='status':
         paint_status(window,p,data,x,width,mid)
     elif slot.kind=='mail':
@@ -382,8 +382,9 @@ def paint_page(window,p,layout,scroll,overlays):
         if placed != current.get(key):
             paint_item(window,p,placed,mid-distance*eased,layout['dense'],None,clip,clock_turn(layout,previous))
     for key,placed in current.items():
-        y = mid if placed==before.get(key) else mid+distance*(1-eased)
-        paint_item(window,p,placed,y,layout['dense'],None,clip,calendar_page)
+        fixed = placed==before.get(key)
+        y = mid if fixed else mid+distance*(1-eased)
+        paint_item(window,p,placed,y,layout['dense'],overlays if fixed else None,clip,calendar_page)
     p.restore()
 
 
@@ -441,7 +442,7 @@ def ball_slots(window,limit,height=None):
     return ball_layout(window,limit,height)[0]
 
 
-def paint_ball(window,p):
+def paint_ball(window,p,overlays=None):
     from resource_compact import compact_face_width,paint_ball_meter,paint_ball_quota
     size = content_size(window)
     scale = content_scale(window)
@@ -463,7 +464,7 @@ def paint_ball(window,p):
             paint_ball_quota(window,p,ring,data[0])
             window.compact_ai_hits.append((window_rect(window,ring),data[0]))
         elif slot.kind in ('badge','device'):
-            paint_item(window,p,placed._replace(x=x+GAP/2,width=width-GAP),mid,True,None,rect)
+            paint_item(window,p,placed._replace(x=x+GAP/2,width=width-GAP),mid,True,overlays,rect)
         else:
             paint_item(window,p,placed,mid,True,None,rect)
     runner=window.service.runners.get('capsule')

@@ -15,7 +15,7 @@ from resource_options import COMPACT_CLOCK_FORMATS,COMPACT_ROUTINES,INFO_REMINDE
 from capsule_order import clock_turn, has_component_order
 from capsule_scale import content_scale, content_size, window_rect
 from compact_clock import capsule_clock_width, capsule_headers, draw_clock, headers, lines_at
-from compact_text import draw_stacked_text, readout_fonts
+from compact_text import CompactOverlays, draw_stacked_text, readout_fonts
 from compact_colors import content_colors, tile_fill, paint_tile, on_badge, text_ink, reading_caption
 from capsule_visuals import ui_font
 from spectrum_palettes import SPECTRUM_PALETTES
@@ -38,15 +38,11 @@ STACKED_MAX_WIDTH = 82
 MUSIC_MAX_WIDTH = 96
 MUSIC_WAVE_BARS = 15
 MUSIC_WAVE_STEP = 3
-MARQUEE_SPEED = 32
-MARQUEE_GAP = 20
-MARQUEE_START_PAUSE = .65
-MARQUEE_LOOP_PAUSE = 5
 READING_SAMPLES = {'traffic':'1023.99 GB','disk_activity':'100%','disk_read':'9999.9 MB/s','disk_write':'9999.9 MB/s', '°C':'199.9 °C','W':'999.99 W',
                    'V':'9.99 V','MHz':'9999 MHz','RPM':'19999 RPM','%':'100%'}
 
 
-def text(p,rect,value,color,size=11,bold=False,align=Qt.AlignLeft,*,font=None,stacked=False):
+def text(p,rect,value,color,size=11,bold=False,align=Qt.AlignLeft,*,font=None,stacked=False,overlays=None,kind=None):
     if rect.isEmpty():return
     if font is None:
         font=QFont(p.font());font.setPixelSize(size);font.setWeight(QFont.DemiBold if bold else QFont.Normal)
@@ -54,16 +50,20 @@ def text(p,rect,value,color,size=11,bold=False,align=Qt.AlignLeft,*,font=None,st
     metrics=p.fontMetrics()
     # Use the same rounded advance as the layout. Qt's fractional elision
     # would otherwise drop two CJK glyphs for a fraction of a pixel.
-    label=value if metrics.horizontalAdvance(value)<=rect.width() else metrics.elidedText(value,Qt.ElideRight,int(rect.width()))
+    live=overlays is not None and overlays.motion
+    label=value if live or metrics.horizontalAdvance(value)<=rect.width() else metrics.elidedText(value,Qt.ElideRight,int(rect.width()))
     if not stacked:
+        if live and overlays.marquee(kind,rect,label,color,font):return
         p.drawText(rect,Qt.AlignVCenter|align,label)
         return
     # Align visible strokes rather than the CJK/Latin line box. Keep the two
     # baselines separate, with no excess leading when a tile is only 16 px high.
     glyphs=QFontMetricsF(font).tightBoundingRect(label)
     scale=min(1.,(rect.height()-.5)/max(1.,glyphs.height()))
+    baseline=rect.center().y()-scale*glyphs.center().y()
+    if live and overlays.marquee(kind,rect,label,color,font,baseline=baseline,scale=scale):return
     p.save();p.setClipRect(rect,Qt.IntersectClip)
-    p.translate(rect.left(),rect.center().y()-scale*glyphs.center().y())
+    p.translate(rect.left(),baseline)
     p.scale(scale,scale);p.drawText(QPointF(),label);p.restore()
 
 
@@ -669,7 +669,7 @@ def reminder_weather(window,kind,label):
     return alert if alert and alert['label']==title else {'label':title}
 
 
-def paint_notice(window,p,notice):
+def paint_notice(window,p,notice,overlays=None):
     from resource_pomodoro_view import reminder_icon,reminder_ink
     kind,label=notice
     side=badge_height(window)
@@ -689,10 +689,9 @@ def paint_notice(window,p,notice):
     if kind=='almanac':
         rows=almanac_badge_lines(window.service.cfg).get(label,(label,'今天'))
         ink=text_ink(reminder_ink(kind,colors['light']),colors)
-        paint_badge_lines(p,QRectF(area.x(),tile.y(),area.width(),side),*rows,colors['muted'],ink)
+        paint_badge_lines(p,QRectF(area.x(),tile.y(),area.width(),side),*rows,colors['muted'],ink,overlays,kind)
     else:
-        p.setFont(notice_font(window));p.setPen(QColor(colors['ink']))
-        p.drawText(area,Qt.AlignLeft|Qt.AlignVCenter,p.fontMetrics().elidedText(label,Qt.ElideRight,max(0,int(area.width()))))
+        paint_reminder_text(p,area,kind,label,colors['ink'],overlays,notice_font(window))
     window.reminder_kinds=[kind];window.reminder_bounds=[QRectF(window.rect())]
     window.status_bounds={};window.compact_ai_hits=[];window.compact_bounds=[];window.compact_shown=[]
 
@@ -810,11 +809,11 @@ def badge_fonts():
     return ui_font(9,QFont.DemiBold),ui_font(10,QFont.Bold)
 
 
-def paint_badge_lines(p,area,title,value,muted,ink):
+def paint_badge_lines(p,area,title,value,muted,ink,overlays=None,kind=None):
     if area.width()<CONTENT_MIN_TEXT:return
     caption,primary=badge_fonts()
     half=area.height()/2
-    text(p,area.adjusted(0,0,0,-half),title,muted,caption.pixelSize(),font=caption,stacked=True)
+    text(p,area.adjusted(0,0,0,-half),title,muted,font=caption,stacked=True,overlays=overlays,kind=kind)
     text(p,area.adjusted(0,half,0,0),value,ink,primary.pixelSize(),True,font=primary,stacked=True)
 
 
@@ -837,7 +836,7 @@ def paint_content(window,p,rect,key,label,value,meta,overlays=None):
             from weather_warning_icons import paint_warning,warning_ink
             paint_warning(p,mark,alerts[0],text_ink(warning_ink(alerts[0],c['light']),c))
         else:paint_weather_icon(p,mark,meta,c['light'],colorful=True)
-        paint_badge_lines(p,area,label,value,c['muted'],text_ink(ink,c))
+        paint_badge_lines(p,area,label,value,c['muted'],text_ink(ink,c),overlays,key)
     else:
         area=rect.adjusted(CONTENT_TEXT_LEFT,0,-CONTENT_PADDING,0)
         c=content_tile(p,rect,'rose',c)
@@ -854,12 +853,12 @@ def paint_content(window,p,rect,key,label,value,meta,overlays=None):
         if cfg['resource_music_text']=='wave':
             pen=music_pen(area,c,ink,playing)
             if overlays is None:paint_music_wave(window,p,area,pen,playing)
-            else:overlays.append(('wave',area,pen,playing))
+            else:overlays.layers.append(('wave',area,pen,playing))
         else:
-            text(p,area,value,c['ink'],10,True,font=label_font(value,area.width()))
+            text(p,area,value,c['ink'],font=label_font(value,area.width()),overlays=overlays,kind=key)
 
 
-def paint_readout(window,p,row,hit,frame,fonts,side,dense):
+def paint_readout(window,p,row,hit,frame,fonts,side,dense,overlays=None):
     key,label,value,_=row
     caption,primary=fonts
     c=content_colors(window,hit,window.colors)
@@ -893,6 +892,7 @@ def paint_readout(window,p,row,hit,frame,fonts,side,dense):
             p.restore()
             left+=side+2
             room-=side+2
+        caption_area=QRectF(left,frame.top(),room,frame.height()/2)
         # Use spare space in the slot first. Only compress text if the
         # remaining width would otherwise truncate a number or its unit.
         if narrowed:
@@ -903,7 +903,7 @@ def paint_readout(window,p,row,hit,frame,fonts,side,dense):
                 room=needed
         area=QRectF(left,hit.top(),room,hit.height())
         style='resource' if key in RESOURCE_READINGS else 'reading'
-        draw_stacked_text(p,area,(label,value),(title,ink),style,fonts)
+        draw_stacked_text(p,area,(label,value),(title,ink),style,fonts,overlays=overlays,caption_area=caption_area)
     finally:p.restore()
 
 
@@ -923,7 +923,7 @@ def paint_values(window,p,rows,x,mid,available,dense=False,widths=None,clip=None
             paint_content(window,p,hit,key,label,value,meta,overlays)
         else:
             if frame is None:frame=readout_frame(window,height)
-            paint_readout(window,p,row,hit,frame,fonts,side,dense)
+            paint_readout(window,p,row,hit,frame,fonts,side,dense,overlays)
         if clip is not None:
             hit = hit.intersected(clip)
         if not hit.isEmpty():
@@ -998,42 +998,19 @@ def draw_status_icon(p,row,colors):
     p.restore()
 
 
-def agenda_marquee(window):
-    layout=plan(window,window.width())
-    return next(((label, wanted + MARQUEE_GAP)
-                 for kind,label,width,wanted in (*layout['active_badges'],*layout['routine_badges'])
-                 if kind=='agenda' and width>=REMINDER_MIN_WIDTH and wanted>width-REMINDER_PADDING), ('', 0))
-
-
-def marquee_frame(elapsed, span):
-    """Return the fractional position and the time until motion resumes."""
-    elapsed -= MARQUEE_START_PAUSE
-    if elapsed < 0:
-        return 0., -elapsed
-    travel = span / MARQUEE_SPEED
-    cycle = travel + MARQUEE_LOOP_PAUSE
-    phase = elapsed % cycle
-    if phase >= travel:
-        return 0., cycle - phase
-    return phase * MARQUEE_SPEED, 0.
-
-
-def paint_marquee(window,p,area,label,ink,span):
-    font=label_font(label)
-    metrics=QFontMetrics(font)
-    shift,_=marquee_frame(time.monotonic()-window.marquee_since,span)
-    baseline=area.center().y()+(metrics.ascent()-metrics.descent())/2
-    p.save();p.setClipRect(area,Qt.IntersectClip);p.setFont(font);p.setPen(QColor(ink))
-    x=area.x()-shift
-    p.drawText(QPointF(x,baseline),label)
-    if x+span<area.right():p.drawText(QPointF(x+span,baseline),label)
-    p.restore()
+def paint_reminder_text(p,area,kind,label,ink,overlays,notice_font=None):
+    # Test the visible title, not the width reserved for the longest weather
+    # page. Codes, progress values, timers and percentages stay still.
+    title=kind in INFO_REMINDERS or kind in ('quota_notice','focus_done','rest_done') or (kind=='water' and label=='喝水')
+    align=Qt.AlignLeft if notice_font or kind=='agenda' else Qt.AlignCenter
+    room=None if title and overlays is not None and overlays.motion else area.width()
+    text(p,area,label,ink,align=align,font=notice_font or label_font(label,room),overlays=overlays if title else None,kind=kind)
 
 
 def paint_badges(window,p,slots,right,mid,overlays=None):
     from resource_pomodoro_view import reminder_icon,reminder_ink
     c=window.colors;height=badge_height(window)
-    for kind,label,width,wanted in slots:
+    for kind,label,width,_ in slots:
         rect=QRectF(right-width,mid-height/2,width,height)
         show_text=width>=(STACKED_MIN_WIDTH if kind=='almanac' else REMINDER_MIN_WIDTH)
         if not show_text:
@@ -1051,16 +1028,11 @@ def paint_badges(window,p,slots,right,mid,overlays=None):
             size=min(14,rect.height())
             reminder_icon(p,QRectF(rect.x()+CONTENT_PADDING,mid-size/2,size,size),kind,ink)
             rows=almanac_badge_lines(window.service.cfg).get(label,(label,'今天'))
-            paint_badge_lines(p,rect.adjusted(CONTENT_TEXT_LEFT,0,-CONTENT_PADDING,0),*rows,c['muted'],ink)
+            paint_badge_lines(p,rect.adjusted(CONTENT_TEXT_LEFT,0,-CONTENT_PADDING,0),*rows,c['muted'],ink,overlays,kind)
         elif show_text:
             reminder_icon(p,QRectF(rect.left()+CONTENT_PADDING,mid-6.5,13,13),kind,ink,weather)
             area=rect.adjusted(REMINDER_TEXT_LEFT,1,-CONTENT_PADDING,-1)
-            if kind=='agenda' and label==window.marquee_title and wanted>area.width():
-                if overlays is None:paint_marquee(window,p,area,label,ink,wanted+MARQUEE_GAP)
-                else:overlays.append(('marquee',area,label,ink,wanted+MARQUEE_GAP))
-            else:
-                text(p,area,label,ink,10,True,Qt.AlignLeft if kind=='agenda' else Qt.AlignCenter,
-                     font=label_font(label,area.width()))
+            paint_reminder_text(p,area,kind,label,ink,overlays)
         else:
             size=min(13,rect.width())
             reminder_icon(p,QRectF(rect.center().x()-size/2,mid-size/2,size,size),kind,ink,weather)
@@ -1069,7 +1041,7 @@ def paint_badges(window,p,slots,right,mid,overlays=None):
     return right
 
 
-def paint_rolling_values(window,p,layout,rows,left,right,mid,scroll):
+def paint_rolling_values(window,p,layout,rows,left,right,mid,scroll,overlays=None):
     previous, progress, direction = scroll
     previous = previous.left
     clip = QRectF(left,2,max(0,right-left),content_size(window).height()-4)
@@ -1080,7 +1052,7 @@ def paint_rolling_values(window,p,layout,rows,left,right,mid,scroll):
 
     def draw(current, before, x, space, widths=None):
         if before == current:
-            window.compact_bounds.extend(paint_values(window,p,current,x,mid,space,dense,widths))
+            window.compact_bounds.extend(paint_values(window,p,current,x,mid,space,dense,widths,overlays=overlays))
         else:
             window.compact_bounds.extend(paint_values(window,p,before,x,outgoing,space,dense,widths,clip))
             window.compact_bounds.extend(paint_values(window,p,current,x,incoming,space,dense,widths,clip))
@@ -1119,7 +1091,7 @@ def paint_compact_body(window,p,layout,scroll=None,overlays=None):
     if layout['active_badges']:right=paint_badges(window,p,layout['active_badges'],right,mid,overlays)
     if layout['devices']:
         right-=sum(width+GAP for _,_,width,_ in layout['devices'])
-        window.service.indicators.paint(p,layout['devices'],right,mid,c)
+        window.service.indicators.paint(p,layout['devices'],right,mid,c,overlays)
     if layout['mail_width']:
         right-=layout['mail_width']
         paint_mail_status(window,p,QRectF(right,0,layout['mail_width'],size.height()))
@@ -1129,7 +1101,7 @@ def paint_compact_body(window,p,layout,scroll=None,overlays=None):
     if layout['routine_badges']:right=paint_badges(window,p,layout['routine_badges'],right,mid,overlays)
     if scroll:
         if overlays is None:paint_rolling_values(window,p,layout,rows,left,right,mid,scroll)
-        else:overlays.append(('scroll',QRectF(left,2,max(0,right-left),size.height()-4),rows))
+        else:overlays.layers.append(('scroll',QRectF(left,2,max(0,right-left),size.height()-4),rows))
     else:
         core=layout['core'];window.compact_bounds+=paint_values(window,p,layout['pinned'],left,mid,core,layout['dense'],layout['pinned_widths'],overlays=overlays)
         left+=core+(layout['gap'] if core and rows else 0)
@@ -1182,10 +1154,11 @@ def paint_compact(window,p,scroll=None,damage=None):
     cache_dpr=dpr*scale
     if cache_dpr<1.:cache_dpr*=2
     stamp=clock_rows(window,layout['clock'],clock_turn(layout,window.page_turns)) if layout['clock'] else ()
+    motion=window.service.cfg.get('motion_enabled',True)
     key=(window.size(),dpr,scale,window.font().key(),tuple(window.colors.items()),
-         badge_height(window),stamp,window.marquee_title,bool(scroll))
+         badge_height(window),stamp,motion,bool(scroll))
     if not cached or cached[0] is not layout or cached[1]!=key:
-        overlays=[]
+        overlays=CompactOverlays(motion)
         # A huge user-resized/DPI-scaled capsule should not retain a huge bitmap.
         if size.width()*size.height()*cache_dpr*cache_dpr>512*1024 or scroll and 'positions' in layout:
             window._compact_surface=None
@@ -1200,12 +1173,16 @@ def paint_compact(window,p,scroll=None,damage=None):
     else:overlays=cached[3]
     if window._compact_surface:
         draw_compact_layer(p,cached[2])
-    for kind,area,*args in overlays:
+    lines=overlays.lines
+    for kind,area,*args in overlays.layers:
         if kind=='wave':paint_music_wave(window,p,area,*args)
-        elif kind=='marquee':paint_marquee(window,p,area,*args)
         elif kind=='scroll':
             window.compact_bounds=[];window.compact_shown=[];window.compact_providers=[];window.compact_ai_hits=[];window.compact_media=False
-            paint_rolling_values(window,p,layout,args[0],area.left(),area.right(),size.height()/2,scroll)
+            fixed=CompactOverlays(motion)
+            paint_rolling_values(window,p,layout,args[0],area.left(),area.right(),size.height()/2,scroll,fixed)
+            for _,wave,*params in fixed.layers:paint_music_wave(window,p,wave,*params)
+            lines={**lines,**fixed.lines}
+    window.paint_marquees(p,lines)
     if layout['face']:
         x = layout['positions']['face'].x if 'positions' in layout else layout['margin']
         window.liquid.paint_face(p,QPointF(x+layout['face']/2,size.height()/2),layout['face'])

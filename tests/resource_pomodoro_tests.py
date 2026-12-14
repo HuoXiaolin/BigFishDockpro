@@ -778,10 +778,12 @@ def run(api,runtime,app,output,checks):
             assert agenda.update_event(agenda.due()[0]['id'],title=long_title)
             assert service.set_options(resource_halo=False,motion_enabled=True)
             assert service.fold(True);app.processEvents()
-            assert window.marquee_title==long_title and window.animation.isActive()
+            window.grab()
+            assert ('agenda',long_title) in window.marquees and window.animation.isActive()
             assert 37<=plan(window,window.width())['active_badges'][0][2]<=cfg['resource_info_width_agenda']
-            from resource_compact import MARQUEE_SPEED, MARQUEE_START_PAUSE, marquee_frame
-            span=window.marquee_span
+            from compact_text import MARQUEE_SPEED, MARQUEE_START_PAUSE, marquee_frame
+            line=window.marquees['agenda',long_title]
+            span=line.span
             travel=span/MARQUEE_SPEED
             assert window.animation.timerType()==Qt.PreciseTimer
             for cycle in range(3):
@@ -791,17 +793,17 @@ def run(api,runtime,app,output,checks):
                 assert shift==0 and abs(wait-4.99)<.001
                 assert marquee_frame(arrival+4.99,span)[0]==0
                 assert marquee_frame(arrival+5.01,span)[0]>0
-            since=window.marquee_since
+            since=line.since
             with patch('resource_panel.time.monotonic',return_value=since+MARQUEE_START_PAUSE+travel+2):
                 window.sync_animation()
-                assert window.marquee_since==since and 2999<=window.animation.interval()<=3001
+                assert window.marquees['agenda',long_title].since==since and 2999<=window.animation.interval()<=3001
             with patch('resource_panel.time.monotonic',return_value=since+MARQUEE_START_PAUSE+travel+5.1):
                 window.animate()
                 assert window.animation.interval()==16
             frame=window.grab().toImage()
-            window.marquee_since-=2
+            window.marquees['agenda',long_title].since-=2
             assert frame!=window.grab().toImage()
-            window.marquee_since=time.monotonic()
+            window.marquees['agenda',long_title].since=time.monotonic()
             assert window.grab().save(str(output/'readme-agenda-marquee.png'))
             assert service.set_options(motion_enabled=False)
             assert not window.animation.isActive()

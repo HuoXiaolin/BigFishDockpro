@@ -1,8 +1,82 @@
-"""Two-line text on the folded capsule's optical grid."""
+"""Text layout and live text layers for the folded capsule."""
+from dataclasses import dataclass
 from functools import lru_cache
 
-from PyQt5.QtCore import QPointF, Qt
-from PyQt5.QtGui import QColor, QFont, QFontMetricsF
+from PyQt5.QtCore import QPointF, QRectF, Qt
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF
+
+
+MARQUEE_SPEED = 32
+MARQUEE_GAP = 20
+MARQUEE_START_PAUSE = .65
+MARQUEE_LOOP_PAUSE = 5
+
+
+def marquee_frame(elapsed, span):
+    """Return the fractional position and the time until motion resumes."""
+    elapsed -= MARQUEE_START_PAUSE
+    if elapsed < 0:
+        return 0., -elapsed
+    travel = span / MARQUEE_SPEED
+    cycle = travel + MARQUEE_LOOP_PAUSE
+    phase = elapsed % cycle
+    if phase >= travel:
+        return 0., cycle - phase
+    return phase * MARQUEE_SPEED, 0.
+
+
+@dataclass
+class MarqueeLine:
+    area: QRectF
+    font: QFont
+    label: str
+    ink: QColor
+    baseline: float
+    scale: float
+    span: float
+    since: float = 0.
+    shift: float = 0.
+
+    def paint(self, painter, now):
+        self.shift = marquee_frame(now-self.since, self.span)[0]
+        painter.save()
+        painter.setClipRect(self.area, Qt.IntersectClip)
+        painter.setFont(self.font)
+        painter.setPen(self.ink)
+        painter.translate(self.area.left()-self.shift, self.baseline)
+        painter.scale(self.scale, self.scale)
+        painter.drawText(QPointF(), self.label)
+        if self.span-self.shift < self.area.width():
+            painter.drawText(QPointF(self.span/self.scale, 0), self.label)
+        painter.restore()
+
+
+class CompactOverlays:
+    """Collect only overflowing lines as the real, visible slots are painted."""
+    def __init__(self, motion):
+        self.motion = motion
+        self.layers = []
+        self.lines = {}
+
+    def marquee(self, kind, area, label, ink, font, *, baseline=None, scale=1., advance=None):
+        if not self.motion or area.isEmpty() or scale <= 0:
+            return False
+        if advance is None:
+            advance = QFontMetrics(font).horizontalAdvance(label)
+        if advance*scale <= area.width():
+            return False
+        if baseline is None:
+            metrics = QFontMetrics(font)
+            baseline = area.center().y() + (metrics.ascent()-metrics.descent())/2
+        # Width and position may change when adjacent badges refresh.
+        key = (kind, label)
+        if key in self.lines:
+            index = 1
+            while (key, index) in self.lines:
+                index += 1
+            key = key, index
+        self.lines[key] = MarqueeLine(area, font, label, QColor(ink), baseline, scale, advance*scale+MARQUEE_GAP)
+        return True
 
 
 def line_heights(height, style):
@@ -32,7 +106,7 @@ def readout_fonts(panel_height, dense):
     return caption, value
 
 
-def draw_stacked_text(painter, rect, rows, colors, style, fonts):
+def draw_stacked_text(painter, rect, rows, colors, style, fonts, *, overlays=None, caption_area=None):
     if rect.isEmpty():
         return
     height = round(rect.height())
@@ -52,6 +126,11 @@ def draw_stacked_text(painter, rect, rows, colors, style, fonts):
     painter.save()
     painter.setClipRect(rect, Qt.IntersectClip)
     for index, (value, color, font, room, advance, glyphs) in enumerate(lines):
+        # Only the name can move. Keep the value, units and their original
+        # baseline even for a long custom name near a rounded end.
+        if index == 0 and caption_area is not None and overlays is not None and advance > rect.width():
+            if overlays.marquee('reading', caption_area, rows[0], color, font, advance=advance):
+                continue
         if not value or room <= 0:
             continue
         x = rect.left()

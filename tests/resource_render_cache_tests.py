@@ -272,6 +272,77 @@ def check_spectrum_pointer(runtime):
             widget.deleteLater()
 
 
+def check_folded_marquees(window, checks):
+    """Exercise the actual cached text layers without waiting for several cycles."""
+    import resource_compact as compact
+    from compact_text import MARQUEE_SPEED, MARQUEE_START_PAUSE, MARQUEE_LOOP_PAUSE
+    from capsule_scale import window_rect
+    service=window.service
+    cfg=service.cfg
+    weather=('weather_notice','明天多云转小雨，最高气温下降六度 · 武清区')
+    mail=('mail_new','新邮件 · 周会材料及项目计划调整')
+    agenda=('agenda','项目周会与跨部门供应链协同进度跟踪及验收工作安排')
+    short=('weather_notice','晴')
+    slot=('weather_notice','未来一周寒潮大风蓝色预警，预计降温八到十度')
+    badges=[weather,mail,('battery','12%'),('alarm','07:30')]
+    settings=dict(motion_enabled=True,resource_halo=False,resource_fold='pill',resource_clock=False,
+                  resource_face=False,resource_runner_enabled=False,resource_mail=False,
+                  resource_compact_order=[],resource_compact_zones={},resource_compact_readout_mode='single',
+                  resource_info_auto_weather_notice=False,resource_info_auto_mail_new=False,
+                  resource_info_width_weather_notice=88,resource_info_width_mail_new=88)
+    try:
+        with patch.dict(cfg,settings),patch.object(service,'agenda',None),patch.object(service,'indicators',None), \
+                patch.object(service,'weather_rotation_labels',return_value=(weather[1],slot[1])), \
+                patch.object(compact,'compact_badges',side_effect=lambda *args:(badges,len(badges))), \
+                patch.object(compact,'compact_values',return_value=[]),patch.object(compact,'status_values',return_value=[]), \
+                patch('resource_panel.time.monotonic',return_value=time.monotonic()) as clock:
+            def grab(at,refresh=False):
+                clock.return_value=start+at
+                if refresh:window._compact_cache=None
+                window.animate()
+                return window.grab().toImage()
+            start=clock.return_value
+            still=grab(0,True)
+            assert set(window.marquees)=={weather,mail} and window.animation.isActive(),window.marquees
+            surface=window._compact_surface
+            assert grab(.4)==still
+            moving=grab(MARQUEE_START_PAUSE+1)
+            assert moving!=still and window._compact_surface is surface
+            assert all(abs(line.shift-32)<.01 for line in window.marquees.values())
+            dpr=still.devicePixelRatioF()
+            clips=[window_rect(window,line.area).adjusted(-1,-1,1,1) for line in window.marquees.values()]
+            for y in range(still.height()):
+                for x in range(still.width()):
+                    if moving.pixel(x,y)!=still.pixel(x,y):
+                        assert any(area.contains(QPointF((x+.5)/dpr,(y+.5)/dpr)) for area in clips),(x,y)
+            badges[0]=short
+            grab(2,True)
+            assert set(window.marquees)=={mail} and window.marquees[mail].since==start
+            end=MARQUEE_START_PAUSE+window.marquees[mail].span/MARQUEE_SPEED
+            paused=grab(end+.1)
+            assert window.marquees[mail].shift==0 and 4899<=window.animation.interval()<=4901
+            assert grab(end+MARQUEE_LOOP_PAUSE-.1)==paused
+            assert grab(end+MARQUEE_LOOP_PAUSE+.3)!=paused
+            badges[:]=[agenda,slot]
+            cfg['resource_compact_order']=['alert_agenda','alert_weather']
+            grab(end+6,True)
+            assert set(window.marquees)=={agenda,slot}
+            assert all(line.shift==0 for line in window.marquees.values())
+            grab(end+8)
+            assert all(line.shift>0 for line in window.marquees.values())
+            cfg['motion_enabled']=False
+            grab(end+9)
+            assert not window.marquees and not window.animation.isActive()
+            cfg['motion_enabled']=True
+            badges[:]=[short,('mail_new','通知')]
+            grab(end+10,True)
+            assert not window.marquees and not window.animation.isActive()
+    finally:
+        window._compact_cache=window._compact_surface=None
+        window.sync_animation()
+    checks.append('Folded text: independent weather, mail and agenda cycles, clipped movement, stable short titles, motion off and cached layer reuse.')
+
+
 def run(api, runtime, app, output, checks):
     import resource_compact as compact
     from resource_options import DEFAULTS
@@ -348,15 +419,14 @@ def run(api, runtime, app, output, checks):
         title = '项目会议与设备联调验收工作安排'
         with patch.object(compact, 'compact_badges', return_value=([('agenda', title)], 1)):
             window._compact_cache = None
-            window.marquee_title = title
-            window.marquee_since = time.monotonic()-1
             first = render()
             surface = window._compact_surface
-            window.marquee_since -= 2
+            window.marquees['agenda',title].since -= 2
             assert render() != first and window._compact_surface is surface
             assert window.reminder_kinds == ['agenda'] and len(window.reminder_bounds) == 1
         window._compact_cache = None
-        window.marquee_title = ''
+
+        check_folded_marquees(window, checks)
 
         # Face motion remains outside the static layer, including cache hits.
         cfg.update(resource_face=True, resource_face_interactive=True)
