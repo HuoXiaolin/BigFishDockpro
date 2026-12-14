@@ -73,7 +73,7 @@ def check_centering(window, app, output, checks):
                         items=plan(window,width)['positions']
                         hit=window.reminder_bounds[window.reminder_kinds.index('agenda')]
                         assert hit.center().x()==width/2,(shape,width,page,hit,items['agenda'])
-                        assert all(a.x+a.width+3<=b.x for a,b in zip(items.values(),list(items.values())[1:]))
+                        assert all(a.x+a.width+1<=b.x for a,b in zip(items.values(),list(items.values())[1:]))
                         seen.update(items)
                         if width==455 and not page and not mirrored:
                             assert frame.save(str(output/'compact-agenda-centered.png'))
@@ -89,14 +89,14 @@ def check_centering(window, app, output, checks):
                 weather=window.compact_bounds[window.compact_shown.index('weather')]
                 event=window.reminder_bounds[window.reminder_kinds.index('agenda')]
                 start,end=min(weather.left(),event.left()),max(weather.right(),event.right())
-                assert start+end==width and abs(weather.right()+3-event.left())<.001,(page,width,weather,event)
+                assert start+end==width and abs(weather.right()+1-event.left())<.001,(page,width,weather,event)
             window.resize(96,35);window._compact_cache=None
             layout=plan(window,96);seen=set()
             for page in range(len(layout['pages'])):
                 window.offset=page;window.grab();items=plan(window,96)['positions']
                 middle=[p for key,p in items.items() if cfg['resource_compact_zones'][key]=='center']
                 if middle:assert middle[0].x+middle[-1].x+middle[-1].width==96
-                assert all(a.x+a.width+3<=b.x for a,b in zip(items.values(),list(items.values())[1:]))
+                assert all(a.x+a.width+1<=b.x for a,b in zip(items.values(),list(items.values())[1:]))
                 seen.update(items)
             assert seen==set(cfg['resource_compact_order'])
     finally:
@@ -173,7 +173,7 @@ def check_title_and_device_options(window,app,output,checks):
                 def measure(width):
                     window.resize(width,35);window._compact_cache=window._compact_surface=None
                     items=plan(window,width)['positions']
-                    assert all(a.x+a.width+3<=b.x for a,b in zip(items.values(),list(items.values())[1:]))
+                    assert all(a.x+a.width+1<=b.x for a,b in zip(items.values(),list(items.values())[1:]))
                     middle=items[keys[1]]
                     assert abs(middle.x+middle.width/2-width/2)<.01
                     return {k:p.width for k,p in items.items()}

@@ -22,6 +22,9 @@ def readout_fonts(panel_height, dense):
         caption_size = min(caption_size, line_room)
         value_size = min(value_size, line_room)
     caption = QFont()
+    # Avoid bitmap CJK strikes and LCD colour fringes on translucent surfaces.
+    caption.setStyleStrategy(QFont.PreferAntialias | QFont.PreferOutline | QFont.NoSubpixelAntialias)
+    caption.setHintingPreference(QFont.PreferNoHinting)
     caption.setWeight(QFont.Normal)
     value = QFont(caption)
     caption.setPixelSize(caption_size)

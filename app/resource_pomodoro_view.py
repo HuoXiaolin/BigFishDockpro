@@ -8,7 +8,8 @@ from PyQt5.QtWidgets import (QAbstractSpinBox, QBoxLayout, QDialog, QFormLayout,
 
 from flash_view import icon
 from resource_charts import DashboardCard, sync_card_controls
-from resource_compact import ring, text
+from resource_compact import ring
+from capsule_visuals import text
 from resource_options import page_columns
 from resource_pomodoro import duration_text, elapsed_text, water_amount
 from resource_status import BATTERY_WARNING_LEVEL, low_battery_ink
@@ -136,7 +137,7 @@ class TimerSummary(QWidget):
             label=('专注' if phase=='focus' else '休息')+{'idle':'时间','running':'中','paused':'已暂停','done':'结束'}[status]
             emphasized=status=='done'
         accent=reminder_ink(tone,c['light'])
-        ring(p,circle,percent,accent,c['hover'])
+        ring(p,circle,percent,accent,c['hover'],stroke=3.5)
         half=8 if tight else 11
         reminder_icon(p,QRectF(circle.center().x()-half,circle.center().y()-half,2*half,2*half),mark,accent)
         text(p,value_rect,value,c['ink'],23 if tight else 25,True)
@@ -198,7 +199,7 @@ class PomodoroView(QWidget):
         self.cards.setContentsMargins(0,0,0,0);self.cards.setSpacing(7)
         first.setLayout(self.cards)
 
-        focus,focus_head,focus_body=self.card('番茄专注','peach')
+        focus,focus_head,focus_body=self.card('番茄专注','rose')
         self.configure=QToolButton();self.configure.setText('设置')
         self.configure.setAccessibleName('番茄钟与喝水设置')
         self.configure.clicked.connect(self.settings);focus_head.addWidget(self.configure)
@@ -211,7 +212,7 @@ class PomodoroView(QWidget):
         self.rest_button=self.control(row,'休息',lambda:self.model.select('rest'),True)
         focus_body.addLayout(row)
 
-        water,water_head,water_body=self.card('喝水提醒','mint')
+        water,water_head,water_body=self.card('喝水提醒','sky')
         self.water_switch=QToolButton();self.water_switch.setCheckable(True)
         self.water_switch.setAccessibleName('开启或关闭喝水提醒')
         self.water_switch.clicked.connect(self.enable_water);water_head.addWidget(self.water_switch)
@@ -303,10 +304,10 @@ class PomodoroView(QWidget):
             self.timer_theme=signature
             ink=colors['ink']
             primary_fg='#ffffff' if colors['light'] else '#14202a'
-            for button,day,night in ((self.toggle,'#86462e','#f4b999'),(self.drink,'#226654','#a1d9c7'),
-                                     (self.watch_toggle,'#19666a','#95d7d1'),(self.arm,'#674782','#d9b9ec')):
+            for button,day,night in ((self.toggle,'#bb432d','#ffab92'),(self.drink,'#1766ba','#95cdff'),
+                                     (self.watch_toggle,'#047260','#76dfcc'),(self.arm,'#7046bc','#d0b6ff')):
                 fill=day if colors['light'] else night
-                button.setStyleSheet(f'QToolButton{{background:{fill};color:{primary_fg};border:1px solid transparent;border-radius:6px;padding:3px 6px;font-weight:600;}}'
+                button.setStyleSheet(f'QToolButton{{background:{fill};color:{primary_fg};border:1px solid transparent;border-radius:8px;padding:2px 6px;font-weight:600;}}'
                                      f'QToolButton:hover,QToolButton:focus{{border-color:{ink};}}')
             clock_type='font-family:"Segoe UI";font-size:24px;font-weight:600;'
             self.watch_value.setStyleSheet(f'QLabel{{background:transparent;color:{ink};{clock_type}}}')

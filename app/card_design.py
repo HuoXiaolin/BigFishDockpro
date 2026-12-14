@@ -22,6 +22,19 @@ CAPSULE_TONES={
     'amethyst':('#c8b8e0','#574969'), 'paper':('#dfd5be','#534d40'),
 }
 
+# Left reading area, middle tone and trailing reflection in light/dark glass.
+PAGE_TONES={
+    'load':      (('#e0f8ff','#9bdeff','#9893ff'),('#102948','#064779','#49369e')),
+    'sky':       (('#e2f5ff','#9ed7ff','#69adff'),('#112e50','#0b5088','#175bc3')),
+    'lavender':  (('#f1eeff','#c8beff','#b295ff'),('#262354','#393378','#603ea5')),
+    'mint':      (('#e5fff5','#8af1d9','#4bd5c5'),('#0b333e','#095653','#00705e')),
+    'peach':     (('#fff4d7','#ffd397','#ff9c79'),('#382438','#683928','#904331')),
+    'rose':      (('#fff0e4','#ffbeb2','#ff93a4'),('#3e2135','#732741','#96315d')),
+    'ice':       (('#daffff','#82e6f0','#69baff'),('#0e3346','#055a72','#115aa6')),
+    'amethyst':  (('#f1e9ff','#c8b5ff','#ff93d9'),('#23194d','#4a2c91','#923385')),
+    'paper':     (('#edfaff','#badeff','#a4b8ff'),('#112846','#1a426d','#373788')),
+}
+
 # Hue strength and opacity for the surface laid over the parent material.
 SURFACE_MATERIALS={
     'clear':(.72,239),
@@ -63,8 +76,6 @@ def capsule_card_brush(tone,light,appearance,*,alpha,base=None,active=False):
     ground=QColor(base or ('#fafbfd' if light else '#22272c'))
     tint=QColor(CAPSULE_TONES[tone][0 if light else 1])
     if active:ground=blend(ground,tint,.46)
-    # Paper is matte from top to bottom. Glass catches a soft off-center
-    # reflection; the violet media sleeve is brushed across its width.
     if tone in ('paper','peach'):
         gradient=QLinearGradient(0,0,0,1)
         stops=((0,.34),(1,.95))
@@ -82,12 +93,43 @@ def capsule_card_brush(tone,light,appearance,*,alpha,base=None,active=False):
     return QBrush(gradient)
 
 
-def paint_capsule_card(painter,rect,colors,tone,appearance,*,radius=8,base=None,active=False,focused=False):
+def page_brush(tone,light,appearance,alpha,base,active):
+    glass=appearance['material'] in GLASS_MATERIALS
+    palette=PAGE_TONES[tone][0 if light else 1]
+    ground=QColor(base or ('#ffffff' if light else '#151d2c'))
+    # Use one gradient with constant alpha: no stacked translucent fills or
+    # secondary blur. The user's transparency controls the entire card.
+    strength=(1. if glass else .84) if base is None else (.77 if glass else .63)
+    if active:strength=min(1,strength+.22)
+    gradient=QLinearGradient(.02,.84,1,.05)
+    gradient.setCoordinateMode(QGradient.ObjectBoundingMode)
+    for position,rgb in zip((0,.60 if tone!='load' else .43,1),palette):
+        color=blend(ground,QColor(rgb),strength)
+        if active:color=blend(color,QColor(palette[-1]),.25)
+        color.setAlpha(alpha)
+        gradient.setColorAt(position,color)
+    return QBrush(gradient)
+
+
+def paint_capsule_card(painter,rect,colors,tone,appearance,*,radius=None,base=None,active=False,focused=False):
     light=colors['light']
-    edge=QColor(colors['muted'] if focused else colors['ink'])
-    if not focused:edge.setAlpha(19 if light else 39)
-    painter.setPen(QPen(edge,1))
-    painter.setBrush(capsule_card_brush(tone,light,appearance,alpha=colors['card_alpha'],base=base,active=active))
+    alpha=colors['card_alpha']
+    page=colors.get('capsule_page',False) or tone=='load'
+    if radius is None:radius=11 if page else 8
+    if page:
+        surface=page_brush(tone,light,appearance,alpha,base,active)
+        edge=QLinearGradient(rect.topLeft(),rect.bottomRight())
+        for stop,amount in ((0,.92),(.52,.15),(1,.5)):
+            glint=QColor('#ffffff')
+            glint.setAlpha(round(alpha*amount*(.91 if light else .32)))
+            edge.setColorAt(stop,glint)
+        pen=QPen(QBrush(edge),1)
+    else:
+        surface=capsule_card_brush(tone,light,appearance,alpha=alpha,base=base,active=active)
+        edge=QColor(colors['ink']);edge.setAlpha(19 if light else 39)
+        pen=QPen(edge,1)
+    painter.setPen(QPen(QColor(colors['muted']),1) if focused else pen)
+    painter.setBrush(surface)
     painter.drawRoundedRect(rect.adjusted(.5,.5,-.5,-.5),radius,radius)
 
 

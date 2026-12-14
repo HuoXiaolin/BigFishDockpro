@@ -1,5 +1,5 @@
 """News-style recent mail list, filtered locally by account."""
-from PyQt5.QtCore import pyqtSlot
+from PyQt5.QtCore import Qt, pyqtSlot
 from PyQt5.QtGui import QColor, QIcon, QPixmap
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
@@ -17,7 +17,7 @@ class MailView(QWidget):
         self.entries = None
         body = QVBoxLayout(self)
         body.setContentsMargins(0,0,0,0)
-        body.setSpacing(4)
+        body.setSpacing(7)
         header = QHBoxLayout()
         header.setSpacing(5)
         title = QLabel('邮箱通知')
@@ -36,14 +36,16 @@ class MailView(QWidget):
         header.addWidget(self.reload)
         body.addLayout(header)
         self.rows = QVBoxLayout()
-        self.rows.setSpacing(4)
+        self.rows.setSpacing(6)
         body.addLayout(self.rows)
         self.status = QLabel()
         self.status.setObjectName('Subtle')
         self.status.setWordWrap(True)
         body.addWidget(self.status)
         self.manage = button('管理邮箱账号…', self.manage_accounts)
-        body.addWidget(self.manage)
+        self.manage.setFixedHeight(29)
+        self.manage.setStyleSheet('QPushButton{font-size:12px;padding:2px 10px;border-radius:8px;min-height:0;}')
+        body.addWidget(self.manage,0,Qt.AlignLeft)
         self.filter.currentIndexChanged.connect(self.select)
         self.model.changed.connect(self.update_if_visible)
 

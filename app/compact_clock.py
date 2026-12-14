@@ -5,11 +5,16 @@ from math import ceil
 
 from PyQt5.QtGui import QFont, QFontMetricsF
 from compact_text import draw_stacked_text, line_heights
+from capsule_visuals import ui_font
 from resource_options import compact_text_height
 
 
 CALENDAR_OPTIONS = {'weekday':'星期', 'lunar':'农历', 'festival':'节日'}
 ROTATE_SECONDS = 6
+
+
+def clock_inset(dock):
+    return 6 if dock else 1
 
 
 @lru_cache(maxsize=48)
@@ -57,6 +62,9 @@ def clock_text_height(height, dock):
 @lru_cache(maxsize=64)
 def clock_fonts(height, dock):
     upper, lower = line_heights(clock_text_height(height,dock),'clock')
+    if not dock:
+        return (ui_font(max(1,round(upper*1.10)),QFont.Bold,True),
+                ui_font(max(1,round(lower*1.13)),QFont.Bold,True))
     caption = QFont('Segoe UI')
     caption.setWeight(QFont.Bold)
     value = QFont(caption)
@@ -71,7 +79,7 @@ def clock_width(upper, lower_format, height, dock=False):
     fm = QFontMetricsF(caption)
     sample = {'%H:%M:%S':'88:88:88', '%H:%M':'88:88', '%m/%d':'88/88'}[lower_format]
     return ceil(max(QFontMetricsF(primary).horizontalAdvance(sample),
-                    *(fm.horizontalAdvance(line) for line in upper))) + (12 if dock else 4)
+                    *(fm.horizontalAdvance(line) for line in upper))) + 2*clock_inset(dock)
 
 
 def capsule_clock_width(cfg, formats, height):
@@ -79,7 +87,7 @@ def capsule_clock_width(cfg, formats, height):
 
 
 def draw_clock(p, rect, rows, caption_color, time_color, dock=False):
-    inset = 6 if dock else 2
+    inset = clock_inset(dock)
     height = round(rect.height())
     top = (rect.height()-clock_text_height(height,dock))/2
     draw_stacked_text(p,rect.adjusted(inset,top,-inset,-top),rows,(caption_color,time_color),'clock',clock_fonts(height,dock))

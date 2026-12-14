@@ -85,7 +85,7 @@ def check_right_clock(window,cfg,output):
                 frame=window.grab()
             draw.assert_called_once()
             rect, rows=draw.call_args.args[1:3]
-            assert rect.right()==window.width()-8 and rect.width()==layout['clock_width']
+            assert rect.right()==window.width()-layout['margin'] and rect.width()==layout['clock_width']
             assert len(rows)==2 and rows[0] and rows[1].count(':')==2
             clock_left=rect.left()
             assert layout['runner_width'] and capsule_rect(window).right()<clock_left

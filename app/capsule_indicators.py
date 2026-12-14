@@ -9,17 +9,18 @@ import time
 from PyQt5.QtCore import QObject, QPointF, QProcess, QRectF, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainterPath, QPen
 
-from resource_options import DEVICE_ALERTS, compact_tile_height
-from compact_colors import content_colors, badge_fill, on_badge, text_ink
+from resource_options import COMPACT_GAP, DEVICE_ALERTS, compact_tile_height
+from compact_colors import content_colors, tile_fill, paint_tile, on_badge, text_ink
+from capsule_visuals import ui_font
 
 GROW, HOLD, SHRINK = .19, 5., .23
 KEYBOARD = {'caps_lock', 'input_mode', 'num_lock'}
 ACTIVE_INK = {
     'caps_lock': ('#2458a0','#a8d2ff'), 'input_mode': ('#53409b','#d5c3ff'),
     'num_lock': ('#006874','#9ee6eb'), 'microphone': ('#14644e','#92e7bb'),
-    'touchpad': ('#245999','#9fd5ff'), 'bluetooth_link': ('#2857a6','#b1d2ff'),
-    'network_link': ('#176a64','#9eece1'),
-    'volume': ('#285e92','#a7d4ff'), 'brightness': ('#815719','#f4cc89'),
+    'touchpad': ('#245999','#9fd5ff'), 'bluetooth_link': ('#5535bd','#d1c4ff'),
+    'network_link': ('#006956','#7df0cb'),
+    'volume': ('#1455ba','#9bd6ff'), 'brightness': ('#934c08','#ffcf70'),
 }
 DEVICE_INKS = {
     'classic': ACTIVE_INK,
@@ -297,9 +298,10 @@ class Indicators(QObject):
         side=compact_tile_height(self.owner.cfg,height);space=max(0,int(capacity));now=self.clock()
         ordered=[k for k in self.selected if k in self.values]
         active=sorted((k for k in ordered if k in self.transitions),key=lambda k:self.transitions[k][0],reverse=True)
-        visible=active[:space//(side+3)]
-        space-=len(visible)*(side+3)
-        font=QFont();font.setPixelSize(11);metrics=QFontMetrics(font);items={}
+        step=side+COMPACT_GAP
+        visible=active[:space//step]
+        space-=len(visible)*step
+        metrics=QFontMetrics(ui_font(11,QFont.DemiBold));items={}
         for key in visible:
             value=self.values[key]
             if key=='volume':label='0' if value[1] else str(value[0])
@@ -309,37 +311,40 @@ class Indicators(QObject):
             extra=min(space,round(self.fraction(key,now)*min(156,metrics.horizontalAdvance(sample)+6)))
             items[key]=(key,side,side+extra,label);space-=extra
         for key in ordered:
-            if space<side+3:break
+            if space<step:break
             if key not in self.transitions:
-                items[key]=(key,side,side,'');space-=side+3
+                items[key]=(key,side,side,'');space-=step
         return [items[key] for key in ordered if key in items]
 
     def paint(self,p,items,left,middle,colors):
         for kind,side,width,label in items:
             value=self.values[kind]
             active=(not value[1] if kind=='volume' else value!='pending' and (bool(value) or kind in ('input_mode','brightness')))
-            box=QRectF(left,middle-side/2,width,side);left+=width+3
+            box=QRectF(left,middle-side/2,width,side);left+=width+COMPACT_GAP
             local=content_colors(self.owner.window,box,colors)
-            accent=device_ink(kind,self.owner.cfg.get('resource_device_palette','classic'),local['light'])
-            fill=badge_fill(accent,local,active)
-            ink=QColor(text_ink(accent if active else local['muted'],on_badge(local,fill)))
-            p.save();p.setPen(Qt.NoPen);p.setBrush(fill);p.drawRoundedRect(box,5,5)
+            palette=self.owner.cfg.get('resource_device_palette','classic')
+            fill=tile_fill(device_ink(kind,palette,local['light']),local,active)
+            paint_tile(p,box,fill,5)
+            local=on_badge(local,fill)
+            accent=device_ink(kind,palette,local['light']) if active else local['muted']
+            ink=QColor(text_ink(accent,local))
+            p.save()
             p.setPen(ink);p.setBrush(Qt.NoBrush)
             symbol=QRectF(box.left(),box.top(),side,side)
             draw_symbol(p,symbol,kind,value,ink)
             if width>side+3:
-                font=QFont(p.font());font.setPixelSize(11);p.setFont(font)
-                area=box.adjusted(side,0,-3,0);p.setClipRect(area)
+                font=ui_font(11,QFont.DemiBold);p.setFont(font)
+                area=box.adjusted(side,0,-3,0);p.setClipRect(area,Qt.IntersectClip)
                 p.drawText(area,Qt.AlignVCenter|Qt.AlignLeft,QFontMetrics(font).elidedText(label,Qt.ElideRight,int(area.width())))
             p.restore()
 
 
 def draw_symbol(p,rect,kind,value,ink):
     p.save();p.translate(rect.center());scale=rect.width()/24;p.scale(scale,scale)
-    p.setPen(QPen(ink,1.5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+    p.setPen(QPen(ink,1.85,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
     if kind in KEYBOARD:
         char=('中' if value=='zh' else '英') if kind=='input_mode' else ('A' if value else 'a') if kind=='caps_lock' else '1'
-        font=QFont(p.font());font.setPixelSize(14);font.setBold(True);p.setFont(font)
+        p.setFont(ui_font(14,QFont.Bold))
         p.drawText(QRectF(-10,-11,20,22),Qt.AlignCenter,char)
     elif kind=='microphone':
         p.drawRoundedRect(QRectF(-2.5,-6,5,8),2.5,2.5);p.drawArc(QRectF(-5,-4,10,9),180*16,180*16)
@@ -381,7 +386,7 @@ def draw_volume_speaker(p,value,radius):
     if muted:
         p.drawLine(QPointF(2.2,-2.3),QPointF(6.8,2.3));p.drawLine(QPointF(2.2,2.3),QPointF(6.8,-2.3))
     else:
-        wave=QPen(pen);wave.setWidthF(1.15)
+        wave=QPen(pen);wave.setWidthF(1.35)
         quiet=dim_pen(wave)
         lit=min(4,max(0,math.ceil(level/25)))
         for i,r in enumerate((2.,4.,6.,8.)):

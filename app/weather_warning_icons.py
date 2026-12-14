@@ -96,12 +96,8 @@ def warning_ink(alert,light):
 
 
 def warning_fill(alert,colors):
-    from compact_colors import badge_fill
-    color = badge_fill(warning_tones(alert)[0], colors)
-    # Keep the signal hue recognizable over saturated wallpaper, including at mid strength.
-    alpha = color.alphaF()
-    color.setAlphaF(1-(1-alpha)**2)
-    return color
+    from compact_colors import tile_fill
+    return tile_fill(warning_tones(alert)[0],colors)
 
 
 def symbol_code(raw):

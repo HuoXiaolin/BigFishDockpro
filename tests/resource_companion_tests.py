@@ -159,7 +159,7 @@ def run(api,runtime,app,output,checks):
                 for i,r in enumerate(bounds):assert all(not r.intersects(other) for other in bounds[i+1:])
                 layout=plan(w,w.width())
                 if 'positions' not in layout:
-                    assert layout['face']>0 and all(r.left()>=8+layout['face'] for r in bounds)
+                    assert layout['face']>0 and all(r.left()>=layout['margin']+layout['face']+layout['face_gap'] for r in bounds)
                 assert len({'cpu','memory','gpu','network'}.intersection(w.compact_shown))<=1
             assert {'cpu','memory','gpu','network','weather'}<=seen and providers=={'Codex','Claude'} and music,(width,seen,providers,music)
             w.offset=0;w.grab().save(str(output/f'companion-resident-{width}x{height}.png'))
@@ -246,7 +246,7 @@ def run(api,runtime,app,output,checks):
             slots=list(layout['positions'].values())
             assert all(a.x+a.width<b.x for a,b in zip(slots,slots[1:]))
         else:
-            assert layout['face_gap']==4 and layout['gap']==1.5
+            assert layout['face_gap']==1 and layout['gap']==.75
         w.grab().save(str(output/'face-reserved-many-pins.png'))
         cfg['resource_compact_order']=['memory','cpu','network']
         w.refresh()

@@ -18,6 +18,7 @@ LEGACY_RUNNER_SPEEDS = {
 }
 RUNNER_METRICS = {'cpu': 'CPU', 'gpu': 'GPU', 'memory': '内存', 'disk_activity': '磁盘', 'network_utilization': '网络'}
 RUNNER_SLOT = 26
+COMPACT_GAP = 1
 DEFAULT_BADGE_STRENGTH = 40
 
 DEVICE_SOURCES = {

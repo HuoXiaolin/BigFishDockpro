@@ -40,18 +40,22 @@ def devices(raw):
     return [found[k] for k in sorted(found)]
 
 
-def draw_rings(painter,rect,rows,dark=False):
-    readings=[(row['level'],ring_ink(row,not dark),row.get('stale',False)) for row in rows]
+def draw_rings(painter,rect,rows,dark=False,*,adapt=None):
+    readings=[]
+    for row in rows:
+        ink=ring_ink(row,not dark)
+        readings.append((row['level'],adapt(ink) if adapt else ink,row.get('stale',False)))
     draw_tray_rings(painter,rect,readings,dark)
 
 
-def draw_peripheral_rings(painter,rect,rows,dark=False):
-    draw_rings(painter,rect,rows,dark)
+def draw_peripheral_rings(painter,rect,rows,dark=False,*,adapt=None):
+    draw_rings(painter,rect,rows,dark,adapt=adapt)
     mark=next((row for state in ('charging','sleeping') for row in rows if row.get('state')==state),None)
     if not mark:return
     center=rect.center();scale=min(rect.width(),rect.height())/20
     painter.save();painter.setRenderHint(QPainter.Antialiasing)
-    painter.setPen(QPen(QColor(ring_ink(mark,not dark)),max(1.,1.25*scale),Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+    ink=ring_ink(mark,not dark)
+    painter.setPen(QPen(QColor(adapt(ink) if adapt else ink),max(1.,1.25*scale),Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
     path=QPainterPath()
     points=(((.6,-3.8),(-2.5,.3),(.5,.3),(-.6,3.8)) if mark['state']=='charging' else
             ((-2.4,-2.1),(2.3,-2.1),(-2.3,2.1),(2.4,2.1)))

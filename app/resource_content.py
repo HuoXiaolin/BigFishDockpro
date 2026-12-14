@@ -179,7 +179,7 @@ class Headline(QAbstractButton):
         when=time.strftime('%m/%d %H:%M',time.localtime(stamp)) if stamp is not None else ''
         self.date_text=when
         self.metadata=' · '.join(value for value in (entry['source'],when) if value)
-        self.setFixedHeight(44)
+        self.setFixedHeight(48)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName(entry['title'])
@@ -187,25 +187,26 @@ class Headline(QAbstractButton):
         self.clicked.connect(lambda:QDesktopServices.openUrl(QUrl(entry['url'])))
 
     def paintEvent(self,event):
-        from resource_compact import text
+        from capsule_visuals import text
         c=self.owner.colors
         p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
         base=None
         if self.accent:
             from card_design import blend
-            base=blend(QColor('#f9fbfd' if c['light'] else '#1a212d'),QColor(self.accent),.27 if c['light'] else .36)
-        paint_capsule_card(p,QRectF(self.rect()),c,'sky' if self.accent else 'paper',self.owner.background,radius=7,base=base,
+            base=blend(QColor('#f9fbfd' if c['light'] else '#1a212d'),QColor(self.accent),.35 if c['light'] else .42)
+        paint_capsule_card(p,QRectF(self.rect()),c,'sky' if self.accent else 'paper',self.owner.background,radius=10,base=base,
                            active=self.isDown() or self.underMouse(),focused=self.hasFocus())
         if self.accent:
             p.setPen(Qt.NoPen);p.setBrush(QColor(self.accent))
-            p.drawEllipse(QRectF(9,28,5,5))
-        text(p,QRectF(10,4,self.width()-34,19),self.entry['title'],c['ink'],13,True)
-        inset=19 if self.accent else 10
+            p.drawEllipse(QRectF(12,31,5,5))
+        text(p,QRectF(12,5,self.width()-38,19),self.entry['title'],c['ink'],13,True)
+        inset=22 if self.accent else 12
+        source_ink=('#134e9c' if c['light'] else '#8ad9ff')
         if self.width()>=240 and self.date_text:
-            text(p,QRectF(inset,24,self.width()-inset-102,14),self.entry['source'],c['muted'],10)
-            text(p,QRectF(self.width()-96,24,73,14),self.date_text,c['muted'],10,False,Qt.AlignRight)
+            text(p,QRectF(inset,25,self.width()-inset-109,16),self.entry['source'],source_ink,11)
+            text(p,QRectF(self.width()-104,25,80,16),self.date_text,c['muted'],11,False,Qt.AlignRight)
         else:
-            text(p,QRectF(inset,24,self.width()-inset-23,14),self.metadata,c['muted'],10)
+            text(p,QRectF(inset,25,self.width()-inset-23,16),self.metadata,source_ink,11)
         p.setPen(QPen(QColor(c['muted']),1.3,Qt.SolidLine,Qt.RoundCap))
         x,y=self.width()-16,self.height()/2
         p.drawLine(QPointF(x-2,y-3),QPointF(x+1,y))

@@ -7,6 +7,45 @@ from PyQt5.QtGui import QColor, QImage, QPainter
 from PyQt5.QtWidgets import QApplication
 
 
+def compact_badge_contrast():
+    """Measure both text rows on the rendered tint, including saturated wallpaper."""
+    from PyQt5.QtCore import QRectF
+    from background_contrast import contrast, foreground
+    from capsule_indicators import device_ink
+    from compact_colors import tile_fill, paint_tile, on_badge, text_ink
+    from resource_pomodoro_view import reminder_ink
+    from weather_warning_icons import warning_fill, warning_ink
+
+    area=QRectF(0,0,64,20)
+    for base in ('#eaf5ff','#1c214c','#23b4ef','#1d53e5'):
+        layer=QImage(64,20,QImage.Format_ARGB32_Premultiplied)
+        rgb=QColor(base).getRgb()[:3]
+        primary=foreground(rgb)
+        light=primary=='#000000'
+        colors=dict(background_rgb=rgb,light=light,ink=primary,muted=primary)
+        alert={'label':'大风橙色预警'}
+        for strength in (0,40,100):
+            colors['badge_strength']=strength
+            tints=[reminder_ink(kind,light) for kind in ('almanac','agenda','focus','water','mail_code')]
+            tints.extend(device_ink('bluetooth_link',palette,light) for palette in ('classic','celadon','berry'))
+            samples=[(tile_fill(t,colors),t) for t in tints]
+            samples.append((warning_fill(alert,colors),warning_ink(alert,light)))
+            for fill,accent in samples:
+                layer.fill(QColor(base))
+                p=QPainter(layer)
+                try:
+                    p.setRenderHint(QPainter.Antialiasing)
+                    paint_tile(p,area,fill,7)
+                finally:p.end()
+                if not strength:
+                    assert all(layer.pixelColor(x,y)==QColor(base) for x,y in ((1,10),(32,0),(32,10)))
+                local=on_badge(colors,fill)
+                for y in (4,15):
+                    backdrop=layer.pixelColor(32,y).getRgb()[:3]
+                    for ink in (local['ink'],local['muted'],text_ink(accent,local)):
+                        assert contrast(backdrop,ink)>=4.5,(base,strength,accent,y,backdrop,ink)
+
+
 def compact_materials(window):
     from PyQt5.QtCore import QRectF
     from capsule_indicators import ACTIVE_INK
@@ -64,6 +103,8 @@ def compact_materials(window):
 
 
 def badge_settings(api,runtime,output,checks):
+    compact_badge_contrast()
+    checks.append('Two-line labels, reminders and all three device palettes retain readable ink on four rendered backgrounds at zero, default and full strength.')
     from resource_options import DEFAULT_BADGE_STRENGTH
     from resource_settings import BadgeFillPreview, ResourceOptions
     from settings_design import NumericControl

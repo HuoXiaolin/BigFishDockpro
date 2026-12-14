@@ -119,7 +119,7 @@ class BadgeFillPreview(QWidget):
 
     def paintEvent(self,event):
         from capsule_indicators import device_ink, draw_symbol
-        from compact_colors import badge_fill, on_badge, text_ink
+        from compact_colors import tile_fill, paint_tile, on_badge, text_ink
         from resource_compact import paint_badge_lines, text
         from resource_pomodoro_view import reminder_icon, reminder_ink
         p=QPainter(self)
@@ -147,10 +147,10 @@ class BadgeFillPreview(QWidget):
             for rect,kind,value in tiles:
                 accent=reminder_ink(kind,i==0) if kind=='almanac' else device_ink(kind,palette,i==0)
                 radius=7 if kind=='almanac' else 5
-                fill=badge_fill(accent,colors)
+                fill=tile_fill(accent,colors)
                 local=on_badge(colors,fill)
                 color=text_ink(accent,local)
-                p.setPen(Qt.NoPen);p.setBrush(fill);p.drawRoundedRect(rect,radius,radius)
+                paint_tile(p,rect,fill,radius)
                 if kind=='almanac':
                     reminder_icon(p,rect.adjusted(4,5,-37,-5),'almanac',color)
                     paint_badge_lines(p,rect.adjusted(20,0,-2,0),'大雪','10天',local['muted'],color)

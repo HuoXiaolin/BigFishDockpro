@@ -2,20 +2,32 @@
 import math
 from datetime import timedelta
 from PyQt5.QtCore import Qt,QRectF,QPointF
-from PyQt5.QtGui import QColor,QLinearGradient,QRadialGradient,QPainterPath,QPen
-from card_design import SOFT_SURFACES,blend
+from PyQt5.QtGui import QColor,QLinearGradient,QPainterPath,QPen
+from card_design import blend
 from resource_status import band_ink
 
 
-FORECAST_TONES=tuple(zip(SOFT_SURFACES['lavender'],('#4d5695','#b7c2ff')))
-AIR_SURFACES=SOFT_SURFACES['mint']
+# The prior blend with white lost most of the scene hue on translucent glass.
+# Stops run from the reading area to the upper right, with one shared alpha.
+FORECAST_SURFACES=(('#f4efff','#dfd7ff','#c2adff'),('#252547','#3a3471','#603ba0'))
+AIR_SURFACES=(('#e3fff8','#9ef4e2','#4edcca'),('#0b343d','#095659','#007564'))
 AIR_BANDS=(50,100,150,200,300,500)
 AIR_HUES=('green','yellow','orange','red','purple','maroon')
+AIR_SPECTRUM=('#02b97b','#f6bb17','#ff882d','#ed4058','#9253de','#9a285d')
 SUN_TONES={
-    'dawn':(('#ffd7b8','#8c411b'),('#553628','#ffc69c')),
-    'day':tuple(zip(SOFT_SURFACES['peach'],('#844f35','#f1bf9f'))),
-    'dusk':tuple(zip(SOFT_SURFACES['rose'],('#803b67','#fac0e2'))),
-    'night':(('#c3d3f1','#324878'),('#243454','#c0d2ff')),
+    'dawn':(('#ffb690','#913515'),('#8f3547','#ffdaa1')),
+    'day':(('#ffda70','#873b0d'),('#795030','#ffe298')),
+    'dusk':(('#ff929b','#912943'),('#86346a','#ffc6d7')),
+    'night':(('#a49aff','#36278a'),('#32286b','#c9c2ff')),
+}
+SKY_TONES={
+    'sun':(('#fff6d5','#ffdf85','#ffb731'),('#423734','#68472c','#8b570f')),
+    'cloud':(('#e4faff','#9de3ff','#49b0ff'),('#122f51','#0a4978','#126eb1')),
+    'overcast':(('#e8f3ff','#bad5f9','#84abdf'),('#1c3049','#304766','#3f608c')),
+    'rain':(('#dff7ff','#95ceff','#658efa'),('#112746','#163c75','#284fb4')),
+    'snow':(('#edfaff','#acf0ff','#75c4f2'),('#173651','#155678','#267999')),
+    'fog':(('#e8fbfb','#b3dfdf','#72c5cf'),('#193743','#245460','#296a77')),
+    'storm':(('#f5eeff','#c2bfff','#9a83f1'),('#221f46','#382c76','#53349f')),
 }
 
 
@@ -40,12 +52,12 @@ def solar_tone(now,sunrise,sunset,light):
 
 
 def paint_card(p,rect,surface,opacity):
-    color=QColor(surface)
-    gradient=QLinearGradient(rect.topLeft(),rect.bottomRight())
-    for stop,tint in ((0,color.lighter(105)),(1,color)):
+    gradient=QLinearGradient(rect.bottomLeft(),rect.topRight())
+    for stop,rgb in zip((0,.56,1),surface):
+        tint=QColor(rgb)
         tint.setAlpha(opacity)
         gradient.setColorAt(stop,tint)
-    p.setPen(Qt.NoPen);p.setBrush(gradient);p.drawRoundedRect(rect,9,9)
+    p.setPen(Qt.NoPen);p.setBrush(gradient);p.drawRoundedRect(rect,11,11)
 
 
 def weather_kind(row):
@@ -88,8 +100,10 @@ def air_quality_style(aqi,light):
     return index,band_ink(aqi,start,AIR_BANDS[index],AIR_HUES[index],light)
 
 
-def paint_weather_icon(p,rect,row,light,*,color_override=None):
+def paint_weather_icon(p,rect,row,light,*,color_override=None,colorful=False):
     kind=weather_kind(row)
+    if colorful and color_override is None and kind!='unknown':
+        return sky_symbol(p,rect,row,light)
     color={
         'sun':('#be8007','#ffc868'), 'cloud':('#5682a1','#aacde5'),
         'overcast':('#657991','#bac8d7'), 'rain':('#227eaf','#83d1ff'),
@@ -134,52 +148,62 @@ def paint_weather_icon(p,rect,row,light,*,color_override=None):
     p.restore()
 
 
-def paint_weather(p,rect,row,light,fallback,opacity=255):
+def sky_symbol(p,rect,row,light):
+    """Filled vector forecast glyph. Leave the small monochrome alert icons independent."""
     kind=weather_kind(row)
-    palettes={
-        'sun':(('#fff5df','#f5dda5'),('#3b3429','#625337')),
-        'cloud':(('#ecf4fb','#c7ddeb'),('#273948','#3c5368')),
-        'overcast':(('#e9eef2','#c1ced8'),('#29333f','#455461')),
-        'rain':(('#e4f2fb','#b4d6eb'),('#233745','#35566c')),
-        'snow':(('#f4faff','#d1e6f5'),('#2b3c4b','#496379')),
-        'fog':(('#edf1f0','#d1dbd9'),('#303c3e','#4a5859')),
-        'storm':(('#eeebfb','#c8c6e9'),('#302e44','#504c6c'))}
-    p.save();shape=QPainterPath();shape.addRoundedRect(rect,9,9);p.setClipPath(shape)
-    colors=palettes.get(kind)
-    if colors:
-        a,b=map(QColor,colors[0 if light else 1])
-        a.setAlpha(opacity);b.setAlpha(opacity)
-        gradient=QLinearGradient(rect.topLeft(),rect.bottomRight());gradient.setColorAt(0,a);gradient.setColorAt(1,b);p.fillPath(shape,gradient)
-    else:
-        fill=QColor(fallback);fill.setAlpha(opacity);p.fillPath(shape,fill)
-    # Decoration occupies the trailing portion, leaving a quiet area for text.
-    x=rect.right()-29;y=rect.top()+22;accent=QColor('#fffaf0' if light else '#b8d5e8')
-    def cloud(cx,cy):
-        path=QPainterPath();path.setFillRule(Qt.WindingFill);path.addRoundedRect(QRectF(cx-25,cy,48,15),7,7)
-        for dx,dy,r in [(-13,0,10),(0,-5,14),(14,1,9)]:path.addEllipse(QPointF(cx+dx,cy+dy),r,r)
-        p.setPen(Qt.NoPen);p.setBrush(accent);p.drawPath(path.simplified())
-    p.setOpacity(.64 if light else .33)
+    if kind=='unknown':return
+    p.save()
+    p.translate(rect.topLeft())
+    p.scale(rect.width()/24,rect.height()/24)
+    mini=rect.width()<20
     if kind in ('sun','cloud'):
-        sun=QColor('#f2bb48' if light else '#e7c781');p.setPen(Qt.NoPen)
-        glow=QRadialGradient(QPointF(x,y),37);glow.setColorAt(0,QColor(sun));edge=QColor(sun);edge.setAlpha(0);glow.setColorAt(1,edge)
-        p.setBrush(glow);p.drawEllipse(QPointF(x,y),37,37);p.setBrush(sun);p.drawEllipse(QPointF(x,y),11,11)
-        p.setPen(QPen(sun,1.4,Qt.SolidLine,Qt.RoundCap))
+        center=QPointF(12,12) if kind=='sun' else QPointF(15,8)
+        radius=6.4 if kind=='sun' else 5
+        p.setPen(QPen(QColor('#ff9615' if light else '#ffce52'),1.8 if mini else 1.15,Qt.SolidLine,Qt.RoundCap))
         for i in range(8):
-            a=i*math.pi/4;p.drawLine(QPointF(x+15*math.cos(a),y+15*math.sin(a)),QPointF(x+19*math.cos(a),y+19*math.sin(a)))
+            direction=QPointF(math.cos(i*math.pi/4),math.sin(i*math.pi/4))
+            p.drawLine(center+direction*(radius+2),center+direction*(radius+4))
+        sun=QLinearGradient(center-QPointF(1,radius),center+QPointF(1,radius))
+        sun.setColorAt(0,QColor('#ffe85a'));sun.setColorAt(1,QColor('#ff880c'))
+        p.setPen(Qt.NoPen);p.setBrush(sun);p.drawEllipse(center,radius,radius)
     if kind in ('cloud','overcast','rain','snow','storm'):
-        cloud(x-4,y+9)
-        if kind in ('cloud','overcast'):p.setOpacity(.24);cloud(x+13,y+31)
-    if kind=='rain':
-        p.setPen(QPen(QColor('#6aadc9' if light else '#80bdd9'),1.2,Qt.SolidLine,Qt.RoundCap))
-        for dx,dy in [(-20,31),(-7,35),(6,30),(-13,47),(0,50)]:p.drawLine(QPointF(x+dx,y+dy),QPointF(x+dx-4,y+dy+7))
-    if kind=='snow':
-        p.setPen(QPen(QColor('#91b9d3' if light else '#d7eafa'),1,Qt.SolidLine,Qt.RoundCap))
-        for dx,dy in [(-21,34),(2,36),(-10,53)]:
-            for a in (0,math.pi/3,2*math.pi/3):p.drawLine(QPointF(x+dx-4*math.cos(a),y+dy-4*math.sin(a)),QPointF(x+dx+4*math.cos(a),y+dy+4*math.sin(a)))
-    if kind=='fog':
-        p.setPen(QPen(QColor('#a5b4b7' if light else '#b0c1c4'),3,Qt.SolidLine,Qt.RoundCap))
-        for i in range(5):p.drawLine(QPointF(x-28+(i%2)*9,y+i*10),QPointF(x+22-(i%2)*7,y+i*10))
-    if kind=='storm':
-        bolt=QPainterPath();bolt.moveTo(x-2,y+21);bolt.lineTo(x-12,y+40);bolt.lineTo(x-3,y+38);bolt.lineTo(x-10,y+55);bolt.lineTo(x+9,y+29);bolt.lineTo(x,y+32);bolt.closeSubpath()
-        p.setPen(Qt.NoPen);p.setBrush(QColor('#e7bd64'));p.drawPath(bolt)
+        cloud=QPainterPath()
+        cloud.moveTo(6.4,17)
+        cloud.cubicTo(.4,17,.4,8.5,6.2,8.2)
+        cloud.cubicTo(8.8,1.6,17.8,3.4,18,10.2)
+        cloud.cubicTo(23.3,10.3,23.4,17,18,17)
+        cloud.closeSubpath()
+        cloud.translate(0,3 if kind=='cloud' else 1 if kind=='overcast' else -2)
+        gradient=QLinearGradient(0,6,0,20)
+        gradient.setColorAt(0,QColor('#ffffff'))
+        gradient.setColorAt(1,QColor('#c0e3ff' if kind=='cloud' else '#7499dc'))
+        if mini and light:
+            gradient.setColorAt(0,QColor('#6a9bea'))
+            gradient.setColorAt(1,QColor('#355cb9'))
+        p.setPen(Qt.NoPen);p.setBrush(gradient);p.drawPath(cloud)
+    if kind in ('rain','snow','fog'):
+        ink=QColor('#1366cc' if light else '#66dcff')
+        p.setPen(QPen(ink,2.2 if mini else 1.25,Qt.SolidLine,Qt.RoundCap))
+        if kind=='fog':
+            for x,y,w in ((5,7,15),(2,12,16),(7,17,15)):
+                p.drawLine(QPointF(x,y),QPointF(x+w,y))
+        elif kind=='rain':
+            for x,y in ((7,17),(12,18),(17,17)):
+                p.drawLine(QPointF(x,y),QPointF(x-1.5,y+3.1))
+        else:
+            for x,y in ((6,18),(12,20),(18,18)):
+                for i in range(3):
+                    d=QPointF(math.cos(i*math.pi/3),math.sin(i*math.pi/3))*1.4
+                    p.drawLine(QPointF(x,y)-d,QPointF(x,y)+d)
+    elif kind=='storm':
+        bolt=QPainterPath();bolt.moveTo(11,11);bolt.lineTo(8,17);bolt.lineTo(12,17)
+        bolt.lineTo(10,23);bolt.lineTo(17,14);bolt.lineTo(13,14);bolt.lineTo(15,11)
+        p.setPen(Qt.NoPen);p.setBrush(QColor('#ffba0c'));p.drawPath(bolt)
     p.restore()
+
+
+def paint_weather(p,rect,row,light,fallback,opacity=255):
+    colors=SKY_TONES.get(weather_kind(row))
+    paint_card(p,rect,colors[0 if light else 1] if colors else (fallback,)*3,opacity)
+    size=min(50,max(28,rect.width()-172),rect.height()*.47)
+    sky_symbol(p,QRectF(rect.right()-size-5,rect.top()+3,size,size),row,light)

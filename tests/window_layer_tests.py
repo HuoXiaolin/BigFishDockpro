@@ -363,8 +363,17 @@ def run(api,runtime,app,output,checks):
             upgrade_installed_backend(payload,upgraded)
             assert (legacy/'TranslucentTB.exe').read_bytes()==b'installed worker'
             assert backend_ready(upgraded) and (upgraded/'ExplorerTAP.dll').read_bytes()==b'ExplorerTAP.dll'
-            (upgraded/'Xaml.dll').write_bytes(b'')
-            assert not backend_ready(upgraded)
+            # The hosted taskbar backend only ships the Explorer libraries.
+            # Each required file must be present and have non-empty contents.
+            for name in BACKEND_FILES:
+                member=upgraded/name
+                assert member.read_bytes()==name.encode()
+                member.write_bytes(b'')
+                assert not backend_ready(upgraded),name
+                member.unlink()
+                assert not backend_ready(upgraded),name
+                member.write_bytes(name.encode())
+                assert backend_ready(upgraded),name
             assert list(root.glob('taskbar-update-*'))==[]
         checks.append('Taskbar backend upgrade stages the compatible helper alongside an existing worker without overwriting its files.')
     finally:

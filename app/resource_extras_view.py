@@ -4,17 +4,16 @@ from html import escape
 from datetime import datetime,timedelta
 from math import floor,log10
 from PyQt5.QtCore import Qt,QPointF,QRectF,QTimer
-from PyQt5.QtGui import QColor,QPainter,QPainterPath,QPen
+from PyQt5.QtGui import QBrush,QColor,QLinearGradient,QPainter,QPainterPath,QPen
 from PyQt5.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QToolButton,QSizePolicy
 from ui_style import ModernComboBox
-from resource_compact import text
+from capsule_visuals import text, plot_line, bar_brush
 from resource_charts import sync_note_controls
 from resource_options import page_columns
-from resource_status import band_ink
 from resource_weather import (RAIN_NOTICES,active_weather_notice,condition,forecast_rain_end,
                               measurement,moon_phase,notice_label,weather_time)
-from resource_weather_style import (AIR_HUES,AIR_SURFACES,FORECAST_TONES,air_quality_style,
-                                    paint_card,paint_weather,paint_weather_icon,solar_tone,weather_accent)
+from resource_weather_style import (AIR_BANDS,AIR_SPECTRUM,AIR_SURFACES,FORECAST_SURFACES,air_quality_style,
+                                    paint_card,paint_weather,paint_weather_icon,sky_symbol,solar_tone,weather_accent,weather_kind)
 
 
 def degrees(value):return '—' if value is None else f'{value:.0f}°'
@@ -135,7 +134,7 @@ class WeatherCards(QWidget):
         now=weather_time(row)
         origin=0
         if self.weather_height:
-            surface,_=FORECAST_TONES[0 if colors['light'] else 1]
+            surface=FORECAST_SURFACES[0 if colors['light'] else 1]
             paint_card(p,QRectF(0,0,self.width(),self.weather_height),surface,colors['card_alpha'])
             if self.notice:self.draw_notice(p,row,now,colors)
             if self.trend:self.draw_trend(p,self.notice_height if self.notice else 0,now,colors)
@@ -202,7 +201,7 @@ class WeatherCards(QWidget):
             text(p,QRectF(2,y-6,left-7,12),f'{index*tick:g}',c['muted'],9,False,Qt.AlignRight)
         step=(right-left)/len(self.trend)
         is_visibility=self.trend_kind=='雾'
-        path=QPainterPath();previous=False;markers=[]
+        runs=[[]]
         bar_width=min(31,step*.52)
         for index,(slot,value) in enumerate(zip(self.trend,values)):
             x=left+index*step
@@ -217,36 +216,36 @@ class WeatherCards(QWidget):
             y=baseline-height
             highest=peak>0 and value==peak and not is_visibility
             if is_visibility and value is not None:
-                if previous:path.lineTo(center,y)
-                else:path.moveTo(center,y)
-                markers.append(QPointF(center,y))
+                runs[-1].append(QPointF(center,y))
+            elif is_visibility:
+                runs.append([])
             elif height>0:
-                p.fillRect(QRectF(center-bar_width/2,y,bar_width,height),accent if highest else subtle)
-            previous=value is not None
+                bar=QRectF(center-bar_width/2,y,bar_width,height)
+                radius=min(3,bar_width/2,height/2)
+                p.setPen(Qt.NoPen);p.setBrush(accent if highest else bar_brush(bar,subtle))
+                p.drawRoundedRect(bar,radius,radius)
             ink=accent if highest else c['muted'] if value is None else c['ink']
             text(p,QRectF(x,y-15,step,13),forecast_value(value),ink,10,highest,Qt.AlignHCenter)
             text(p,QRectF(x,baseline+3,step,13),slot['time'],accent if stops else c['muted'],10,stops,Qt.AlignHCenter)
             text(p,QRectF(x,baseline+17,step,13),caption,c['ink'],10,False,Qt.AlignHCenter)
         if is_visibility:
-            p.setPen(QPen(accent,1.4));p.setBrush(Qt.NoBrush);p.drawPath(path)
-            p.setPen(Qt.NoPen);p.setBrush(accent)
-            for point in markers:p.drawEllipse(point,2,2)
+            for run in runs:plot_line(p,run,accent,baseline,markers=True)
 
     def draw_current(self,p,width,row,c,opacity):
         paint_weather(p,QRectF(0,0,width,self.card_height),row,c['light'],c['hover'],opacity)
-        text(p,QRectF(10,4,width-20,15),row['name']+'  '+row.get('condition',''),c['ink'],11,True)
+        text(p,QRectF(10,4,width-64 if weather_kind(row)!='unknown' else width-20,15),row['name']+'  '+row.get('condition',''),c['ink'],11,True)
         temperature=row.get('temperature')
         text(p,QRectF(10,20,71,35),degrees(temperature),c['ink'],30,True)
-        tight=width<220
-        left=66 if tight else 82
+        tight=width<248
+        left=69 if tight else 82
         info=('体感 '+degrees(row.get('feels'))) if temperature is not None else row.get('error','等待天气')
-        text(p,QRectF(left,17 if tight else 20,width-left-10,15),info,c['muted'],10)
+        text(p,QRectF(left,16 if tight else 20,width-left-54,15),info,c['muted'],10)
         humidity,wind=row.get('humidity'),row.get('wind')
         humidity_text='湿度 '+('—' if humidity is None else f'{humidity:.0f}%')
         wind_text='风 '+('—' if wind is None else f'{wind:.0f} km/h')
         if tight:
-            text(p,QRectF(left,31,width-left-10,13),humidity_text,c['muted'],9)
-            text(p,QRectF(left,44,width-left-10,13),wind_text,c['muted'],9)
+            text(p,QRectF(left,29,width-left-10,13),humidity_text,c['muted'],9)
+            text(p,QRectF(left,41,width-left-10,13),wind_text,c['muted'],9)
         else:
             text(p,QRectF(left,36,width-left-10,16),humidity_text+'   '+wind_text,c['muted'],10)
         hours=[('现在',temperature),*row.get('hours',[])]
@@ -257,47 +256,58 @@ class WeatherCards(QWidget):
         low,high=min(values),max(values)
         step=(width-16)/len(hours)
         ink=weather_accent(row,c['light'])
-        path=QPainterPath();previous=False;markers=[]
+        runs=[[]]
         for i,(name,value) in enumerate(hours):
             x=8+(i+.5)*step
             if step<26 and ':' in name:name=name.split(':',1)[0]+'时'
-            text(p,QRectF(x-step/2,91,step,16),name,c['muted'],9,False,Qt.AlignHCenter)
-            if value is None:previous=False;continue
+            text(p,QRectF(x-step/2,91,step,16),name,c['muted'],10,False,Qt.AlignHCenter)
+            if value is None:
+                runs.append([])
+                continue
             y=86-(value-low)/max(2,high-low)*15
-            if previous:path.lineTo(x,y)
-            else:path.moveTo(x,y)
-            previous=True;markers.append(QPointF(x,y))
-            text(p,QRectF(x-step/2,y-17,step,14),degrees(value),c['ink'],9,False,Qt.AlignHCenter)
-        p.setPen(QPen(ink,1.4));p.setBrush(Qt.NoBrush);p.drawPath(path)
-        p.setPen(Qt.NoPen);p.setBrush(ink)
-        for point in markers:p.drawEllipse(point,2,2)
+            runs[-1].append(QPointF(x,y))
+            text(p,QRectF(x-step/2,y-17,step,14),degrees(value),c['ink'],10,True,Qt.AlignHCenter)
+        for run in runs:plot_line(p,run,ink,91,markers=True)
 
     def draw_days(self,p,width,days,c,opacity):
-        surface,accent=FORECAST_TONES[0 if c['light'] else 1]
+        surface=FORECAST_SURFACES[0 if c['light'] else 1]
         paint_card(p,QRectF(0,0,width,self.card_height),surface,opacity)
         text(p,QRectF(10,4,width-20,16),'未来一周' if len(days)==7 else '每日预报',c['ink'],11,True)
         step=(width-12)/len(days)
         temperatures=[v for _,day in days for v in (day['low'],day['high']) if v is not None]
         low,high=(min(temperatures),max(temperatures)) if temperatures else (0,1)
+        warm,cool,wet=('#a0380c','#2844ac','#035f94') if c['light'] else ('#ffcb88','#a3d9ff','#74e8ff')
         for i,(name,day) in enumerate(days):
             x=6+i*step
-            def center(top,value,size=10,muted=False):
-                text(p,QRectF(x,top,step,14),value,c['muted' if muted else 'ink'],size,False,Qt.AlignHCenter)
-            center(22,name,9)
-            if step<25 and day['condition']!='—':
-                paint_weather_icon(p,QRectF(x+step/2-6,36,12,12),day,c['light'])
+            middle=x+step/2
+            def center(top,value,size=10,ink=None,bold=False):
+                text(p,QRectF(x,top,step,14),value,ink or c['ink'],size,bold,Qt.AlignHCenter)
+            center(20,name,9)
+            label=day['condition']
+            if weather_kind(day)=='unknown':
+                center(34,label,9,c['muted'])
             else:
-                center(36,day['condition'],9,True)
-            center(50,degrees(day['high']),10)
+                label_width=9*len(label)+1
+                size=12 if step>=32 else 10
+                show_label=step>=label_width+size
+                if not show_label:size=14
+                left=middle-(label_width+size)/2 if show_label else middle-size/2
+                sky_symbol(p,QRectF(left,41-size/2,size,size),day,c['light'])
+                if show_label:
+                    text(p,QRectF(left+size,34,label_width,14),label,c['ink'],9)
+            center(48,degrees(day['high']),10,warm,True)
             if day['high'] is not None and day['low'] is not None:
-                scale=16/max(1,high-low)
-                y1=80-(day['high']-low)*scale
-                y2=80-(day['low']-low)*scale
-                p.setPen(QPen(QColor(accent),3,Qt.SolidLine,Qt.RoundCap))
-                p.drawLine(QPointF(x+step/2,y1),QPointF(x+step/2,y2))
-            center(81,degrees(day['low']),9,True)
+                scale=15/max(1,high-low)
+                top=79-(day['high']-low)*scale
+                bottom=79-(day['low']-low)*scale
+                bar=QLinearGradient(middle,top-1,middle,bottom+1)
+                bar.setColorAt(0,QColor('#ff811e' if c['light'] else '#ffbc53'))
+                bar.setColorAt(1,QColor('#3079ef' if c['light'] else '#53bcff'))
+                p.setPen(QPen(QBrush(bar),3.4,Qt.SolidLine,Qt.RoundCap))
+                p.drawLine(QPointF(middle,top),QPointF(middle,max(bottom,top+.1)))
+            center(80,degrees(day['low']),10,cool,True)
             rain=day.get('rain')
-            center(96,'—' if rain is None else f'{rain:.0f}%',9,True)
+            center(94,'—' if rain is None else f'{rain:.0f}%',9,wet if rain else c['muted'])
 
     def draw_air(self,p,width,row,c,opacity):
         paint_card(p,QRectF(0,0,width,self.card_height),AIR_SURFACES[0 if c['light'] else 1],opacity)
@@ -318,13 +328,20 @@ class WeatherCards(QWidget):
         text(p,QRectF(10,21,65,34),'—' if aqi is None else f'{aqi:.0f}',color,27,True)
         status=names[index] if aqi is not None else row.get('air_error','等待空气质量')
         left=65 if tight else 78
-        text(p,QRectF(left,23 if tight else 27,width-left-10,20),status,color,10)
+        text(p,QRectF(left,23 if tight else 27,width-left-10,20),status,color,11,True)
         if tight:
             text(p,QRectF(left,42,width-left-10,14),source_label,c['muted'],8)
-        step=(width-20)/len(AIR_HUES)
-        for i,hue in enumerate(AIR_HUES):
-            ink=QColor(color if i==index else band_ink(.5,0,1,hue,c['light']));ink.setAlpha(230 if i==index else 70)
-            p.setPen(Qt.NoPen);p.setBrush(ink);p.drawRoundedRect(QRectF(10+i*step,60,step-2,3),1.5,1.5)
+        step=(width-20)/len(AIR_SPECTRUM)
+        for i,hue in enumerate(AIR_SPECTRUM):
+            x=10+i*step
+            ink=QColor(hue)
+            p.setPen(Qt.NoPen);p.setBrush(ink)
+            p.drawRoundedRect(QRectF(x,59.5,step-2,4),2,2)
+            if i==index:
+                start=AIR_BANDS[i-1] if i else 0
+                fraction=max(0,min(1,(aqi-start)/(AIR_BANDS[i]-start)))
+                point=QPointF(x+3+fraction*(step-8),61.5)
+                p.setPen(QPen(QColor('#ffffff'),1.6));p.drawEllipse(point,4,4)
         step=(width-20)/3
         for i,(key,label) in enumerate((('pm2_5','PM2.5'),('pm10','PM10'),('ozone','O₃'))):
             x=10+i*step;value=data.get(key);unit='μg/m³'
@@ -345,7 +362,13 @@ class WeatherCards(QWidget):
             sunrise=sunset=None
         local=now.replace(tzinfo=None) if now else None
         stage,surface,accent=solar_tone(local,sunrise,sunset,c['light'])
-        paint_card(p,QRectF(0,0,width,self.card_height),surface,opacity)
+        if stage in ('清晨','黄昏'):
+            base,horizon=('#fff1ce','#ffbb87') if c['light'] else ('#39254b','#914636')
+        elif stage=='白天':
+            base,horizon=('#fff8d6','#ffcf8b') if c['light'] else ('#352b33','#7b3f25')
+        else:
+            base,horizon=('#ede5ff','#ffbcaf') if c['light'] else ('#181f46','#803975')
+        paint_card(p,QRectF(0,0,width,self.card_height),(base,horizon,surface),opacity)
         moon,illumination=moon_phase(now.isoformat() if now else '')
         text(p,QRectF(10,4,85,16),'日出日落',c['ink'],11,True)
         clock=' '.join(part for part in (stage,now.strftime('%H:%M') if now else '') if part)
@@ -355,17 +378,24 @@ class WeatherCards(QWidget):
         if local is not None and sunrise and sunset and sunrise<sunset:
             path=QPainterPath(QPointF(18,69))
             path.quadTo(width/2,-4,width-18,69)
-            line=QColor(accent);line.setAlpha(122)
+            line=QColor(accent);line.setAlpha(108)
             p.setPen(QPen(line,1));p.drawLine(QPointF(16,69),QPointF(width-16,69))
-            p.setPen(QPen(line,1.2,Qt.DotLine,Qt.RoundCap));p.setBrush(Qt.NoBrush);p.drawPath(path)
-            p.setPen(Qt.NoPen);p.setBrush(line)
-            for x in (18,width-18):p.drawEllipse(QPointF(x,69),2,2)
+            sky=QPainterPath(path);sky.closeSubpath()
+            fill=QLinearGradient(0,32,0,69)
+            fill.setColorAt(0,QColor(255,236,99,202));fill.setColorAt(1,QColor(255,106,63,36))
+            p.fillPath(sky,fill)
+            arc=QLinearGradient(18,69,width-18,69)
+            for stop,rgb in ((0,'#f57819'),(.42,'#ffad0a'),(.75,'#f06839'),(1,'#e23b79')):
+                arc.setColorAt(stop,QColor(rgb))
+            p.strokePath(path,QPen(QBrush(arc),2,Qt.SolidLine,Qt.RoundCap))
+            p.setPen(Qt.NoPen)
+            for x,rgb in ((18,'#f57819'),(width-18,'#e23b79')):
+                p.setBrush(QColor(rgb));p.drawEllipse(QPointF(x,69),2.5,2.5)
             if sunrise<=local<=sunset:
-                position=(local-sunrise)/(sunset-sunrise)
-                point=path.pointAtPercent(position)
-                halo=QColor(accent);halo.setAlpha(42)
-                p.setBrush(halo);p.drawEllipse(point,6,6)
-                p.setBrush(QColor(accent));p.drawEllipse(point,3.2,3.2)
+                point=path.pointAtPercent((local-sunrise)/(sunset-sunrise))
+                p.setBrush(QColor(255,172,24,82));p.drawEllipse(point,8,8)
+                p.setPen(QPen(QColor('#fff9de'),1.5))
+                p.setBrush(QColor('#ff9b0b'));p.drawEllipse(point,4.5,4.5)
         else:
             text(p,QRectF(10,39,width-20,22),'暂无日照数据',c['muted'],10,False,Qt.AlignHCenter)
         length=today.get('daylight')

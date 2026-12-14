@@ -772,7 +772,8 @@ class DockExtras(QObject):
             if item.get('_circle_key') != shape_key:
                 item.pop('_scaled', None)
                 if circle:
-                    item['_circle_icon'] = circular_icon(source, edge)
+                    # The folder preview has its own translucent circular background.
+                    item['_circle_icon'] = source if 'folder' in item else circular_icon(source, edge)
                     item['_circle_key'] = shape_key
                 else:
                     item.pop('_circle_icon', None)

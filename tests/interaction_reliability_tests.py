@@ -7,6 +7,81 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
+def check_folder_pages(dock, folder, app, output, checks):
+    from PyQt5.QtCore import Qt, QPoint
+    from ui_test_events import Events
+    from dock_folders import combine, entry, folder_grid, folder_icon, normalize_folder, show_folder
+
+    for width, height in ((900,960),(375,316),(576,701)):
+        for count in (2,3,4,8,17,80,81,82,160,200):
+            cols, rows = folder_grid(count,width,height,72,68,4)
+            assert 1<=cols<=9 and 1<=rows<=9
+            assert cols*76-4<=width and rows*72-4<=height
+            assert cols*rows>=min(count, min(9,(width+4)//76)*min(9,(height+4)//72))
+    assert folder_grid(81,900,960,72,68,4)==(9,9)
+    assert 0<folder_icon(dock,folder).toImage().pixelColor(64,12).alpha()<80
+    with patch.dict(dock.cfg, dock_icon_shape='circle'):
+        dock.reload()
+        preview = dock.items[0]['_circle_icon'].toImage()
+        assert 0 < preview.pixelColor(preview.width()//2, preview.height()//10).alpha() < 80
+        assert preview.pixelColor(12, 12).alpha() == 0
+    entries = [dict(folder['folder'][0],name=f'入口 {i+1}',arguments=f'--profile {i}') for i in range(82)]
+    group = entry('a'*32, entries[:81], '常用工具')
+    dock.cfg['items'] = [group, entries[-1]]
+    dock.reload()
+    x, _, h, edge = dock.rects[0][:4]
+    dock.drag_idx = 1
+    assert dock.folder_target(QPoint(round(x), round(edge+h/2 if dock.bump_down() else edge-h/2))) == 0
+    dock.drag_idx = -1
+    items = combine(dock.cfg['items'],1,0)
+    assert len(items)==1 and items[0]['folder']==entries
+    for strict in (False,True):
+        restored=normalize_folder(items[0],strict)
+        assert len(restored)==1 and restored[0]['folder']==entries
+    dock.cfg['items']=items
+    dock.reload()
+    dock.show()
+    app.processEvents()
+    popup=show_folder(dock,items[0],lambda candidate:True)
+    app.processEvents()
+    try:
+        size=popup.size()
+        assert popup.page_count>=2 and popup.page_size<=81
+        assert not popup.previous.isEnabled() and popup.next.isEnabled()
+        assert popup.screen().availableGeometry().contains(popup.geometry())
+        assert popup.grab().save(str(Path(output)/'dock-folder-first.png'))
+        seen=[]
+        for page in range(popup.page_count):
+            if page:popup.next.click()
+            assert popup.page_index==page and popup.size()==size
+            assert all(tile.isVisible() and popup.rect().contains(tile.geometry()) for tile in popup.folder_tiles)
+            seen.extend(tile.child for tile in popup.folder_tiles)
+        assert seen==entries and not popup.next.isEnabled()
+        assert popup.grab().save(str(Path(output)/'dock-folder-last.png'))
+        assert Events.wheel(popup.folder_tiles[0],120)
+        assert popup.page_index==popup.page_count-2
+        Events.keyClick(popup,Qt.Key_PageDown)
+        assert popup.page_index==popup.page_count-1
+        with patch.object(dock,'launch') as launch:
+            popup.folder_tiles[-1].click()
+            launch.assert_called_once_with(entries[-1])
+        assert not popup.isVisible()
+    finally:popup.close()
+    popup=show_folder(dock,items[0],lambda candidate:True)
+    try:
+        popup.set_page(popup.page_count-1)
+        popup.folder_title.setText('常用')
+        popup.folder_title.editingFinished.emit()
+        tile=popup.folder_tiles[-1]
+        with patch('dock_folders.animate_transfer'):
+            Events.drag(tile,tile.rect().center(),QPoint(popup.width()+10,0))
+        assert not popup.isVisible()
+        assert dock.cfg['items'][0]['name']=='常用'
+        assert dock.cfg['items'][0]['folder']==entries[:-1] and dock.cfg['items'][1]==entries[-1]
+    finally:popup.close()
+    checks.append('Folder paging preserves 82 entries on merge, load and strict import. Arrows, wheel over icons, Page Down, launch and drag out after rename keep their targets on the last page. Both preview shapes have translucent backgrounds.')
+
+
 def run(api, runtime, main, app, output, checks):
     from PyQt5.QtCore import Qt, QEvent, QPointF
     from PyQt5.QtGui import QKeyEvent, QMouseEvent
@@ -105,14 +180,19 @@ def run(api, runtime, main, app, output, checks):
             dock.preview=True
             cfg['items']=[folder];dock.reload();dock.show();app.processEvents()
             popup=show_folder(dock,cfg['items'][0],lambda candidate:True)
-            app.processEvents();popup.folder_search.setText('Profile B');app.processEvents()
-            assert len(popup.filtered_tiles)==1 and popup.filtered_tiles[0].child['name']=='Profile B'
+            from PyQt5.QtWidgets import QLineEdit, QScrollArea
+            app.processEvents()
+            assert popup.findChildren(QLineEdit)==[popup.folder_title] and not popup.findChildren(QScrollArea)
+            assert popup.page_count==1 and [t.child for t in popup.folder_tiles]==folder['folder']
+            assert len({tile.y() for tile in popup.folder_tiles})==1
+            assert all(popup.rect().contains(tile.geometry()) for tile in popup.folder_tiles)
             popup.folder_title.setText('开发工具');popup.folder_title.editingFinished.emit()
             assert cfg['items'][0]['name']=='开发工具'
             popup.grab().save(str(Path(output)/'review-dock-folder.png'))
             app.sendEvent(popup,QKeyEvent(QEvent.KeyPress,Qt.Key_Escape,Qt.NoModifier));app.processEvents()
             from PyQt5 import sip
             assert sip.isdeleted(popup) or not popup.isVisible()
-            checks.append('Dock interaction: failed sort rolls back, successful sort commits, folder merge waits for dwell, hidden process/geometry timers stop; searchable folder name persists and Escape closes popup')
+            checks.append('Dock interaction: failed sort rolls back, successful sort commits, folder merge waits for dwell, hidden process/geometry timers stop. Two entries fit directly with no search or scroll bars. Rename and Escape still work.')
+            check_folder_pages(dock,cfg['items'][0],app,output,checks)
         finally:
             dock.hide();dock.extras.close();dock.deleteLater();app.processEvents()

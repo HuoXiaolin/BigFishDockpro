@@ -73,7 +73,7 @@ def animal_slot(window):
         if not width:
             return QRect()
         left = (layout['positions']['runner'].x if 'positions' in layout else
-                size.width() - 8 - layout['clock_width'] - width)
+                size.width() - layout['margin'] - layout['clock_width'] - width)
         side = min(side,width)
         return QRect(round(left+(width-side)/2),(size.height()-side)//2,side,side)
     return QRect(size.width() - inset - side, (size.height() - side) // 2, side, side)

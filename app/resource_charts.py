@@ -3,24 +3,30 @@ import math
 import time
 
 from PyQt5.QtCore import Qt, QPointF, QRectF
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PyQt5.QtWidgets import QWidget, QSizePolicy
 
 from flash_view import blend
 from card_design import paint_capsule_card
+from capsule_visuals import accent, ui_font, plot_line, bar_brush
 from resource_options import TINTS,page_columns
 from resource_status import metric_ink,threshold
 from resource_rate_text import draw_network_pair,rate
 
 
-def metric_colors(service):
+def metric_colors(service,light=None):
     cfg = service.cfg
     if cfg['resource_palette'] == 'custom':
         return dict(TINTS, **cfg['resource_tints'])
     if cfg['resource_palette'] == 'vivid':
         return dict(cpu='#5b8def', memory='#41bf76', network='#20b9c4', gpu='#ff6e89')
     accent = cfg['panel_color'] or cfg.get('theme_color') or TINTS['cpu']
-    return {key:blend(rgb,accent,.12).name() for key,rgb in TINTS.items()}
+    if light is None:
+        return {key:blend(rgb,accent,.12).name() for key,rgb in TINTS.items()}
+    # Keep the traces distinct from the colors of the current alert readings.
+    palette=(dict(cpu='#014dbc',gpu='#641cb5',memory='#00725f',network='#b2390b') if light
+             else dict(cpu='#75c8ff',gpu='#d4acff',memory='#40eac0',network='#ffaf67'))
+    return {key:blend(rgb,accent,.08).name() for key,rgb in palette.items()}
 
 
 def reading_ink(service,key,colors,fallback,displayed=None):
@@ -29,11 +35,7 @@ def reading_ink(service,key,colors,fallback,displayed=None):
 
 
 def text(p, area, label, ink, size=11, weight=QFont.Normal, align=Qt.AlignLeft):
-    font = QFont(p.font())
-    font.setFamily('Segoe UI' if label.isascii() or label[:1].isdigit() else 'Microsoft YaHei UI')
-    font.setPixelSize(size)
-    font.setWeight(weight)
-    p.setFont(font)
+    p.setFont(ui_font(size, weight, label.isascii()))
     p.setPen(QColor(ink))
     p.drawText(area, Qt.AlignVCenter | align, label)
 
@@ -68,30 +70,7 @@ def trend(p, box, values, now, ink, ceiling):
         points.append(QPointF(x,y))
     if not points:
         return
-    ink = QColor(ink)
-    if box.height() >= 24:
-        guide = QColor(ink)
-        guide.setAlpha(45)
-        p.setPen(QPen(guide,1))
-        for y in (box.center().y(),box.bottom()):
-            p.drawLine(QPointF(box.left(),y),QPointF(box.right(),y))
-    path = QPainterPath(points[0])
-    for point in points[1:]:
-        path.lineTo(point)
-    if len(points)>1:
-        area = QPainterPath(path)
-        area.lineTo(points[-1].x(),box.bottom())
-        area.lineTo(points[0].x(),box.bottom())
-        area.closeSubpath()
-        wash = QColor(ink)
-        wash.setAlpha(20)
-        p.fillPath(area,wash)
-    p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(ink,1.6,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
-    p.drawPath(path)
-    p.setPen(Qt.NoPen)
-    p.setBrush(ink)
-    p.drawEllipse(points[-1],1.6,1.6)
+    plot_line(p, points, ink, box.bottom())
 
 
 def sync_card_controls(widget,colors):
@@ -104,7 +83,8 @@ def sync_card_controls(widget,colors):
         QLabel{{color:{ink};}}
         QLabel#Subtle,QLabel#RankMemory{{color:{muted};}}
         QToolButton{{color:{muted};}}
-        QToolButton:hover,QToolButton:checked{{color:{ink};}}
+        QToolButton:hover{{color:{ink};}}
+        QToolButton:checked{{color:{accent(colors['light'])};}}
     ''')
 
 
@@ -140,7 +120,7 @@ class MetricDisplay(DashboardCard):
     load_height = 71
 
     def __init__(self, window):
-        super().__init__(window,'sky')
+        super().__init__(window,'load')
         self.rows = {}
         self.basic = ()
         self.extras = ()
@@ -173,39 +153,39 @@ class MetricDisplay(DashboardCard):
 
     def processors(self,p,area,values,history,now,inks,colors,track):
         box = QRectF(area)
-        self.load_header(p,box,self.rows['cpu'][0],self.rows['cpu'][1],inks['cpu'],colors)
+        self.load_header(p,box,self.rows['cpu'][0],self.rows['cpu'][1],reading_ink(self.owner.service,'cpu',colors,inks['cpu']),colors)
         readings = series(history,'cpu')
         plot = box.adjusted(1,42,-1,-5)
         if not values:
             trend(p,plot.adjusted(2,0,-2,0),readings,now,inks['cpu'],100)
             return
         value_width=p.fontMetrics().horizontalAdvance(self.rows['cpu'][1])+9
-        trend(p,QRectF(box.x()+value_width,box.y()+23,box.width()-value_width-2,13),readings,now,inks['cpu'],100)
+        trend(p,QRectF(box.x()+value_width,box.y()+17,box.width()-value_width-2,19),readings,now,inks['cpu'],100)
         count = min(len(values),max(1,min(32,int(plot.width()//6))))
         step = plot.width()/count
         gap = min(3,step*.33)
         width = step-gap
-        p.setPen(QPen(track,1))
-        p.drawLine(QPointF(plot.left(),plot.center().y()),QPointF(plot.right(),plot.center().y()))
-        p.drawLine(QPointF(plot.left(),plot.bottom()),QPointF(plot.right(),plot.bottom()))
         use_threshold = self.owner.service.cfg['resource_threshold']
         for i in range(count):
             first,last = i*len(values)//count,(i+1)*len(values)//count
             level = sum(values[first:last])/(last-first)
+            x = plot.x()+i*step+gap/2
+            radius = min(2.5,width/2)
+            fill(p,QRectF(x,plot.top()+2,width,plot.height()-2),track,radius)
             if level <= 0:
                 continue
-            x = plot.x()+i*step+gap/2
-            height = min(plot.height(),max(1,plot.height()*level/100))
-            color = threshold(level,100,colors['light']) if use_threshold else inks['cpu']
-            fill(p,QRectF(x,plot.bottom()-height,width,height),QColor(color),min(2.5,width/2,height/2))
+            height = min(plot.height()-2,max(1.5,(plot.height()-2)*level/100))
+            color = threshold(level,100,colors['light']) if use_threshold and level>=60 else inks['cpu']
+            bar = QRectF(x,plot.bottom()-height,width,height)
+            fill(p,bar,bar_brush(bar,color),min(radius,height/2))
 
     @staticmethod
     def load_header(p,box,label,value,ink,colors):
-        text(p,QRectF(box.x(),box.y(),box.width(),14),label,colors['muted'],11,QFont.DemiBold)
-        text(p,QRectF(box.x(),box.y()+13,box.width(),27),value,colors['muted'] if value=='—' else ink,22,QFont.DemiBold)
+        text(p,QRectF(box.x(),box.y(),box.width(),15),label,colors['muted'],12,QFont.DemiBold)
+        text(p,QRectF(box.x(),box.y()+13,box.width(),29),value,colors['muted'] if value=='—' else ink,23,QFont.DemiBold)
 
     def gpu(self,p,box,history,now,colors,inks):
-        self.load_header(p,box,self.rows['gpu'][0],self.rows['gpu'][1],inks['gpu'],colors)
+        self.load_header(p,box,self.rows['gpu'][0],self.rows['gpu'][1],reading_ink(self.owner.service,'gpu',colors,inks['gpu']),colors)
         trend(p,box.adjusted(2,42,-2,-5),series(history,'gpu'),now,inks['gpu'],100)
 
     def paintEvent(self,event):
@@ -217,8 +197,7 @@ class MetricDisplay(DashboardCard):
         p.translate(self.inset,self.inset)
         cfg = self.owner.colors
         service = self.owner.service
-        inks = metric_colors(service)
-        inks={key:reading_ink(service,key,cfg,ink) for key,ink in inks.items()}
+        inks = metric_colors(service,cfg['light'])
         track = QColor(cfg['ink'])
         track.setAlpha(26 if cfg['light'] else 39)
         w = self.width()-2*self.inset
@@ -242,17 +221,17 @@ class MetricDisplay(DashboardCard):
         if 'memory' in self.rows:
             record = service.latest.get('memory')
             label,value,_ = self.rows['memory']
-            value_font=QFont('Segoe UI');value_font.setPixelSize(12);value_font.setWeight(QFont.DemiBold)
+            value_font=ui_font(12,QFont.DemiBold,True)
             split=max(0,w-QFontMetrics(value_font).horizontalAdvance(value)-5)
             text(p,QRectF(0,y,split,17),label,cfg['muted'],11)
-            text(p,QRectF(split,y,w-split,17),value,cfg['ink'],12,QFont.DemiBold,Qt.AlignRight)
-            gauge = QRectF(0,y+18,w,3)
+            text(p,QRectF(split,y,w-split,17),value,reading_ink(service,'memory',cfg,cfg['ink']),12,QFont.DemiBold,Qt.AlignRight)
+            gauge = QRectF(0,y+18,w,4)
             fill(p,gauge,track,2)
             if record and record[0]>0:
                 fill(p,QRectF(gauge.x(),gauge.y(),gauge.width()*min(100,record[0])/100,4),QColor(inks['memory']),2)
             y += 25
         if 'network' in self.rows:
-            font=QFont('Segoe UI');font.setPixelSize(11);font.setWeight(QFont.DemiBold)
+            font=ui_font(11,QFont.DemiBold,True)
             occupied=draw_network_pair(p,QRectF(0,y,w,32),service,cfg,font)
             for row,(index,color) in enumerate(((1,inks['network']),(0,inks['cpu']))):
                 values=series(history,'network',index)
@@ -260,7 +239,7 @@ class MetricDisplay(DashboardCard):
                     trend(p,QRectF(occupied+8,y+16*row+3,w-occupied-8,11),values,now,color,max((v for _,v in values),default=1))
             y += 34
         cell_width = w/self.load_columns
-        labels=QFont('Segoe UI');labels.setPixelSize(10);label_metrics=QFontMetrics(labels)
+        label_metrics=QFontMetrics(ui_font(10))
         offsets=[]
         for col in range(self.load_columns):
             rows=[self.rows[key] for key in self.extras[col::self.load_columns]]
@@ -298,15 +277,14 @@ class SensorColumns(DashboardCard):
     def fit_height(self):
         self.headings = []
         self.cells = []
-        font = QFont('Segoe UI')
-        font.setPixelSize(11)
-        labels = QFontMetrics(font)
-        font.setWeight(QFont.DemiBold)
-        values = QFontMetrics(font)
+        labels = QFontMetrics(ui_font(11))
+        latin = QFontMetrics(ui_font(11,numeric=True))
+        values = QFontMetrics(ui_font(11,QFont.DemiBold))
+        numbers = QFontMetrics(ui_font(11,QFont.DemiBold,True))
         gap = self.column_gap
         columns = page_columns(self.owner)
         available=self.width()-2*self.inset-(columns-1)*gap
-        longest=max((values.horizontalAdvance(value) for _,items in self.groups for _,_,value,_ in items),default=0)
+        longest=max(((numbers if value.isascii() else values).horizontalAdvance(value) for _,items in self.groups for _,_,value,_ in items),default=0)
         inline_group=(available-self.group_width)/columns>=longest+2
         gutter=self.group_width if inline_group else 0
         span=max(1,(available-gutter)/columns)
@@ -315,8 +293,10 @@ class SensorColumns(DashboardCard):
         for _,items in self.groups:
             for i,(_,label,value,_) in enumerate(items):
                 col=i%columns
-                name_widths[col]=max(name_widths[col],labels.horizontalAdvance(label))
-                value_widths[col]=max(value_widths[col],values.horizontalAdvance(value))
+                metrics=latin if label.isascii() else labels
+                name_widths[col]=max(name_widths[col],metrics.horizontalAdvance(label))
+                measure=numbers if value.isascii() else values
+                value_widths[col]=max(value_widths[col],measure.horizontalAdvance(value))
         stacked_columns=[a+b+6>span for a,b in zip(name_widths,value_widths)]
         y = self.inset+20
         for title, readings in self.groups:
@@ -333,8 +313,8 @@ class SensorColumns(DashboardCard):
                         split=name_widths[column]+5
                         label_area = QRectF(x,y,split-3,self.row_height)
                         value_area = QRectF(x+split,y,span-split,self.row_height)
-                    self.cells.append((key,labels.elidedText(label,Qt.ElideRight,int(label_area.width())),
-                                       values.elidedText(value,Qt.ElideRight,int(value_area.width())),label_area,value_area))
+                    self.cells.append((key,(latin if label.isascii() else labels).elidedText(label,Qt.ElideRight,int(label_area.width())),
+                                       (numbers if value.isascii() else values).elidedText(value,Qt.ElideRight,int(value_area.width())),label_area,value_area))
                 y += 32 if any(stacked_columns[:len(row)]) else self.row_height
             y += 3
         self.setMinimumHeight(y+self.inset-3 if self.groups else 1)
@@ -345,10 +325,10 @@ class SensorColumns(DashboardCard):
         if not self.groups or not self.owner.colors:return
         p=QPainter(self);p.setRenderHints(QPainter.Antialiasing|QPainter.TextAntialiasing);c=self.owner.colors
         self.paint_surface(p)
-        text(p,QRectF(self.inset,self.inset-1,self.width()-2*self.inset,18),'硬件读数',c['ink'],12,QFont.DemiBold)
+        text(p,QRectF(self.inset,self.inset-1,self.width()-2*self.inset,18),'硬件读数',c['ink'],13,QFont.DemiBold)
         for area, title in self.headings:
             if area!=self.headings[0][0]:
-                rule=QColor(c['muted']);rule.setAlpha(40)
+                rule=QColor(c['muted']);rule.setAlpha(28)
                 p.setPen(QPen(rule,1));p.drawLine(QPointF(self.inset,area.top()-2),QPointF(self.width()-self.inset,area.top()-2))
             text(p,area,title,c['ink'],11,QFont.DemiBold)
         for key, label, value, label_area, value_area in self.cells:

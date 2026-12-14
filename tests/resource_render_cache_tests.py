@@ -4,8 +4,30 @@ import time
 from unittest.mock import patch
 
 from PyQt5.QtCore import QEvent, QEventLoop, QObject, QPoint, QPointF, QRectF, QTimer, Qt
-from PyQt5.QtGui import QColor, QImage, QMouseEvent, QPainter, QRegion
+from PyQt5.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap, QRegion
 from PyQt5.QtWidgets import QApplication
+
+
+def check_compact_strokes():
+    from resource_compact import draw_compact_layer
+    # A pair of hairlines at opposite phases of a 2:1 reduction must both
+    # survive. Nearest-neighbour rendering drops one of them.
+    layer=QPixmap(16,8)
+    layer.fill(Qt.transparent)
+    painter=QPainter(layer)
+    for x in (2,9):painter.fillRect(x,0,1,8,Qt.white)
+    painter.end()
+    layer.setDevicePixelRatio(1.8)
+    frame=QImage(8,4,QImage.Format_ARGB32_Premultiplied)
+    frame.fill(Qt.transparent)
+    painter=QPainter(frame)
+    try:
+        painter.scale(.9,.9)
+        hints=painter.renderHints()
+        draw_compact_layer(painter,layer)
+        assert painter.renderHints()==hints
+    finally:painter.end()
+    assert all(110<=frame.pixelColor(x,2).alpha()<=145 for x in (1,4))
 
 
 def check_mirror_damage(runtime):
@@ -259,6 +281,8 @@ def run(api, runtime, app, output, checks):
     reminders = patch.object(service, 'reminders', return_value=())
     reminders.start()
     try:
+        check_compact_strokes()
+        checks.append("A reduced capsule keeps both thin strokes and restores painter hints before live overlays and the face.")
         check_mirror_damage(runtime)
         check_colorful_spectrum(runtime)
         check_spectrum_pointer(runtime)

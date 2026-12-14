@@ -5,12 +5,12 @@ from PyQt5.QtCore import QDate, QDateTime, QRectF, QSize, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PyQt5.QtWidgets import (QAbstractItemView, QBoxLayout, QCalendarWidget, QDateTimeEdit, QDialog, QFormLayout,
                              QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                             QSizePolicy, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
+                             QSizePolicy, QStyle, QStyledItemDelegate, QTableView, QToolButton, QVBoxLayout, QWidget)
 from card_design import paint_capsule_card
 from calendar_markers import MARKER_TONES,countdowns,countdown_on,event_last_second,month_markers,paint_markers
 from resource_agenda import SOURCES
 from resource_charts import DashboardCard, sync_card_controls
-from resource_compact import text
+from capsule_visuals import accent, text, ui_font
 from resource_options import page_columns
 from flash_view import icon
 
@@ -51,6 +51,10 @@ class AgendaCalendar(QCalendarWidget):
         self.setFirstDayOfWeek(Qt.Monday)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(128)
+        # Six weeks share the same viewport, even when the platform style uses tall rows.
+        grid=self.findChild(QTableView)
+        if grid is not None:
+            grid.verticalHeader().setMinimumSectionSize(18)
         self.setAccessibleName('日程月历')
         self.setStyleSheet('QCalendarWidget QAbstractItemView {background: transparent; border: 0; padding: 0;'
                            'selection-background-color: transparent; outline: 0;}')
@@ -82,14 +86,15 @@ class AgendaCalendar(QCalendarWidget):
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
         if selected or today:
-            tint = QColor(colors['ink'])
-            tint.setAlpha(32 if selected else 12)
+            tint = QColor(accent(colors['light']))
+            tint.setAlpha(48 if selected else 12)
             painter.setBrush(tint)
-            painter.setPen(Qt.NoPen if selected else QPen(QColor(colors['muted']), .75))
+            painter.setPen(Qt.NoPen if selected else QPen(QColor(accent(colors['light'])), 1))
             width = min(24, cell.width() - 2)
             highlight = QRectF(cell.center().x() - width / 2, cell.top() + 1, width, cell.height() - 2)
             painter.drawRoundedRect(highlight, 6, 6)
-        ink = colors['ink'] if selected or day.month() == self.monthShown() else colors['muted']
+        ink = colors['ink'] if day.month() == self.monthShown() else colors['muted']
+        if selected or today:ink=accent(colors['light'])
         digits = cell.adjusted(0, 1, 0, -5)
         text(painter, digits, str(day.day()), ink, 12, selected or today, Qt.AlignHCenter)
         sources=self.markers.get(date(day.year(),day.month(),day.day()),()) if 1<=day.year()<=9999 else ()
@@ -121,7 +126,7 @@ class AgendaRows(QStyledItemDelegate):
                 p.setPen(Qt.NoPen);p.setBrush(color)
                 p.drawRoundedRect(QRectF(rect.left()+2,top+4,2,25),1,1)
             source_text=DISPLAY_SOURCES[source]
-            font=QFont(p.font());font.setPixelSize(9);font.setWeight(QFont.Bold)
+            font=ui_font(10,QFont.DemiBold)
             source_width=10+QFontMetrics(font).horizontalAdvance(source_text)
             stamp=start+' – '+end if end else start
             # A time column on wide cards keeps meeting titles on one reading edge.

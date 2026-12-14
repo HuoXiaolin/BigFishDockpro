@@ -7,13 +7,16 @@ from unittest.mock import patch
 
 def dates_and_assets():
     from calendar_almanac import ART, ASSETS, CIVIL_HOLIDAYS, FIRST_DAY, LAST_DAY, almanac, edition, next_civil_holiday, next_festival, term_dates, until_rotation, verse_index
-    assert len(ART)==36+len(CIVIL_HOLIDAYS) and all(len(set(art.verses))==4 for art in ART.values())
+    assert all(len(set(art.verses))==4 for art in ART.values())
     assert len({line for art in ART.values() for line in art.verses if line})==4*len(ART)
     from almanac_verses import VERSES
     from calendar_details import LUNAR, SOLAR, WEEKDAY_FESTIVALS
     from calendar_almanac import JANUARY_ORDER
     names=set(JANUARY_ORDER)|set(LUNAR.values())|{'除夕'}|set(SOLAR.values())|{row[-1] for row in WEEKDAY_FESTIVALS}
-    assert set(VERSES)==names and all(len(v)==4 for v in VERSES.values())
+    assert set(ART)==set(VERSES)==names and all(len(v)==4 for v in VERSES.values())
+    assert len({art.key for art in ART.values()})==len(names)
+    assert set(CIVIL_HOLIDAYS)==set(SOLAR)
+    assert len({art.paper for art in ART.values()})==len(names)
     assert len({line for lines in VERSES.values() for line in lines})==4*len(names)
     periods=[datetime(2026,11,19,8,m) for m in (0,10,20,30,40)]
     assert [edition(t) for t in periods]==[0,1,0,1,0] and [verse_index(t) for t in periods]==[0,1,2,3,0]
@@ -25,7 +28,9 @@ def dates_and_assets():
     winter=almanac(date(2026,11,7))
     for i in range(15):
         model=almanac(winter.day+timedelta(days=i))
-        assert (model.term,model.card().key,model.next_term,model.days_left)==('立冬',winter.card().key,'小雪',15-i)
+        assert (model.term,model.next_term,model.days_left)==('立冬','小雪',15-i)
+        # 寒衣节 used to share 立冬's painting. It now has its own illustration.
+        assert model.card()==(ART['寒衣节'] if i==2 else winter.card())
         assert model.term_today==(i==0)
     assert almanac(date(2026,11,19)).lunar=='十月十一'
     snow=almanac(date(2026,11,22))
@@ -106,7 +111,9 @@ def render(dock, cfg, output):
         with patch.dict(dock.cfg,resource_almanac_countdown=False):
             assert '发薪日18天' not in almanac_badge_lines(dock.cfg,now)
     folder=Path(output);folder.mkdir(parents=True,exist_ok=True)
-    # Compare the same edition and glyph-free pixels on paper, berries and leaves.
+    from clock_legibility import contrast
+    from PyQt5.QtGui import QColor
+    # Compare the same edition and glyph-free pixels in both brightness modes.
     faces=[]
     for mode in ('light','dark'):
         image=QImage(421,237,QImage.Format_ARGB32_Premultiplied);image.fill(Qt.transparent)
@@ -115,7 +122,8 @@ def render(dock, cfg, output):
             ink=draw_clock(painter,QRectF(0,0,421,237),dock,dict(cfg,content_mode=mode,
                 _now=datetime(2026,12,2,12,0),_almanac_controls='calendar'),'almanac')
         finally:painter.end()
-        assert ink in ('#252f29','#202923') and image.save(str(folder/f'almanac-december-{mode}.png'))
+        assert contrast(QColor(ink),image.pixelColor(12,43))>=4.5
+        assert image.save(str(folder/f'almanac-december-{mode}.png'))
         faces.append(image)
     for x in (10,170,290,330,380):
         for y in (40,81,123,190):

@@ -3,7 +3,8 @@ from PyQt5.QtCore import QPointF, QRectF, Qt
 from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import QWidget
 
-from resource_compact import ring, text
+from resource_compact import ring
+from capsule_visuals import accent, text
 from resource_options import page_columns
 from resource_status import BATTERY_WARNING_LEVEL, band_ink, connection_labels, low_battery_ink
 
@@ -80,7 +81,7 @@ class SystemReadout(QWidget):
         tight=paired and battery_width<86
         p=QPainter(self);p.setRenderHints(QPainter.Antialiasing|QPainter.TextAntialiasing)
         ink=battery_ink(level,state,c['light'],c['muted'])
-        track=QColor(c['muted']);track.setAlpha(65 if c['light'] else 84)
+        track=QColor(c['muted']);track.setAlpha(39 if c['light'] else 56)
         circle=QRectF(1,2,22,22) if tight else QRectF(2,5,26,26)
         ring(p,circle,level,ink,track)
         if level==0:ring(p,circle,None,ink,ink)
@@ -94,7 +95,7 @@ class SystemReadout(QWidget):
         for i,(label,value) in enumerate((('音量',volume_text),('亮度','—' if brightness is None else f'{brightness:.0f}%'))):
             top=(3 if paired else 35)+16*i
             level=brightness if i else volume[0] if volume and not volume[1] else None
-            ring(p,QRectF(split,top+2,10,10),level,c['muted'],track)
+            ring(p,QRectF(split,top+2,10,10),level,accent(c['light']),track,stroke=2)
             label_x=split+(13 if tight else 16)
             label_width=20 if tight else 24
             value_x=label_x+label_width+2

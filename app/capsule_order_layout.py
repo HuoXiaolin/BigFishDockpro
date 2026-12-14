@@ -6,7 +6,8 @@ from PyQt5.QtCore import QRectF, Qt
 
 from capsule_order import ZONES, badge_key, clock_turn, device_key, display_order, item_zones
 from capsule_scale import content_scale, content_size, window_rect
-from resource_options import COMPACT_CLOCK_FORMATS, RUNNER_SLOT, ball_diameter, compact_tile_height, component_location
+from resource_options import (COMPACT_CLOCK_FORMATS, COMPACT_GAP as GAP,
+                              RUNNER_SLOT, ball_diameter, compact_tile_height, component_location)
 
 
 class Slot(NamedTuple):
@@ -22,9 +23,6 @@ class Placed(NamedTuple):
     x: float
     width: int
     data: tuple
-
-
-GAP = 3
 
 
 class PageGroup(NamedTuple):
@@ -164,11 +162,12 @@ def zone_pages(ordered, zones, capacity, urgent):
 def make_plan(window, limit, height=None, *, scale=None):
     from compact_clock import capsule_clock_width, capsule_headers
     from resource_compact import (MAIL_STEP, almanac_badge_lines, badge_slots, cell_gap, cell_width, compact_badges, compact_face_width,
-                                  grouped_values, info_width, status_values)
+                                  compact_margin, grouped_values, info_width, status_values)
     cfg = window.service.cfg
     height = content_size(window).height() if height is None else height
     side = compact_tile_height(cfg,height)
-    inner = max(1,limit-16)
+    margin = compact_margin(cfg,scale if scale is not None else content_scale(window))
+    inner = max(1,limit-2*margin)
     dense = cfg['resource_compact_density']=='dense' or limit<420 or window.height()<38
     items = {}
     component_counts = {}
@@ -186,13 +185,16 @@ def make_plan(window, limit, height=None, *, scale=None):
         else:
             items[key] = Slot(key,'value',max(row_widths),tuple(rows),row_widths)
     for row in status_values(window.service):
-        items[row[0]] = Slot(row[0],'status',side+3,row)
+        items[row[0]] = Slot(row[0],'status',side,row)
     if cfg['resource_face']:
         items['face'] = Slot('face','face',compact_face_width(cfg,window.height(),scale))
     if cfg['resource_mail'] and cfg['resource_mail_icon']:
         items['mail'] = Slot('mail','mail',MAIL_STEP)
     if cfg['resource_runner_enabled']:
-        items['runner'] = Slot('runner','runner',RUNNER_SLOT)
+        # Face animation invalidates 3 extra pixels on either side. A runner
+        # can land on either side of it when the row pages or is reordered.
+        guard = max(0, 3-GAP) if 'face' in items else 0
+        items['runner'] = Slot('runner','runner',RUNNER_SLOT+2*guard)
     if cfg['resource_clock']:
         formats = COMPACT_CLOCK_FORMATS[cfg['resource_clock_format']][1]
         items['clock'] = Slot('clock','clock',capsule_clock_width(cfg, formats, height),formats)
@@ -241,7 +243,7 @@ def make_plan(window, limit, height=None, *, scale=None):
                 clock_stride = group.stride(slot.key)
                 period = lcm(period, len(capsule_headers(cfg, slot.data)) * clock_stride)
         periods[zone] = period
-    layout = dict(width=max(1,min(limit,max(96,16+natural))), dense=dense, pages=range(len(bands)*lcm(*periods.values())),
+    layout = dict(width=max(1,min(limit,max(96,2*margin+natural))), margin=margin, dense=dense, pages=range(len(bands)*lcm(*periods.values())),
                   groups=groups, zones=zones, zone_widths=widths, clock_stride=clock_stride, clock_zone=zones['clock'],
                   bands=bands, zone_periods=periods, growth_targets=growth_targets,
                   resources_page=window.component_pages['resources'],reading_gap=cell_gap(dense),
@@ -306,13 +308,13 @@ def positions(layout,turns,width):
                     size=min(size,slot.page_widths[page])
             slots.append(Placed(slot,0,size,data))
     if layout.get('growth_targets'):
-        slots=grow_slots(slots,layout['zones'],layout['growth_targets'],width-16)
+        slots=grow_slots(slots,layout['zones'],layout['growth_targets'],width-2*layout['margin'])
     for i,p in enumerate(slots):
         if p.slot.kind=='badge':
             slots[i]=p._replace(data=(p.data[0],p.data[1],p.width,p.data[3]))
         elif p.slot.kind=='readings':
             slots[i]=p._replace(data=reading_page(p.data,p.width,layout['reading_gap'],layout['resources_page']))
-    return align_slots(slots,layout['zones'],width,8,GAP)
+    return align_slots(slots,layout['zones'],width,layout['margin'],GAP)
 
 
 def paint_item(window,p,placed,mid,dense,overlays,clip,clock_turn=0):
@@ -391,12 +393,12 @@ def ball_layout(window,limit,height=None,*,scale=None):
         if index and not timer:continue
         key = badge_key(kind,True)
         chip = badge_slots(window,[(kind,label)],max(25,limit),limit)[0][0]
-        items[key] = Slot(key,'badge',chip[2]+3 if timer else 25,chip)
+        items[key] = Slot(key,'badge',chip[2]+GAP if timer else 25,chip)
     indicators = window.service.indicators
     if indicators:
         for cell in indicators.cells(4096,height):
             key = device_key(cell[0])
-            items[key] = Slot(key,'device',cell[2]+3,cell)
+            items[key] = Slot(key,'device',cell[2]+GAP,cell)
     order = display_order(cfg)
     keys = [key for key in order if key in items]
     zones=item_zones(cfg,order)
@@ -420,10 +422,7 @@ def ball_slots(window,limit,height=None):
 
 
 def paint_ball(window,p):
-    from PyQt5.QtCore import QPointF
-    from PyQt5.QtGui import QColor,QPen
-    from resource_charts import metric_colors
-    from resource_compact import compact_face_width,paint_quota_ring
+    from resource_compact import compact_face_width,paint_ball_meter,paint_ball_quota
     size = content_size(window)
     scale = content_scale(window)
     positions = ball_slots(window,size.width())
@@ -437,18 +436,14 @@ def paint_ball(window,p):
                 height=min(window.height(),window.width(),ball_diameter(window.service.cfg))
                 window.liquid.paint_face(p,rect.center(),compact_face_width(window.service.cfg,height))
             else:
-                center=rect.center()
-                p.setPen(QPen(QColor(metric_colors(window.service)['cpu']),2,Qt.SolidLine,Qt.RoundCap))
-                for i,h in enumerate((7,14,10)):
-                    start=QPointF(center.x()-5+5*i,mid+6)
-                    p.drawLine(start,start-QPointF(0,h))
+                paint_ball_meter(window,p,rect)
         elif slot.kind=='quota':
             side=min(34,min(rect.width(),rect.height())-2/scale)
             ring=QRectF(0,0,side,side);ring.moveCenter(rect.center())
-            paint_quota_ring(p,ring,data[0],window.colors['light'])
+            paint_ball_quota(window,p,ring,data[0])
             window.compact_ai_hits.append((window_rect(window,ring),data[0]))
         elif slot.kind in ('badge','device'):
-            paint_item(window,p,placed._replace(x=x+1,width=width-3),mid,True,None,rect)
+            paint_item(window,p,placed._replace(x=x+GAP/2,width=width-GAP),mid,True,None,rect)
         else:
             paint_item(window,p,placed,mid,True,None,rect)
     runner=window.service.runners.get('capsule')

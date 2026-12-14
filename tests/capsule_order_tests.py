@@ -92,7 +92,7 @@ def check_clocks(api, runtime, app, output, checks):
             assert caption.weight()==primary.weight()==QFont.Bold
             needed=max([QFontMetricsF(caption).horizontalAdvance(s) for s in upper]+
                        [QFontMetricsF(primary).horizontalAdvance('88:88:88')])
-            inset = 6 if is_dock else 2
+            inset = 6 if is_dock else 1
             assert 2*inset<=width-needed<2*inset+1
             image=QImage(width,height,QImage.Format_ARGB32_Premultiplied)
             image.fill(Qt.transparent)
@@ -149,7 +149,7 @@ def check_clocks(api, runtime, app, output, checks):
             assert rect.center().y()==window.height()/2
             assert frame.save(str(output/f'compact-clock-tile-{wanted}.png'))
     assert runtime.resources.set_options(resource_clock_format=fmt)
-    checks.append('Dock clock has 6px side insets and the capsule clock 2px. Date and time both use bold text on both surfaces. The centered capsule text has a 2px optical overshoot when it fits, including weekday, lunar date, holidays and ticking seconds.')
+    checks.append('Dock clock has 6px side insets and the capsule clock 1px. Date and time both use bold text on both surfaces. The centered capsule text has a 2px optical overshoot when it fits, including weekday, lunar date, holidays and ticking seconds.')
 
 
 def readout_frames(window):
@@ -240,7 +240,10 @@ def check_resource_heights(window,output,checks):
                 for _ in readout_frames(window):
                     window.grab()
                     current=plan(window,96)
-                    if current['clock']:assert 20<=current['clock_width']<=80
+                    if current['clock']:
+                        clock=current['positions']['clock']
+                        assert 20<=current['clock_width']<=window.width()-2*current['margin']
+                        assert current['margin']<=clock.x and clock.x+clock.width<=window.width()-current['margin']
                     seen.update(current['positions'])
                 assert {'resources','clock','traffic'}<=seen
                 assert cell_width(('cpu','CPU','9%',''),True,window)==cell_width(('cpu','CPU','100%',''),True,window)
@@ -282,7 +285,7 @@ def check_paging(window, app, checks):
             for i in range(len(first['pages'])):
                 slots=plan(window,200)['positions']
                 assert all(slots[key]==item for key,item in stationary.items())
-                assert all(a.x+a.width+3<=b.x for a,b in zip(slots.values(),list(slots.values())[1:]))
+                assert all(a.x+a.width+1<=b.x for a,b in zip(slots.values(),list(slots.values())[1:]))
                 seen.update(slots)
                 if 'weather' in slots:temperatures.add(slots['weather'].data[2])
                 wheel(-120)
@@ -531,7 +534,12 @@ def run(api,runtime,app,output,checks):
             slots=layout['positions']
             assert list(slots)==expected,(list(slots),expected)
             assert all(a.x+a.width<=b.x for a,b in zip(slots.values(),list(slots.values())[1:]))
-            assert slots['device_caps_lock'].x==8 and slots['face'].x+slots['face'].width==window.width()-8
+            assert slots['device_caps_lock'].x==6 and slots['face'].x+slots['face'].width==window.width()-6
+            assert slots['clock'].x - slots['device_caps_lock'].x - slots['device_caps_lock'].width == 1
+            with patch.dict(cfg, resource_halo=False):
+                plain=plan(window,window.width())['positions']
+                assert plain['device_caps_lock'].x==3 and plain['face'].x+plain['face'].width==window.width()-3
+                assert plain['face'].width==slots['face'].width and plain['clock'].width==slots['clock'].width
             assert abs(slots['volume'].x+slots['runner'].x+slots['runner'].width-window.width())<=1
             assert slots['clock'].x < slots['resources'].x and slots['volume'].slot.kind=='device'
             assert window.status_bounds['mail'].center().x()>capsule_rect(window).right()

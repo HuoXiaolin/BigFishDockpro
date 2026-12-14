@@ -160,7 +160,7 @@ def check_file_pins(api, root, output, checks):
                 assert importer.apply_items(combine(individual, 1, 0))
                 assert any(c.args[0]['path'] == str(photo) and c.args[1] == 32 for c in art.call_args_list)
             popup = show_folder(dock, cfg['items'][0], api.save_config)
-            tile = next(tile for tile in popup.filtered_tiles if tile.child['path'] == str(photo))
+            tile = next(tile for tile in popup.folder_tiles if tile.child['path'] == str(photo))
             px = tile.iconSize().width() * 2
             assert tile.icon().pixmap(px, px).toImage() == file_item_pixmap(dock.icons, str(photo), px).toImage()
             popup.close()

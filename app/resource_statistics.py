@@ -4,7 +4,7 @@ from PyQt5.QtCore import QEvent,Qt,QRect,QRectF,QPointF,QSignalBlocker
 from PyQt5.QtGui import QColor,QFont,QFontMetrics,QPainter,QPen
 from PyQt5.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QBoxLayout,QToolButton,QLabel,QSizePolicy,QToolTip
 from ui_style import ModernComboBox
-from resource_compact import text
+from capsule_visuals import text, bar_brush
 from resource_charts import sync_note_controls
 from resource_options import page_columns
 from resource_pages import CapsuleScrollArea,token_text,cost_text,cost_note,cost_label,reset_text
@@ -16,7 +16,7 @@ import reset_credits
 import subscription_period
 from card_design import blend,paint_capsule_card
 
-COLORS=('#13a58b','#428fe2','#b28a49','#897fb6','#d57480','#59a9b5','#8a9d71')
+COLORS=('#377be4','#08a58f','#e49132','#8864dc','#dc527c','#2a9fc8','#94ae4b')
 
 
 class SubscriptionButton(QToolButton):
@@ -206,7 +206,7 @@ class QuotaOverview(QWidget):
     def paint_card(self, p, colors, row, rect, columns, metric_height, footer_y):
         quotas = row.get('quotas', [])
         amounts=bool(quotas) and all(amount_text(q) is not None for q in quotas)
-        surface(p, rect, self.view.owner, 'mint' if amounts else 'sky', base=colors['field'])
+        surface(p, rect, self.view.owner, 'mint' if amounts else 'lavender')
         left = self.inset
         right = rect.width() - left
         width = max(0, right - left)
@@ -346,10 +346,11 @@ class UsageSummary(QWidget):
                 ('调用记录',number(total['records']),'按来源计量记录'),
                 (cost_label(total),cost_text(total),cost_note(total)),
                 ('缓存命中',f"{total['cacheRate']:.0f}%" if total['cacheRate'] is not None else '—','占输入 Token')]
-        cost_ink=('#0a6f61' if c['light'] else '#70e2cc') if hasattr(self.view.owner,'background') else COLORS[0]
+        values=(('#104bad','#5436a3','#006353','#12556d') if c['light']
+                else ('#80d9ff','#e0c2ff','#64f2cc','#88eafa'))
         for i,(label,value,note) in enumerate(fields):
             x=(i%self.columns)*w+10;y=(i//self.columns)*self.row_height
-            ink=cost_ink if i==2 else c['ink']
+            ink=values[i] if data['available'] else c['muted']
             value=value if data['available'] else '—'
             rule=QColor(c['muted']);rule.setAlpha(35)
             p.setPen(QPen(rule,1))
@@ -395,29 +396,32 @@ class UsageCharts(QWidget):
         value=cost_text(total,currency=False) if data['available'] else '—'
         text(p,QRectF(30+shift,49,66,23),value,c['ink'],12 if len(value)<8 else 10,True,Qt.AlignCenter)
         if value not in ('未定价','—'):
-            text(p,QRectF(30+shift,71,66,16),'USD',c['muted'],8,False,Qt.AlignCenter)
+            text(p,QRectF(30+shift,71,66,16),'USD',c['muted'],10,False,Qt.AlignCenter)
         label=groups[0][1]['name'] if len(groups)==1 else f'{len(groups)} 个来源' if groups else '暂无费用记录'
         text(p,QRectF(10+shift,108,110,17),label,c['muted'],9,False,Qt.AlignCenter)
         x=44. if narrow else 164.;w=max(40,self.width()-x-16);plot=QRectF(x,34+offset,w,62);series=data['series'];max_value=max((s.get(metric) or 0 for _,s in series),default=0)
         ceiling=(max_value or 1) if metric=='cost' else max(1,max_value)
-        grid=QColor(c['muted']);grid.setAlpha(45)
+        grid=QColor(c['muted']);grid.setAlpha(34)
         title_x=12 if narrow else 132
         text(p,QRectF(title_x,7+offset,self.width()-title_x-12,18),{'cost':'费用趋势 · USD','tokens':'Token 趋势','records':'调用记录趋势'}[metric],c['ink'],10,True)
         for ratio in (0,.5,1):
-            y=plot.bottom()-plot.height()*ratio;p.setPen(QPen(grid,.7,Qt.DotLine));p.drawLine(QPointF(plot.x(),y),QPointF(plot.right(),y))
+            y=plot.bottom()-plot.height()*ratio;p.setPen(QPen(grid,.8));p.drawLine(QPointF(plot.x(),y),QPointF(plot.right(),y))
             value=ceiling*ratio
             label=cost_text({'cost':value},currency=False).rstrip('0').rstrip('.') if metric=='cost' and value else token_text(round(value))
-            text(p,QRectF(x-45,y-7,39,15),label,c['muted'],8,False,Qt.AlignRight)
+            text(p,QRectF(x-45,y-7,39,15),label,c['muted'],10,False,Qt.AlignRight)
         self.bars=[]
         if series and data['available']:
-            step=w/len(series);bar_width=min(12,max(2,step-3));p.setPen(Qt.NoPen)
+            step=w/len(series);bar_width=min(16,step*.72);p.setPen(Qt.NoPen)
             for i,(day,summary) in enumerate(series):
                 v=summary.get(metric);height=0 if v is None else plot.height()*v/ceiling
                 box=QRectF(x+i*step+(step-bar_width)/2,plot.bottom()-max(1,height),bar_width,max(1,height));self.bars.append((box,day,v))
-                p.setBrush(QColor(COLORS[1] if i==self.hover else COLORS[0]));p.drawRoundedRect(box,1,1)
+                if height>0:
+                    radius=min(3,height/2,bar_width/2)
+                    p.setBrush(bar_brush(box,COLORS[1] if i==self.hover else COLORS[0]))
+                    p.drawRoundedRect(box,radius,radius)
             for index,align in ((0,Qt.AlignLeft),(len(series)-1,Qt.AlignRight)):
                 date=series[index][0];label=date[11:]+':00' if len(date)>10 else date[5:]
-                text(p,QRectF(x,99+offset,w,14),label,c['muted'],8,False,align)
+                text(p,QRectF(x,99+offset,w,14),label,c['muted'],10,False,align)
         else:text(p,plot,'暂无用量记录',c['muted'],11,False,Qt.AlignCenter)
         if 0<=self.hover<len(self.bars):
             _,day,value=self.bars[self.hover]
@@ -626,6 +630,7 @@ class StatisticsView(QWidget):
         self.mode_box = QBoxLayout(QBoxLayout.LeftToRight)
         self.mode_box.setSpacing(3)
         self.trend_title = QLabel('用量趋势')
+        self.trend_title.setObjectName('RankTitle')
         self.mode_box.addWidget(self.trend_title, 1)
         mode_row = QWidget()
         modes = QHBoxLayout(mode_row)

@@ -1,12 +1,12 @@
 """Native app-styled traffic, AI usage and music views."""
 from datetime import datetime
 from PyQt5.QtCore import Qt,QDate,QRectF,QPointF,QSize
-from PyQt5.QtGui import QColor,QPainter,QPainterPath,QPen,QFont,QFontMetrics,QPalette
+from PyQt5.QtGui import QBrush,QColor,QLinearGradient,QPainter,QPainterPath,QPen,QFont,QFontMetrics,QPalette
 from PyQt5.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QToolButton,QSlider,
     QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QDateEdit,QDialog,QScrollArea,QFrame,QSizePolicy,QMessageBox,QLayout)
 from ui_style import ModernComboBox,SettingsHeader,button,exec_dialog
 from resource_traffic import amount,totals
-from resource_compact import text
+from capsule_visuals import accent, bar_brush, text, ui_font
 from card_design import paint_capsule_card
 from resource_charts import DashboardCard,rate,sync_card_controls,sync_note_controls
 from resource_options import page_columns
@@ -311,13 +311,11 @@ class TrafficReadout(QWidget):
         self.update()
 
     def layout_period(self,x,y,width,title,total,details,total_size,paired):
-        def metrics(size,bold):
-            font=QFont(self.font());font.setPixelSize(size)
-            font.setWeight(QFont.DemiBold if bold else QFont.Normal)
-            return QFontMetrics(font)
+        def metrics(size,bold,numeric=False):
+            return QFontMetrics(ui_font(size,QFont.DemiBold if bold else QFont.Normal,numeric))
 
-        heading=metrics(12,True);number=metrics(total_size,True)
-        direction=metrics(11,False);detail=metrics(11,True)
+        heading=metrics(12,True);number=metrics(total_size,True,True)
+        direction=metrics(11,False);detail=metrics(11,True,True)
         title_h=max(18,heading.height()+2);total_h=max(26,number.height()+2)
         row_h=max(17,direction.height()+2,detail.height()+2)
         heading_block=title_h+3+total_h;detail_block=2*row_h+3
@@ -355,9 +353,23 @@ class TrafficReadout(QWidget):
         c=self.owner.colors
         if not c:return
         p=QPainter(self);p.setRenderHints(QPainter.Antialiasing|QPainter.TextAntialiasing)
-        for card,tint,lines in self.cards:
+        data=self.owner.service.latest.get('traffic') or {}
+        down,up=('#124fb5','#006156') if c['light'] else ('#8ad8ff','#71faca')
+        for (key,_,_),(card,tint,lines) in zip(self.periods,self.cards):
             paint_capsule_card(p,card,c,tint,self.owner.background)
-            for area,label,ink,size,bold in lines:text(p,area,label,c[ink],size,bold)
+            for i,(area,label,ink,size,bold) in enumerate(lines):
+                color=up if i==2 else down if i==4 else c[ink]
+                text(p,area,label,color,size,bold)
+            values=data.get(key)
+            if values and sum(values)>0:
+                # The labels and bar share their ordering: upload, download.
+                width=card.width()-28
+                split=width*values[1]/sum(values)
+                for x,span,color in ((0,split,up),(split,width-split,down)):
+                    if span<=0:continue
+                    bar=QRectF(card.x()+14+x,card.bottom()-9,span,3)
+                    p.setPen(Qt.NoPen);p.setBrush(bar_brush(bar,color))
+                    p.drawRoundedRect(bar,min(1.5,span/2),1.5)
 
 
 def reset_text(value, *, compact=False):
@@ -504,7 +516,7 @@ class TransportButton(QToolButton):
         if not c:return
         p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
         if self.underMouse() or self.hasFocus() or self.op=='PlayPause':
-            fill=c['ink'] if self.op=='PlayPause' and self.isEnabled() else c['hover']
+            fill=accent(c['light']) if self.op=='PlayPause' and self.isEnabled() else c['hover']
             p.setPen(QPen(QColor(c['muted']),1) if self.hasFocus() else Qt.NoPen)
             p.setBrush(QColor(fill));p.drawEllipse(QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5))
         p.translate(self.width()/2,self.height()/2);p.scale(.8,.8);ink=QColor(c['ink'] if self.op in ('PlayPause','Previous','Next') or self.active else c['muted'])
@@ -545,14 +557,17 @@ class CoverArt(QWidget):
         if bridge and not bridge.cover.isNull():
             pix=bridge.cover;side=min(pix.width(),pix.height());p.drawPixmap(r,pix,QRectF((pix.width()-side)/2,(pix.height()-side)/2,side,side))
         else:
-            p.fillRect(r,QColor(c['hover']));p.setPen(QPen(QColor(c['muted']),1.5));p.setBrush(Qt.NoBrush)
-            disc=QColor('#574d69' if c['light'] else '#bcb0cc')
+            sleeve=QLinearGradient(r.topLeft(),r.bottomRight())
+            sleeve.setColorAt(0,QColor('#4f5df7'));sleeve.setColorAt(.58,QColor('#ab4adb'))
+            sleeve.setColorAt(1,QColor('#ff9888'))
+            p.fillRect(r,sleeve)
+            disc=QColor('#251b54')
             p.setBrush(disc);p.setPen(Qt.NoPen);p.drawEllipse(r.center(),r.width()*.38,r.height()*.38)
-            groove=QColor('#e3d9ed' if c['light'] else '#4b4156');groove.setAlpha(112)
+            groove=QColor(186,169,255,145)
             p.setBrush(Qt.NoBrush);p.setPen(QPen(groove,.8))
             for scale in (.25,.31):
                 p.drawEllipse(r.center(),r.width()*scale,r.height()*scale)
-            p.setBrush(QColor(c['field']));p.setPen(Qt.NoPen);p.drawEllipse(r.center(),r.width()*.11,r.height()*.11)
+            p.setBrush(QColor('#ffaf82'));p.setPen(Qt.NoPen);p.drawEllipse(r.center(),r.width()*.11,r.height()*.11)
             p.setBrush(disc);p.drawEllipse(r.center(),1.4,1.4)
 
 
@@ -565,12 +580,18 @@ class AudioMeter(QWidget):
         bridge=self.view.owner.service.deck;active=bridge and (bridge.media.get('track') or {}).get('state')=='Playing'
         levels=bridge.levels if active else [0]*8;p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
         if not levels:return
-        count=max(8,min(28,self.width()//5));step=self.width()/count
+        count=max(8,min(80,self.width()//5));step=self.width()/count
+        wave=QLinearGradient(0,0,self.width(),0)
+        hues=('#1651c9','#6622c8','#aa197f') if c['light'] else ('#74dfff','#c5a4ff','#ffacd7')
+        for stop,rgb in zip((0,.5,1),hues):wave.setColorAt(stop,QColor(rgb))
+        idle=QColor(c['muted']);idle.setAlpha(85)
+        playing_pen=QPen(QBrush(wave),2,Qt.SolidLine,Qt.RoundCap)
+        idle_pen=QPen(idle,2,Qt.SolidLine,Qt.RoundCap)
         for i in range(count):
-            level=levels[min(len(levels)-1,i*len(levels)//count)]
-            color=QColor('#1b8b7e' if c['light'] else '#79d9ca') if level>.02 else QColor(c['muted'])
-            if level<=.02:color.setAlpha(65)
-            p.setPen(QPen(color,2,Qt.SolidLine,Qt.RoundCap))
+            position=i*(len(levels)-1)/(count-1)
+            a=int(position);b=min(a+1,len(levels)-1)
+            level=levels[a]+(levels[b]-levels[a])*(position-a)
+            p.setPen(playing_pen if level>.02 else idle_pen)
             height=2+level*11;x=(i+.5)*step
             p.drawLine(QPointF(x,8-height/2),QPointF(x,8+height/2))
 
@@ -587,12 +608,11 @@ class MediaLabel(QLabel):
 
     def fit_text(self, size):
         self.pixel_size = size
-        font = self.font()
-        font.setPixelSize(size)
-        font.setWeight(QFont.DemiBold if self.bold else QFont.Normal)
+        font = ui_font(size,QFont.DemiBold if self.bold else QFont.Normal)
         self.setFixedHeight(self.lines * QFontMetrics(font).height())
     def paintEvent(self,event):
-        p=QPainter(self);font=self.font();font.setPixelSize(self.pixel_size);font.setWeight(QFont.DemiBold if self.bold else QFont.Normal)
+        p=QPainter(self);p.setRenderHint(QPainter.TextAntialiasing)
+        font=ui_font(self.pixel_size,QFont.DemiBold if self.bold else QFont.Normal)
         role='ink' if self.bold else 'muted'
         color=QColor(self.owner.colors[role]) if self.owner else self.palette().windowText().color()
         p.setFont(font);p.setPen(color)
@@ -626,7 +646,7 @@ class MusicView(CapsuleScrollArea):
         self.sources.activated.connect(lambda:self.send(op='select',id=self.sources.currentData() or ''))
         self.pin.clicked.connect(lambda on:self.send(op='pin',on=on))
         content=self.content_layout=QHBoxLayout();content.setSpacing(12);self.cover=CoverArt(self);content.addWidget(self.cover,0,Qt.AlignTop)
-        texts=QVBoxLayout();self.title=MediaLabel(2,13,True,owner=window);self.artist=MediaLabel(1,10,owner=window);self.lyric=MediaLabel(1,11,owner=window)
+        texts=QVBoxLayout();self.title=MediaLabel(2,13,True,owner=window);self.artist=MediaLabel(1,11,owner=window);self.lyric=MediaLabel(1,12,owner=window)
         texts.setSpacing(1);texts.setContentsMargins(0,1,0,0)
         for label in (self.title,self.artist,self.lyric):label.setTextFormat(Qt.PlainText);label.setWordWrap(True);label.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         texts.addWidget(self.title);texts.addWidget(self.artist)
@@ -653,8 +673,13 @@ class MusicView(CapsuleScrollArea):
         self.fit_title()
     def fit_title(self):
         size=12 if self.width()<350 else 15
-        font=QFont(self.title.font());font.setPixelSize(size);font.setWeight(QFont.DemiBold)
+        font=ui_font(size,QFont.DemiBold)
         available=max(1,self.viewport().width()-self.cover.width()-self.content_layout.spacing()-24)
+        # Tall CJK fonts need more leading. Keep two full lines within the cover row.
+        while size>11 and QFontMetrics(font).horizontalAdvance(self.title.text())>available and QFontMetrics(font).height()>20:
+            size-=1
+            font=ui_font(size,QFont.DemiBold)
+        self.title.setFont(font)
         self.title.lines=1 if QFontMetrics(font).horizontalAdvance(self.title.text())<=available else 2
         self.title.fit_text(size)
     def send(self,**data):

@@ -1718,9 +1718,6 @@ class Dock(QWidget):
         index = self._hit(pos)
         if self.drag_idx < 0 or index < 0 or index == self.drag_idx or self.items[self.drag_idx].get('folder'):
             return -1
-        from dock_folders import CAPACITY
-        if len(self.items[index].get('folder', [])) >= CAPACITY:
-            return -1
         center, width = self.rects[index][:2]
         return index if abs(pos.x() - center) <= width * 0.28 else -1
 
@@ -2114,7 +2111,7 @@ class Dock(QWidget):
             if reflected is not None:rect.setHeight(rect.height()*(1+it['_reflection_ratio']))
             if pm is None:
                 pass
-            elif c.get("tile") and '_circle_icon' not in it:
+            elif c.get("tile") and '_circle_icon' not in it and 'folder' not in it:
                 # 雾透模式：图标坐在一块白色圆角底板上（iOS 那种观感）
                 tile_r = dw * float(c.get("tile_radius", 0.30))
                 tile = QRectF(rect)

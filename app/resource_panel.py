@@ -4,7 +4,7 @@ from html import escape
 from math import ceil
 import time
 from PyQt5.QtCore import Qt,QDateTime,QTime,QEvent,QRect,QRectF,QPoint,QPointF,QSize,QTimer
-from PyQt5.QtGui import QColor,QPainter,QPainterPath,QPen,QFont,QFontMetrics,QCursor,QPixmap,QPalette,QRegion
+from PyQt5.QtGui import QColor,QPainter,QPainterPath,QLinearGradient,QPen,QFont,QFontMetrics,QCursor,QPixmap,QPalette,QRegion
 from PyQt5.QtWidgets import (QWidget,QLabel,QToolButton,QFrame,QScrollArea,
     QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QLayout,QApplication,QSizePolicy,QToolTip)
 from ui_style import AlignedMenu
@@ -17,6 +17,8 @@ from resource_labels import readout_label
 
 from resource_charts import DashboardCard,MetricDisplay,SensorColumns,rate,metric_colors,sync_card_controls
 from capsule_glass import CapsuleGlass
+from liquid_glass import GLASS_MATERIALS
+from capsule_visuals import accent, ui_family, ui_font
 from capsule_scale import content_scale, content_size, window_rect
 from capsule_order import PageTurns, ZONES, automatic_step
 from resource_options import RESOURCE_READINGS, ZONE_ROTATION_KEYS, almanac_categories
@@ -125,7 +127,7 @@ class BatteryRows(QWidget):
         from resource_status import BATTERY_WARNING_LEVEL
         p=QPainter(self);p.setRenderHints(QPainter.Antialiasing|QPainter.TextAntialiasing)
         c=self.owner_window.colors
-        font=QFont(self.font());font.setPixelSize(10);p.setFont(font)
+        font=ui_font(11);p.setFont(font)
         if not self.legend:
             p.setPen(QColor(c['muted']));width=max(1,self.width())
             p.drawText(QRect(0,0,width,17),Qt.AlignVCenter,p.fontMetrics().elidedText(self.status,Qt.ElideRight,width))
@@ -220,22 +222,23 @@ class CapsuleTab(QToolButton):
         if not colors:return
         from compact_colors import widget_colors
         colors=widget_colors(self.owner,self)
-        painter=QPainter(self);painter.setRenderHint(QPainter.Antialiasing)
+        painter=QPainter(self)
+        painter.setRenderHints(QPainter.Antialiasing|QPainter.TextAntialiasing)
         selected=self.isChecked()
         scale=content_scale(self.owner)
-        if selected or self.underMouse() or self.hasFocus():
-            selected_alpha=92 if self.owner.background['material']=='clear' else 209 if colors['light'] else 231
-            fill=QColor('#ffffff' if colors['light'] else '#303439')
-            fill.setAlpha(selected_alpha if selected else 92 if colors['light'] else 102)
-            edge=QColor(colors['ink']);edge.setAlpha(160 if self.hasFocus() else 26)
-            painter.setPen(QPen(edge,scale) if selected or self.hasFocus() else Qt.NoPen)
-            painter.setBrush(fill)
-            inset=1.5*scale
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(inset,inset,-inset,-inset),7*scale,7*scale)
-        font=QFont(self.font());font.setPixelSize(round(11*scale));font.setWeight(QFont.DemiBold if selected else QFont.Medium)
-        painter.setFont(font)
-        painter.setPen(QColor(colors['ink'] if selected else colors['muted']))
-        painter.drawText(self.rect(),Qt.AlignCenter,self.text())
+        area=QRectF(self.rect())
+        ink=QColor(colors['ink'])
+        if not selected and not self.hasFocus():ink.setAlpha(255 if self.underMouse() else 211)
+        painter.setFont(ui_font(round(12*scale),QFont.DemiBold if selected else QFont.Normal))
+        painter.setPen(ink)
+        painter.drawText(area.adjusted(0,0,0,-scale),Qt.AlignCenter,self.text())
+        if selected or self.hasFocus() or self.underMouse():
+            # Leave the glass continuous across the header, even when tabs scroll.
+            half=(7 if selected else 5)*scale
+            if not selected:ink.setAlpha(174 if self.hasFocus() else 88)
+            y=area.bottom()-1.5*scale
+            painter.setPen(QPen(ink,1.8*scale if selected else 1.3*scale,Qt.SolidLine,Qt.RoundCap))
+            painter.drawLine(QPointF(area.center().x()-half,y),QPointF(area.center().x()+half,y))
 
 
 class ResourceContentHost(QWidget):
@@ -254,6 +257,7 @@ class ResourceContentHost(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.detail=QWidget(self)
+        self.detail.setFont(ui_font(12))
         layout=QVBoxLayout(self.detail)
         layout.setContentsMargins(12,0,12,10)
         layout.setSpacing(2)
@@ -273,10 +277,16 @@ class ResourceContentHost(QWidget):
         self.background=background(self.service.cfg)
         if self.dashboard is not None and previous!=self.background:self.dashboard.update()
         colors=palette_for(self.service,self.background,widget=self,component='resource',refresh=self.refresh_contrast)
+        if colors['light']:
+            colors.update(ink='#14243c', muted='#293f61', field='#ffffff', hover='#dfebfa')
+        else:
+            colors.update(ink='#f3f7ff', muted='#d1e5ff', field='#1d293c', hover='#314058')
+        colors['capsule_page']=True
         colors['card_alpha']=round(255*(100-self.service.cfg['resource_card_transparency'])/100)
         colors['badge_strength']=self.service.cfg['resource_badge_strength']
         if colors==self.colors:
             return False
+        style_changed = self.colors.get('light') != colors['light']
         self.colors=colors
         palette=self.palette()
         for role,key in ((QPalette.WindowText,'ink'),(QPalette.Text,'ink'),(QPalette.ButtonText,'ink'),
@@ -284,7 +294,10 @@ class ResourceContentHost(QWidget):
                          (QPalette.Highlight,'hover'),(QPalette.HighlightedText,'ink')):
             palette.setColor(role,QColor(colors[key]))
         self.setPalette(palette)
-        if getattr(self,'scaled_detail',None):self.detail.setPalette(palette)
+        if style_changed:self.init_style()
+        if getattr(self,'scaled_detail',None):
+            if style_changed:self.detail.setStyleSheet(self.styleSheet())
+            self.detail.setPalette(palette)
         if self.dashboard is not None:sync_card_controls(self.dashboard,colors)
         return True
 
@@ -303,25 +316,36 @@ class ResourceContentHost(QWidget):
 
     def init_style(self):
         from resource_pages import SCROLL_STYLE
-        self.setStyleSheet("""
-            QWidget{background:transparent;color:palette(window-text);font-family:"Microsoft YaHei UI","Segoe UI"}
-            QLabel{font-size:11px}
-            QLabel#RankTitle{font-size:12px;font-weight:600}
-            QLabel#RankMemory,QLabel#Subtle{color:palette(mid);font-size:10px}
-            QToolButton{border:1px solid transparent;border-radius:6px;padding:2px 5px;color:palette(mid);background:transparent;font-size:10px}
-            QToolButton:hover{background:rgba(123,145,161,46);color:palette(window-text)}
-            QToolButton:checked{background:rgba(123,145,161,69);border-color:rgba(123,145,161,105);color:palette(window-text)}
-            QToolButton:focus{border:1px solid palette(mid)}
-            QToolButton#RankSort{font-size:10px;padding:2px 5px}
+        # Keep the host on the application font used to measure the collapsed strip.
+        # Only expanded controls and explicitly painted dashboard text use the page face.
+        style = """
+            QWidget{background:transparent;color:palette(window-text)}
+            QLabel,QAbstractButton,QAbstractItemView,QComboBox,QLineEdit,QAbstractSpinBox,QHeaderView{font-family:"@family","Microsoft YaHei UI"}
+            QLabel{font-size:12px}
+            QLabel#RankTitle{font-size:13px;font-weight:600}
+            QLabel#RankMemory,QLabel#Subtle{color:palette(mid);font-size:11px}
+            QToolButton{border:1px solid transparent;border-radius:7px;padding:2px 5px;color:palette(mid);background:transparent;font-size:11px}
+            QToolButton:hover{background:rgba(90,137,205,32);color:palette(window-text)}
+            QToolButton:checked{background:rgba(65,133,235,38);color:palette(link);font-weight:600}
+            QToolButton:pressed{background:rgba(65,133,235,58)}
+            QToolButton:focus{border:1px solid palette(link)}
+            QToolButton:disabled{color:rgba(116,137,158,170)}
+            QToolButton#RankSort{font-size:11px;padding:1px 6px}
             QScrollArea{border:0}
             QTableWidget{background:transparent;border:0;selection-background-color:palette(button);font-size:12px}
             QHeaderView::section{background:transparent;color:palette(mid);border:0;border-bottom:1px solid palette(button);padding:4px;font-size:11px}
             QTableCornerButton::section{background:palette(button);border:0}
             QDateEdit{background:palette(button);color:palette(window-text);border:0;border-radius:5px;padding:4px}
             QSlider::groove:horizontal{background:palette(button);height:4px;border:0;border-radius:2px}
-            QSlider::sub-page:horizontal{background:palette(mid);border-radius:2px}
-            QSlider::handle:horizontal{background:palette(window-text);width:12px;margin:-4px 0;border-radius:6px}
-        """ + SCROLL_STYLE)
+            QSlider::sub-page:horizontal{background:palette(link);border-radius:2px}
+            QSlider::handle:horizontal{background:palette(link);width:12px;margin:-4px 0;border-radius:6px}
+        """
+        # A stylesheet referencing palette roles can retain a child widget's
+        # previous theme after reparenting into the scaled graphics view.
+        for role,key in (('window-text','ink'),('mid','muted'),('button','hover')):
+            if self.colors:style=style.replace('palette('+role+')',self.colors[key])
+        style=style.replace('palette(link)',accent(self.colors.get('light',True)))
+        self.setStyleSheet(style.replace('@family',ui_family()) + SCROLL_STYLE)
 
     def build_dashboard(self):
         page=QWidget();self.scroll.setWidget(page);body=QVBoxLayout(page);body.setContentsMargins(2,2,4,1);body.setSpacing(7);body.setSizeConstraint(QLayout.SetMinAndMaxSize);self.body=body;self.page=page
@@ -349,7 +373,7 @@ class ResourceContentHost(QWidget):
         self.rank_widget=QWidget()
         self.rank_widget.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Maximum)
         grid=QGridLayout(self.rank_widget);grid.setContentsMargins(0,0,0,0)
-        grid.setHorizontalSpacing(5);grid.setVerticalSpacing(3);grid.setColumnStretch(1,1)
+        grid.setHorizontalSpacing(7);grid.setVerticalSpacing(4);grid.setColumnStretch(1,1)
         self.rank_labels=[];self.rank_icons={};self.rank_frame=None;self.rank_style=None
         for i in range(5):
             mark=QLabel();mark.setFixedSize(15,15);mark.setAlignment(Qt.AlignCenter)
@@ -1399,7 +1423,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         for key in self.service.cfg['resource_component_order']:
             btn=self.page_buttons[key]
             if not self.page_enabled(key):continue
-            width=round(max(44,len(btn.text())*11+10)*scale)
+            width=round(max(44,len(btn.text())*12+10)*scale)
             btn.setGeometry(x,0,width,round(24*scale));x+=width+round(2*scale)
         cfg=self.service.cfg;self.header_face_width=round(30*cfg['resource_face_scale']/100) if cfg['resource_face'] else 0
         left=round((13+self.header_face_width if self.header_face_width else 35)*scale)
@@ -1450,6 +1474,15 @@ class ResourceWindow(Foldable,ResourceContentHost):
         radius,inset,corners=self.glass_shape()
         self.glass.paint(p,self,self.service.runtime.dock,radius,self.press is not None,self.background,inset,
                          corners,backdrop_mode=component_backdrop(cfg,'resource'))
+        if not compact and self.background['material'] in GLASS_MATERIALS and self.glass.path is not None:
+            # One feathered reflection across the whole header, with no tab-strip boundary.
+            sheen=QLinearGradient(0,0,0,min(self.height(),96*content_scale(self)))
+            tint=QColor('#f6fbff' if c['light'] else '#0b1a2d')
+            power=min(1.,self.background['opacity']/30)
+            for pos,alpha in ((0,94),(.47,59),(1,0)):
+                tint.setAlpha(round(alpha*power))
+                sheen.setColorAt(pos,tint)
+            p.fillPath(self.glass.path,sheen)
         from resource_compact import paint_halo,paint_compact,paint_ball_reminder
         paint_halo(self,p,event.region(),self.fold_shape())
         scale=content_scale(self)
@@ -1482,17 +1515,17 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 rect.setWidth(min(diameter-2,rect.width()))
             reading=getattr(self.service.deck,'ball_quota',None)
             if reading and cfg['resource_ai'] and cfg['resource_compact_ai'] and component_location(cfg,'ai')=='capsule':
-                from resource_compact import paint_quota_ring
+                from resource_compact import paint_ball_quota
                 side=min(34,min(rect.width(),rect.height())-2/scale)
                 ring_rect=QRectF(0,0,side,side);ring_rect.moveCenter(rect.center())
-                paint_quota_ring(p,ring_rect,reading,c['light'])
+                paint_ball_quota(self,p,ring_rect,reading)
                 self.compact_ai_hits=[(window_rect(self,ring_rect),reading)]
             if cfg['resource_face']:
                 from resource_compact import compact_face_width
                 self.liquid.paint_face(p,rect.center(),compact_face_width(cfg,min(self.height(),self.width())))
             else:
-                q=rect.center();p.setPen(QPen(QColor(metric_colors(self.service)['cpu']),2,Qt.SolidLine,Qt.RoundCap))
-                for n,h in enumerate((7,14,10)):p.drawLine(QPointF(q.x()-5+5*n,q.y()+6),QPointF(q.x()-5+5*n,q.y()+6-h))
+                from resource_compact import paint_ball_meter
+                paint_ball_meter(self,p,rect)
             paint_ball_reminder(self,p,rect)
             if cfg['resource_mail'] and cfg['resource_mail_icon']:
                 from resource_compact import paint_mail_status
@@ -1501,11 +1534,6 @@ class ResourceWindow(Foldable,ResourceContentHost):
             if runner:runner.paint(p,self)
             return
         if not compact:
-            if self.nav.isVisible():
-                fill=QColor(c['hover']);fill.setAlpha(25)
-                p.setPen(Qt.NoPen);p.setBrush(fill)
-                nav=self.nav.geometry()
-                p.drawRoundedRect(QRectF(nav.x()/scale,nav.y()/scale,nav.width()/scale+1,nav.height()/scale),6,6)
             if cfg['resource_face']:
                 self.liquid.paint_face(p,QPointF(7+self.header_face_width/2,17),self.header_face_width)
             else:

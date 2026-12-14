@@ -45,13 +45,11 @@ def _paper_wash(painter, box, gradient, paper, stops):
     painter.fillRect(box, gradient)
 
 
-PAPER = '#f6efdf'
 DARK_DIM_ALPHA = 32
 
 
-def _painting(painter, body, picture, header_bottom, verse_y):
+def _painting(painter, body, picture, paper, header_bottom, verse_y, grid_top, grid_right):
     w, h = body.width(), body.height()
-    paper = QColor(PAPER)
     painter.fillRect(body, paper)
     if picture.isNull():
         return
@@ -65,13 +63,26 @@ def _painting(painter, body, picture, header_bottom, verse_y):
         _paper_wash(painter, scene, QLinearGradient(0, scene.top(), 0, scene.bottom()), paper,
                     ((0, 255), (.14, 0), (.86, 0), (1, 255)))
     _paper_wash(painter, body, QLinearGradient(0, 0, w, 0), paper,
-                ((0, 242), (.32, 205), (.61, 55), (1, 0)))
+                ((0, 251), (.32, 228), (.55, 142), (.78, 0)))
     _paper_wash(painter, QRectF(0, 0, w, header_bottom), QLinearGradient(0, 0, 0, header_bottom), paper,
-                ((0, 182), (.58, 124), (1, 0)))
+                ((0, 221), (.58, 146), (1, 0)))
+    # Cover only the lower portion occupied by reminders. Personal dates may
+    # add up to three columns on top of the most detailed part of the scene.
+    reach = min(w, grid_right + 14)
+    if reach > w*.4:
+        from PyQt5.QtGui import QRadialGradient, QTransform, QBrush
+        tint = QRadialGradient(0,0,1)
+        for at,opacity in ((0,205),(.78,190),(1,0)):
+            shade=QColor(paper);shade.setAlpha(opacity)
+            tint.setColorAt(at,shade)
+        field=QBrush(tint)
+        height=verse_y-grid_top
+        field.setTransform(QTransform().translate(reach*.51,grid_top+height*.4).scale(reach*.67,height*1.05))
+        painter.fillRect(body,field)
     footer_top = verse_y - 9
     _paper_wash(painter, QRectF(0, footer_top, w, h-footer_top),
                 QLinearGradient(0, footer_top, 0, h), paper,
-                ((0, 0), (.42, 169), (1, 232)))
+                ((0, 0), (.42, 198), (1, 244)))
 
 
 def draw_almanac(painter, rect, dock, options):
@@ -88,12 +99,13 @@ def draw_almanac(painter, rect, dock, options):
     light = (options.get('_host_palette') or dock.base_theme_colors(options['theme']))['light']
     mode=options.get('content_mode','auto')
     if mode!='auto':light=dock.base_theme_colors(dock.cfg.get('theme','auto'))['light'] if mode=='app' else mode=='light'
-    ink = QColor('#252f29' if light else '#202923')
-    detail = QColor('#52594e' if light else '#40483e')
-    accent = QColor(('#874129' if light else '#713823') if model.festival or model.civil_festival
-                    else ('#385d50' if light else '#294d40'))
     from desktop_clock import contrast_ink
-    paper = QColor(PAPER) if light else QColor(PAPER).darker(round(25500/(255-DARK_DIM_ALPHA)))
+    ground = QColor(art.paper)
+    paper = ground if light else ground.darker(round(25500/(255-DARK_DIM_ALPHA)))
+    night = ground.lightness() < 128
+    ink = QColor('#fffcf4' if night else '#172338')
+    detail = contrast_ink('#ede8ff' if night else '#334452', paper, 5.5)
+    accent = contrast_ink(art.accent, paper, 5.0)
     if mode=='auto' and not options['auto_contrast'] and options['text_color']:
         ink = contrast_ink(options['text_color'], paper, 4.5)
     if options['accent_color']:
@@ -133,10 +145,6 @@ def draw_almanac(painter, rect, dock, options):
 
         verse_h = min(27, max(13, h*.12))
         verse_y = h-pad-verse_h
-        _painting(painter, body, illustration(art.key, version), header.bottom()+9, verse_y)
-        if not light:
-            painter.fillRect(body, QColor(0, 0, 0, DARK_DIM_ALPHA))
-        line(header, stamp, 10 if tight else 13, detail)
         top = header.bottom() + min(9,h*.025)
         bottom = verse_y - min(13,h*.045)
         available = max(1,bottom-top)
@@ -155,14 +163,19 @@ def draw_almanac(painter, rect, dock, options):
             upcoming.extend(personal[(start+i)%len(personal)] for i in range(places))
         title_h = available*.39
         subtitle_h = available*.16
+        grid_y = top+title_h+subtitle_h + available*.075
+        cell_w = min(content_w/len(upcoming), 74) if upcoming else 0
+        _painting(painter,body,illustration(art.key,version),ground,header.bottom()+9,
+                  verse_y,grid_y,pad+cell_w*len(upcoming))
+        if not light:
+            painter.fillRect(body, QColor(0, 0, 0, DARK_DIM_ALPHA))
+        line(header, stamp, 10 if tight else 13, detail)
         face = 'SimSun'
         line(QRectF(pad,top,content_w,title_h), main, min(44,title_h*.90), ink, QFont.DemiBold, face)
         line(QRectF(pad,top+title_h,content_w,subtitle_h), secondary,
              min(13,subtitle_h*.95), accent, QFont.Medium)
 
         # All names and values share baselines with the holiday reminders.
-        grid_y = top+title_h+subtitle_h + available*.075
-        cell_w = min(content_w/len(upcoming), 74) if upcoming else 0
         name_h = (bottom-grid_y)*.45
         for index,(name,days) in enumerate(upcoming):
             x = pad+index*cell_w
