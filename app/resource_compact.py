@@ -1,7 +1,7 @@
 """Content-sized compact rows and an inexpensive perimeter-following halo."""
 from functools import lru_cache
 from datetime import datetime
-from math import atan2, ceil, degrees, tau
+from math import atan2, ceil, degrees, sqrt, tau
 import time
 from PyQt5.QtCore import Qt,QRectF,QPointF,QSizeF
 from PyQt5.QtGui import QColor,QFont,QFontMetrics,QFontMetricsF,QPainter,QPainterPath,QPainterPathStroker,QPen,QPixmap,QConicalGradient,QLinearGradient,QBrush,QRegion,QTransform
@@ -384,10 +384,29 @@ def cell_width(row,dense,window,tile_height=None):
     return width
 
 
+HALO_INNER_EDGE = 4.5 + 1.5 / 2
+
+
 def compact_margin(cfg, scale):
     # The halo is drawn in window coordinates, before content scaling. Its
     # inner stroke ends at 4.5 + 1.5 / 2. Keep the first and last tiles inside.
-    return max(3, ceil(5.25 / scale)) if cfg['resource_halo'] else 3
+    return max(3, ceil(HALO_INNER_EDGE / scale)) if cfg['resource_halo'] else 3
+
+
+def readout_frame(window, height, scale=None):
+    """Fit the full two-line band between the curved ends in content coordinates."""
+    cfg=window.service.cfg
+    if scale is None:scale=content_scale(window)
+    edge=HALO_INNER_EDGE if cfg['resource_halo'] else .8
+    center=window.height()/2
+    inner=max(1.,center-edge)
+    half=min(height*scale/2,max(.5,inner-1))
+    radius=min(inner,12.) if cfg['resource_fold']=='bar' else inner
+    # Intersect the top/bottom of the band with the corner circle. The
+    # ordinary compact margin only protects content at the vertical center.
+    dy=max(0.,radius-(inner-half))
+    inset=edge+radius-sqrt(max(0.,radius*radius-dy*dy))+.5
+    return QRectF(inset/scale,(center-half)/scale,(window.width()-2*inset)/scale,2*half/scale)
 
 
 def cell_gap(dense):
@@ -414,7 +433,7 @@ def packed(values,available,dense,window,tile_height):
 def plan(window,limit=None):
     from datetime import date
     scale=content_scale(window)
-    key=(limit,window.width(),window.height(),scale,window.page_turns,window.service.cfg['resource_runner_enabled'],window.service.cfg['resource_halo'],badge_height(window),
+    key=(limit,window.width(),window.height(),scale,window.page_turns,window.service.cfg['resource_runner_enabled'],window.service.cfg['resource_halo'],window.service.cfg['resource_fold'],badge_height(window),
          date.today() if window.service.cfg['resource_alert_almanac'] or window.service.cfg['resource_clock'] else None)
     cached=getattr(window,'_compact_cache',None)
     if cached and cached[0]==key:return cached[1]
@@ -596,8 +615,12 @@ def _make_plan(window,limit,height,*,scale=1.,preserve_overflow=False):
         active=[(k,v,w+growth.get(k,0),tw) for k,v,w,tw in active]
         routine=[(k,v,w+growth.get(k,0),tw) for k,v,w,tw in routine]
         natural+=min(sum(needs.values()),max(0,max_width-natural))
-    from math import ceil
-    return dict(width=min(max_width,max(96,ceil(natural))),margin=margin,pinned=pinned,pinned_groups=pinned_groups,
+    left_margin=margin
+    if not face and pinned and (pinned[0][0] in RESOURCE_READINGS or pinned[0][0]=='traffic'):
+        edge=ceil(readout_frame(window,compact_text_height(cfg,height),scale).left())
+        left_margin+=max(0,min(edge-margin,int(max_width-natural)))
+        natural+=left_margin-margin
+    return dict(width=min(max_width,max(96,ceil(natural))),margin=margin,left_margin=left_margin,pinned=pinned,pinned_groups=pinned_groups,
                 pinned_widths=pinned_widths,pages=pages,clock=clock,clock_width=clock_width,
                 bands=(('left','right'),),zone_periods=periods,component_counts=component_counts,
                 face=face,face_gap=face_gap,core=used,dense=dense,gap=gap,overflow=len(pinned_groups)<len(groups),
@@ -836,36 +859,71 @@ def paint_content(window,p,rect,key,label,value,meta,overlays=None):
             text(p,area,value,c['ink'],10,True,font=label_font(value,area.width()))
 
 
+def paint_readout(window,p,row,hit,frame,fonts,side,dense):
+    key,label,value,_=row
+    caption,primary=fonts
+    c=content_colors(window,hit,window.colors)
+    left=max(hit.left(),frame.left())
+    room=min(hit.right(),frame.right())-left
+    if room<=0:return
+    narrowed=room<hit.width()-1e-6
+    mid=hit.center().y()
+    p.save()
+    try:
+        # Keep the clipping band fixed while pages slide through it.
+        p.setClipRect(frame,Qt.IntersectClip)
+        zoom=frame.height()/hit.height()
+        if zoom<1:
+            p.translate(0,mid);p.scale(1,zoom);p.translate(0,-mid)
+        if key=='network':
+            if narrowed:
+                fields,gap=network_fields(primary,network_rows(window.service,compact=True))
+                needed=min(hit.width(),fields.total(gap,gap))
+                p.translate(left,0);p.scale(min(1.,room/needed),1);p.translate(-hit.left(),0)
+            draw_network_pair(p,hit,window.service,c,primary,lambda shade:text_ink(shade,c),compact=True)
+            return
+        title=reading_caption(window.service,key,c)
+        ink=c['ink'] if key=='traffic' else text_ink(metric_ink(window.service,key,c['light'],c['ink'],value),c)
+        if (key in ('cpu','gpu','memory') and not dense and window.service.cfg['resource_compact_rings']
+                and room>=side+2+QFontMetrics(primary).horizontalAdvance(value)):
+            letter={'cpu':'C','memory':'M','gpu':'G'}[key]
+            p.save()
+            p.translate(left+side/2,mid);p.scale(side/20,side/20)
+            ring(p,QRectF(-8,-8,16,16),metric_number(window.service,key),ink,c['hover'],letter)
+            p.restore()
+            left+=side+2
+            room-=side+2
+        # Use spare space in the slot first. Only compress text if the
+        # remaining width would otherwise truncate a number or its unit.
+        if narrowed:
+            needed=min(hit.width(),max(QFontMetricsF(primary).horizontalAdvance(value),
+                                       QFontMetricsF(caption).horizontalAdvance(label))+1)
+            if needed>room:
+                p.translate(left,0);p.scale(room/needed,1);p.translate(-left,0)
+                room=needed
+        area=QRectF(left,hit.top(),room,hit.height())
+        style='resource' if key in RESOURCE_READINGS else 'reading'
+        draw_stacked_text(p,area,(label,value),(title,ink),style,fonts)
+    finally:p.restore()
+
+
 def paint_values(window,p,rows,x,mid,available,dense=False,widths=None,clip=None,overlays=None):
-    cfg=window.service.cfg;c=window.colors;bounds=[];gap=cell_gap(dense)
+    cfg=window.service.cfg;bounds=[];gap=cell_gap(dense)
     side=badge_height(window)
     height=compact_text_height(cfg,content_size(window).height())
-    caption,primary=readout_fonts(window.height(),dense)
+    fonts=readout_fonts(window.height(),dense)
+    frame=None
     for index,row in enumerate(rows):
         key,label,value,meta=row
         width=min(widths[index] if widths else cell_width(row,dense,window),max(0,available))
         if width<26:break
         hit=QRectF(x,mid-height/2,width,height)
-        c=content_colors(window,hit,window.colors)
         if key in ('ai','music','weather'):
             hit=content_badge_rect(QRectF(x,mid-side/2,width,side),row,cfg)
             paint_content(window,p,hit,key,label,value,meta,overlays)
-        elif key=='network':
-            draw_network_pair(p,hit,window.service,c,primary,lambda shade:text_ink(shade,c),compact=True)
         else:
-            title=reading_caption(window.service,key,c)
-            ink=c['ink'] if key=='traffic' else text_ink(metric_ink(window.service,key,c['light'],c['ink'],value),c)
-            area=hit
-            if (key in ('cpu','gpu','memory') and not dense and cfg['resource_compact_rings']
-                    and width>=side+2+QFontMetrics(primary).horizontalAdvance(value)):
-                letter={'cpu':'C','memory':'M','gpu':'G'}[key]
-                p.save()
-                p.translate(x+side/2,mid);p.scale(side/20,side/20)
-                ring(p,QRectF(-8,-8,16,16),metric_number(window.service,key),ink,c['hover'],letter)
-                p.restore()
-                area=hit.adjusted(side+2,0,0,0)
-            style = 'resource' if key in RESOURCE_READINGS else 'reading'
-            draw_stacked_text(p,area,(label,value),(title,ink),style,(caption,primary))
+            if frame is None:frame=readout_frame(window,height)
+            paint_readout(window,p,row,hit,frame,fonts,side,dense)
         if clip is not None:
             hit = hit.intersected(clip)
         if not hit.isEmpty():
@@ -1052,7 +1110,7 @@ def paint_compact_body(window,p,layout,scroll=None,overlays=None):
         paint_page(window,p,layout,scroll,overlays)
         return
     _,rows=pages[window.page_turns.left%len(pages)]
-    right=size.width()-layout['margin'];left=layout['margin']+layout['face']+layout['face_gap']
+    right=size.width()-layout['margin'];left=layout['left_margin']+layout['face']+layout['face_gap']
     clock=layout['clock'];width=layout['clock_width']
     if clock:
         right-=width

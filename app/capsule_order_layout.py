@@ -7,7 +7,9 @@ from PyQt5.QtCore import QRectF, Qt
 from capsule_order import ZONES, badge_key, clock_turn, device_key, display_order, item_zones
 from capsule_scale import content_scale, content_size, window_rect
 from resource_options import (COMPACT_CLOCK_FORMATS, COMPACT_GAP as GAP,
-                              RUNNER_SLOT, ball_diameter, compact_tile_height, component_location)
+                              RUNNER_SLOT, ball_diameter, compact_text_height, compact_tile_height, component_location)
+
+READOUT_KEYS = ('resources', 'traffic')
 
 
 class Slot(NamedTuple):
@@ -162,7 +164,7 @@ def zone_pages(ordered, zones, capacity, urgent):
 def make_plan(window, limit, height=None, *, scale=None):
     from compact_clock import capsule_clock_width, capsule_headers
     from resource_compact import (MAIL_STEP, almanac_badge_lines, badge_slots, cell_gap, cell_width, compact_badges, compact_face_width,
-                                  compact_margin, grouped_values, info_width, status_values)
+                                  compact_margin, grouped_values, info_width, readout_frame, status_values)
     cfg = window.service.cfg
     height = content_size(window).height() if height is None else height
     side = compact_tile_height(cfg,height)
@@ -228,9 +230,15 @@ def make_plan(window, limit, height=None, *, scale=None):
     ordered = [items[key] for key in order if key in items]
     zones = item_zones(cfg, order)
     groups, widths, bands, natural = zone_pages(ordered, zones, inner, urgent)
-    if growth_targets:
+    readout_margin=margin
+    if any(key in items for key in READOUT_KEYS):
+        readout_margin=max(margin,ceil(readout_frame(window,compact_text_height(cfg,height),scale).left()))
+    if growth_targets or readout_margin>margin:
         totals={zone:span(group.slots)+sum(growth_targets.get(s.key,s.width)-s.width for s in group.slots)
                 for zone,group in groups.items()}
+        for zone,index in (('left',0),('right',-1)):
+            if zone in groups and groups[zone].slots[index].key in READOUT_KEYS:
+                totals[zone]+=readout_margin-margin
         natural=aligned_span(totals,GAP)
     periods = {}
     clock_stride = 1
@@ -243,7 +251,8 @@ def make_plan(window, limit, height=None, *, scale=None):
                 clock_stride = group.stride(slot.key)
                 period = lcm(period, len(capsule_headers(cfg, slot.data)) * clock_stride)
         periods[zone] = period
-    layout = dict(width=max(1,min(limit,max(96,2*margin+natural))), margin=margin, dense=dense, pages=range(len(bands)*lcm(*periods.values())),
+    layout = dict(width=max(1,min(limit,max(96,2*margin+natural))), margin=margin, readout_margin=readout_margin,
+                  dense=dense, pages=range(len(bands)*lcm(*periods.values())),
                   groups=groups, zones=zones, zone_widths=widths, clock_stride=clock_stride, clock_zone=zones['clock'],
                   bands=bands, zone_periods=periods, growth_targets=growth_targets,
                   resources_page=window.component_pages['resources'],reading_gap=cell_gap(dense),
@@ -262,15 +271,26 @@ def make_plan(window, limit, height=None, *, scale=None):
     return layout
 
 
-def align_slots(slots, zones, width, margin, gap):
+def align_slots(slots, zones, width, margin, gap, readout_margin=0):
     groups = {zone:[] for zone in ZONES}
     for placed in slots:
         groups[zones[placed.slot.key]].append(placed)
     left, middle, right = groups.values()
+    left_x = margin
     right_x = width - margin - span(right,gap)
     middle_x = (width-span(middle,gap))/2
+    # Use empty space toward the middle before fitting a reading into a
+    # narrower slot. Never move a centered item or widen gaps between items.
+    if readout_margin>margin:
+        left_width=span(left,gap)
+        if left and left[0].slot.key in READOUT_KEYS:
+            stop=middle_x if middle else right_x
+            left_x+=min(readout_margin-margin,max(0,stop-left_width-left_x-(gap if middle or right else 0)))
+        if right and right[-1].slot.key in READOUT_KEYS:
+            start=width-middle_x if middle else left_x+left_width
+            right_x-=min(readout_margin-margin,max(0,right_x-start-(gap if middle or left else 0)))
     result = {}
-    for group, x in ((left,margin),(middle,middle_x),(right,right_x)):
+    for group, x in ((left,left_x),(middle,middle_x),(right,right_x)):
         for placed in group:
             result[placed.slot.key] = placed._replace(x=x)
             x += placed.width + gap
@@ -314,7 +334,7 @@ def positions(layout,turns,width):
             slots[i]=p._replace(data=(p.data[0],p.data[1],p.width,p.data[3]))
         elif p.slot.kind=='readings':
             slots[i]=p._replace(data=reading_page(p.data,p.width,layout['reading_gap'],layout['resources_page']))
-    return align_slots(slots,layout['zones'],width,layout['margin'],GAP)
+    return align_slots(slots,layout['zones'],width,layout['margin'],GAP,layout['readout_margin'])
 
 
 def paint_item(window,p,placed,mid,dense,overlays,clip,clock_turn=0):

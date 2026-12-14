@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import QApplication
 
 
 def compact_badge_contrast():
-    """Measure both text rows on the rendered tint, including saturated wallpaper."""
+    """Check borderless fills and both text rows, including saturated wallpaper."""
     from PyQt5.QtCore import QRectF
     from background_contrast import contrast, foreground
     from capsule_indicators import device_ink
@@ -37,8 +37,13 @@ def compact_badge_contrast():
                     p.setRenderHint(QPainter.Antialiasing)
                     paint_tile(p,area,fill,7)
                 finally:p.end()
+                # The straight edges must use the same fill as the center.
+                # Rounded corners may blend with the background for antialiasing.
+                center=layer.pixel(32,10)
+                for x,y in ((0,10),(63,10),(32,0),(32,19)):
+                    assert layer.pixel(x,y)==center,(base,strength,accent,x,y)
                 if not strength:
-                    assert all(layer.pixelColor(x,y)==QColor(base) for x,y in ((1,10),(32,0),(32,10)))
+                    assert center==QColor(base).rgba()
                 local=on_badge(colors,fill)
                 for y in (4,15):
                     backdrop=layer.pixelColor(32,y).getRgb()[:3]

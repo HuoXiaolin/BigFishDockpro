@@ -216,7 +216,8 @@ def check_resource_heights(window,output,checks):
                     traffic_hit=window.compact_bounds[window.compact_shown.index('traffic')].toAlignedRect()
                     ink_rows=[y for y in range(panel) if any(layer.pixelColor(x,y).alpha()>50
                               for x in range(traffic_hit.left(),traffic_hit.right()+1))]
-                    assert abs(ink_rows[-1]-ink_rows[0]+1-optical)<=2 and abs(ink_rows[0]+ink_rows[-1]-(panel-1))<=2
+                    visible=min(optical,panel-12.5) if cfg['resource_halo'] else optical
+                    assert abs(ink_rows[-1]-ink_rows[0]+1-visible)<=2 and abs(ink_rows[0]+ink_rows[-1]-(panel-1))<=2
                     hits={}
                     for _ in readout_frames(window):
                         window.grab()
@@ -250,6 +251,53 @@ def check_resource_heights(window,output,checks):
     finally:
         window.resize(original);window.page_turns=turns;window._compact_cache=None;window._compact_surface=None;window.grab()
     checks.append('Resource titles and values keep the original widget font, regular weight and 8/9px and 10/11px sizes. Both text lines share the clock band across tile heights, densities and saved layouts; network and inline percentages remain regular.')
+
+
+def check_readout_edges(window,checks):
+    """Measure only the monitor layer so the halo itself cannot mask overflow."""
+    from PyQt5.QtCore import QPointF, QRectF
+    from PyQt5.QtGui import QImage, QPainter, QPainterPath
+    from capsule_scale import content_scale
+    from resource_compact import paint_compact_body, plan
+    cfg=window.service.cfg
+    original,turns=window.size(),window.page_turns
+    readings=[('fps','帧率','144',''),('gpu_temp','显卡温度','49.5 °C',''),('network','网速','','')]
+    try:
+        with patch.dict(cfg,resource_face=False,resource_clock=False,resource_mail=False,resource_runner_enabled=False,
+                        resource_compact_pinned=[],resource_compact_badge_height=20,resource_compact_rings=False), \
+             patch('resource_compact.compact_badges',return_value=([],0)),patch('resource_compact.status_values',return_value=[]), \
+             patch.object(window.service,'indicators',None),patch.dict(window.service.latest,network=(2220000,65000)), \
+             patch.dict(window.component_pages,resources=0):
+            for zone,fold,halo,scale,h in (('left','pill',True,90,33),('right','pill',True,100,28),
+                                           ('left','bar',True,135,36),('right','pill',False,100,32),
+                                           ('','pill',True,100,35)):
+                cfg.update(resource_fold=fold,resource_halo=halo,resource_content_scale=scale,
+                           resource_compact_readout_mode='multi' if zone else 'single',
+                           resource_compact_zones={'resources':zone} if zone else {},resource_compact_order=[])
+                window.resize(210,h);window.offset=0
+                inset=5.25 if halo else .8
+                path=QPainterPath()
+                area=QRectF(window.rect()).adjusted(inset,inset,-inset,-inset)
+                r=min(12,area.height()/2) if fold=='bar' else area.height()/2
+                path.addRoundedRect(area,r,r)
+                rows=readings[::-1] if zone=='right' else readings
+                with patch('resource_compact.compact_values',return_value=rows):
+                    window._compact_cache=None
+                    image=QImage(window.size(),QImage.Format_ARGB32_Premultiplied)
+                    image.fill(Qt.transparent)
+                    p=QPainter(image)
+                    p.setRenderHint(QPainter.Antialiasing)
+                    p.scale(content_scale(window),content_scale(window))
+                    try:paint_compact_body(window,p,plan(window,window.width()))
+                    finally:p.end()
+                    assert 'fps' in window.compact_shown
+                    hit=window.compact_bounds[window.compact_shown.index('fps')]
+                    ink=[QPointF(x+.5,y+.5) for y in range(h) for x in range(image.width()) if image.pixelColor(x,y).alpha()>45]
+                    assert all(path.contains(pt) for pt in ink),(zone,fold,scale,h)
+                    assert all(any(hit.contains(pt) and (pt.y()<h/2)==upper for pt in ink) for upper in (True,False))
+    finally:
+        window.resize(original);window.page_turns=turns;window._compact_cache=None;window._compact_surface=None;window.grab()
+    checks.append('FPS and monitor readings stay inside both rounded ends across scaling, halo and ordering modes.')
 
 
 def check_paging(window, app, checks):
@@ -547,6 +595,7 @@ def run(api,runtime,app,output,checks):
             assert image.save(str(output/('compact-order-'+shape+'.png')))
         check_clocks(api,runtime,app,output,checks)
         check_resource_heights(window,output,checks)
+        check_readout_edges(window,checks)
         check_weather_resize(window,app,output,checks)
         from capsule_badge_resize_tests import check_centering, check_other_badges, check_title_and_device_options
         check_title_and_device_options(window,app,output,checks)

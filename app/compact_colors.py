@@ -1,7 +1,8 @@
 """Local foregrounds and translucent variants of the original capsule badge hues."""
 from functools import lru_cache
 
-from PyQt5.QtGui import QColor, QLinearGradient, QPen
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QColor
 
 from background_contrast import blend, contrast, foreground, light_surface
 from clock_legibility import readable
@@ -70,8 +71,7 @@ def _wash(accent,light,active,strength):
     saturation = min(.96, saturation*1.18 + .12) * (1 if active else .48)
     level=.79 if light else .28
     if not light:
-        # Bright green and yellow can cross the contrast boundary at full
-        # strength. Keep even the highlight on the dark side of that boundary.
+        # Keep contrast headroom for bright green and yellow on glass.
         while level>.16 and contrast(QColor.fromHslF(hue,saturation,level+.06).getRgb()[:3],'#ffffff')<5:
             level-=.02
     tint=QColor.fromHslF(hue,saturation,level)
@@ -91,11 +91,6 @@ def tile_fill(accent,colors,active=True):
     return tint
 
 
-def _tile_edge(fill,top):
-    h,s,l,a=fill.getHslF()
-    return QColor.fromHslF(h,s,max(0.,min(1.,l+(.06 if top else -.035))),a)
-
-
 def on_badge(colors,fill):
     """Resolve small text against the same translucent paint used by the tile."""
     if not fill.alpha():return colors
@@ -104,10 +99,7 @@ def on_badge(colors,fill):
     if background is None:
         # Fixed themes have no wallpaper sample. Respect their requested polarity.
         background=(239,246,255) if light else (19,32,56)
-    # Check the least contrasting end of the gradient, including the wallpaper
-    # even at high strength. Both lines must work on the same tile.
-    edge=_tile_edge(fill,not light)
-    rgb=tuple(round(v) for v in blend(edge.getRgb()[:3],background,edge.alphaF()))
+    rgb=tuple(round(v) for v in blend(fill.getRgb()[:3],background,fill.alphaF()))
     if colors.get('background_rgb') is not None:
         light=foreground(rgb)=='#000000'
     return dict(colors,light=light,background_rgb=rgb,
@@ -116,14 +108,10 @@ def on_badge(colors,fill):
 
 
 def paint_tile(p,rect,fill,radius):
-    """A soft top light within the hit box. Zero strength leaves no border."""
+    """Use a single tint all the way to the antialiased edge."""
     if not fill.alpha() or rect.isEmpty():return
-    surface=QLinearGradient(rect.topLeft(),rect.bottomLeft())
-    surface.setColorAt(0,_tile_edge(fill,True))
-    surface.setColorAt(1,_tile_edge(fill,False))
-    rim=QColor(255,255,255,round(86*fill.alphaF()))
     p.save()
-    p.setPen(QPen(rim,.8))
-    p.setBrush(surface)
-    p.drawRoundedRect(rect.adjusted(.4,.4,-.4,-.4),radius,radius)
+    p.setPen(Qt.NoPen)
+    p.setBrush(fill)
+    p.drawRoundedRect(rect,radius,radius)
     p.restore()
