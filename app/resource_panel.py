@@ -891,6 +891,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
         damage=halo_damage(self) if cfg['resource_halo'] else QRegion()
         surface=getattr(self,'_compact_surface',None)
         if self.service.compact and surface:
+            if surface[3].page_turn:
+                damage|=surface[3].page_turn.damage
             for kind,area,*_ in surface[3].layers:
                 if kind=='scroll':
                     damage|=QRegion(window_rect(self,area).toAlignedRect().adjusted(-1,-1,1,1))
@@ -1037,7 +1039,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.page_turns = previous.advance(step,zones)
         from resource_compact import readouts_changed
         if (self.service.cfg.get('motion_enabled',True) and step % count
-                and readouts_changed(layout,previous,self.page_turns,content_size(self).width())):
+                and readouts_changed(layout,previous,self.page_turns)):
             self.compact_scroll = (previous, time.monotonic(), 1 if step > 0 else -1)
             if not self.animation.isActive() or self.animation.interval() != COMPACT_FRAME_MS:
                 self.animation.start(COMPACT_FRAME_MS)

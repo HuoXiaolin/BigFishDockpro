@@ -443,10 +443,10 @@ def plan(window,limit=None):
     return result
 
 
-def readouts_changed(layout, previous, current, width):
+def readouts_changed(layout, previous, current):
     if 'positions' in layout:
         from capsule_order_layout import positions
-        return layout['positions'] != positions(layout,current,width)
+        return layout['positions'] != positions(layout,current)
     pages = layout['pages']
     return (pages[previous.left % len(pages)] != pages[current.left % len(pages)]
             or any(group[previous.left % len(group)] != group[current.left % len(group)] for group in layout['pinned_groups']))
@@ -609,9 +609,8 @@ def _make_plan(window,limit,height,*,scale=1.,preserve_overflow=False):
            if info_width(cfg,kind,label,rotating_weather=component_counts.get('alert_weather',0)>1)==0}
     if needs:
         from capsule_order_layout import share_space
-        page_rows=pages[window.page_turns.left%len(pages)][1]
-        current=sum(min(cell_width(row,dense,window,side),room) for row in page_rows)+gap*max(0,len(page_rows)-1)
-        growth=share_space(needs,max_width-natural+min(prefix,room)-min(current,room))
+        # Reserve the widest values page, even when the visible one is shorter.
+        growth=share_space(needs,max_width-natural)
         active=[(k,v,w+growth.get(k,0),tw) for k,v,w,tw in active]
         routine=[(k,v,w+growth.get(k,0),tw) for k,v,w,tw in routine]
         natural+=min(sum(needs.values()),max(0,max_width-natural))
@@ -1156,11 +1155,11 @@ def paint_compact(window,p,scroll=None,damage=None):
     stamp=clock_rows(window,layout['clock'],clock_turn(layout,window.page_turns)) if layout['clock'] else ()
     motion=window.service.cfg.get('motion_enabled',True)
     key=(window.size(),dpr,scale,window.font().key(),tuple(window.colors.items()),
-         badge_height(window),stamp,motion,bool(scroll))
+         badge_height(window),stamp,motion,scroll[0] if scroll else None)
     if not cached or cached[0] is not layout or cached[1]!=key:
         overlays=CompactOverlays(motion)
         # A huge user-resized/DPI-scaled capsule should not retain a huge bitmap.
-        if size.width()*size.height()*cache_dpr*cache_dpr>512*1024 or scroll and 'positions' in layout:
+        if size.width()*size.height()*cache_dpr*cache_dpr>512*1024:
             window._compact_surface=None
             paint_compact_body(window,p,layout,scroll,overlays)
         else:
@@ -1173,6 +1172,8 @@ def paint_compact(window,p,scroll=None,damage=None):
     else:overlays=cached[3]
     if window._compact_surface:
         draw_compact_layer(p,cached[2])
+    if overlays.page_turn:
+        overlays.page_turn.paint(window,p,layout['dense'],scroll)
     lines=overlays.lines
     for kind,area,*args in overlays.layers:
         if kind=='wave':paint_music_wave(window,p,area,*args)

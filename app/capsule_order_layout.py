@@ -3,6 +3,7 @@ from math import ceil,lcm
 from typing import NamedTuple
 
 from PyQt5.QtCore import QRectF, Qt
+from PyQt5.QtGui import QRegion
 
 from capsule_order import ZONES, badge_key, clock_turn, device_key, display_order, item_zones
 from capsule_scale import content_scale, content_size, window_rect
@@ -31,7 +32,6 @@ class PageGroup(NamedTuple):
     slots: list
     fixed: set
     pages: list
-    room: int
 
     def stride(self, key):
         return 1 if key in self.fixed else len(self.pages)
@@ -87,7 +87,7 @@ def grow_slots(slots,zones,targets,capacity):
 
 def page_group(slots, capacity, urgent):
     if span(slots) <= capacity:
-        return PageGroup(slots, {slot.key for slot in slots}, [set()], capacity)
+        return PageGroup(slots, {slot.key for slot in slots}, [[]])
     by_key = {slot.key:slot for slot in slots}
     widest_first = sorted(slots, key=lambda slot:slot.width, reverse=True)
     fixed = set()
@@ -100,18 +100,18 @@ def page_group(slots, capacity, urgent):
         if room - by_key[key].width - GAP >= needed:
             fixed.add(key)
             room -= by_key[key].width + GAP
-    pages = [set()]
+    pages = [[]]
     used = 0
     for slot in slots:
         if slot.key in fixed:
             continue
         width = min(slot.width, room)
         if pages[-1] and used + GAP + width > room:
-            pages.append(set())
+            pages.append([])
             used = 0
         used += width + (GAP if pages[-1] else 0)
-        pages[-1].add(slot.key)
-    return PageGroup(slots, fixed, pages, room)
+        pages[-1].append(slot._replace(width=width))
+    return PageGroup(slots, fixed, pages)
 
 
 def edge_bands(groups, capacity):
@@ -257,7 +257,8 @@ def make_plan(window, limit, height=None, *, scale=None):
                   bands=bands, zone_periods=periods, growth_targets=growth_targets,
                   resources_page=window.component_pages['resources'],reading_gap=cell_gap(dense),
                   clock=(), clock_width=0, runner_width=0, face=0, active_badges=[], routine_badges=[])
-    layout['positions'] = positions(layout,window.page_turns,limit)
+    layout['anchors'] = page_anchors(layout,limit)
+    layout['positions'] = positions(layout,window.page_turns)
     layout['component_counts'] = component_counts
     for key,placed in layout['positions'].items():
         if placed.slot.kind=='readings':
@@ -269,6 +270,13 @@ def make_plan(window, limit, height=None, *, scale=None):
         elif placed.slot.kind=='badge':
             layout['active_badges' if key in urgent else 'routine_badges'].append(placed.data)
     return layout
+
+
+def readout_at_edge(placed, index):
+    slot=placed.slot
+    if slot.kind=='page':
+        return any(page[index].key in READOUT_KEYS for page in slot.data)
+    return slot.key in READOUT_KEYS
 
 
 def align_slots(slots, zones, width, margin, gap, readout_margin=0):
@@ -283,10 +291,10 @@ def align_slots(slots, zones, width, margin, gap, readout_margin=0):
     # narrower slot. Never move a centered item or widen gaps between items.
     if readout_margin>margin:
         left_width=span(left,gap)
-        if left and left[0].slot.key in READOUT_KEYS:
+        if left and readout_at_edge(left[0],0):
             stop=middle_x if middle else right_x
             left_x+=min(readout_margin-margin,max(0,stop-left_width-left_x-(gap if middle or right else 0)))
-        if right and right[-1].slot.key in READOUT_KEYS:
+        if right and readout_at_edge(right[-1],-1):
             start=width-middle_x if middle else left_x+left_width
             right_x-=min(readout_margin-margin,max(0,right_x-start-(gap if middle or left else 0)))
     result = {}
@@ -310,31 +318,69 @@ def reading_page(entries,width,gap,page):
     return pages[page%len(pages)],len(pages)
 
 
-def positions(layout,turns,width):
-    slots = []
-    bands = layout['bands']
-    for zone in bands[turns.shared % len(bands)]:
-        group = layout['groups'][zone]
-        offset = getattr(turns,zone) // len(bands)
-        visible = group.fixed | group.pages[offset % len(group.pages)]
-        for slot in group.slots:
-            if slot.key not in visible:continue
-            size = slot.width if slot.key in group.fixed else min(slot.width,group.room)
-            data = slot.data
+def page_anchors(layout,width):
+    """Size each shared page at its widest turn before distributing spare room."""
+    zones=dict(layout['zones'])
+    targets=dict(layout['growth_targets'])
+    anchors=[]
+    for band in layout['bands']:
+        slots=[]
+        for zone in band:
+            group=layout['groups'][zone]
+            # Keep the first rotating item's place in the configured order.
+            # Later alternatives use it even if a fixed badge lies between them.
+            inserted=False
+            for slot in group.slots:
+                if slot.key not in group.fixed:
+                    if inserted:continue
+                    inserted=True
+                    pages=group.pages
+                    reserved=max(span(page) for page in pages)
+                    zones[zone]=zone
+                    targets[zone]=max(span(page)+sum(max(0,targets.get(s.key,0)-s.width) for s in page)
+                                      for page in pages)
+                    slot=Slot(zone,'page',reserved,pages)
+                slots.append(Placed(slot,0,slot.width,slot.data))
+        slots=grow_slots(slots,zones,targets,width-2*layout['margin'])
+        anchors.append(align_slots(slots,zones,width,layout['margin'],GAP,layout['readout_margin']))
+    return anchors
+
+
+def page_contents(anchor,zone,offset,targets):
+    if anchor.slot.kind!='page':
+        return (anchor,)
+    page=anchor.data[offset%len(anchor.data)]
+    needs={s.key:targets[s.key]-s.width for s in page if targets.get(s.key,0)>s.width}
+    spare=anchor.width-span(page)
+    extra=share_space(needs,spare)
+    spare-=sum(extra.values())
+    x=anchor.x+(spare if zone=='right' else spare/2 if zone=='center' else 0)
+    placed=[]
+    for slot in page:
+        width=slot.width+extra.get(slot.key,0)
+        placed.append(Placed(slot,x,width,slot.data))
+        x+=width+GAP
+    return placed
+
+
+def positions(layout,turns):
+    bands=layout['anchors']
+    result={}
+    for key,anchor in bands[turns.shared%len(bands)].items():
+        zone=key if anchor.slot.kind=='page' else layout['zones'][key]
+        offset=getattr(turns,zone)//len(bands)
+        for placed in page_contents(anchor,zone,offset,layout['growth_targets']):
+            slot=placed.slot
+            data=slot.data
             if slot.page_widths:
-                page = offset // group.stride(slot.key) % len(data)
-                data = data[page]
-                if zone=='center':
-                    size=min(size,slot.page_widths[page])
-            slots.append(Placed(slot,0,size,data))
-    if layout.get('growth_targets'):
-        slots=grow_slots(slots,layout['zones'],layout['growth_targets'],width-2*layout['margin'])
-    for i,p in enumerate(slots):
-        if p.slot.kind=='badge':
-            slots[i]=p._replace(data=(p.data[0],p.data[1],p.width,p.data[3]))
-        elif p.slot.kind=='readings':
-            slots[i]=p._replace(data=reading_page(p.data,p.width,layout['reading_gap'],layout['resources_page']))
-    return align_slots(slots,layout['zones'],width,layout['margin'],GAP,layout['readout_margin'])
+                page=offset//layout['groups'][zone].stride(slot.key)%len(data)
+                data=data[page]
+            elif slot.kind=='badge':
+                data=(data[0],data[1],placed.width,data[3])
+            elif slot.kind=='readings':
+                data=reading_page(data,placed.width,layout['reading_gap'],layout['resources_page'])
+            result[slot.key]=placed._replace(data=data)
+    return result
 
 
 def paint_item(window,p,placed,mid,dense,overlays,clip,clock_turn=0):
@@ -362,6 +408,43 @@ def paint_item(window,p,placed,mid,dense,overlays,clip,clock_turn=0):
     # The face and the runner have independently animated paint layers.
 
 
+class PageTransition:
+    """Paint only the outgoing and incoming slots over the stationary layer."""
+    def __init__(self,window,items):
+        self.items=items
+        self.damage=QRegion()
+        for area,*_ in items:
+            self.damage|=QRegion(window_rect(window,area).toAlignedRect().adjusted(-1,-1,1,1))
+        # paint_item records hit targets as it draws. Start each frame with
+        # just the fixed targets so the moving ones cannot accumulate.
+        self.fixed={name:getattr(window,name) for name in (
+            'compact_bounds','compact_shown','compact_providers','compact_ai_hits',
+            'reminder_bounds','reminder_kinds','status_bounds')}
+        self.media=window.compact_media
+
+    def paint(self,window,p,dense,scroll):
+        for name,hits in self.fixed.items():
+            setattr(window,name,hits.copy())
+        window.compact_media=self.media
+        _,progress,direction=scroll
+        eased=progress*progress*(3-2*progress)
+        for area,placed,entering,turn in self.items:
+            dy=area.height()*direction*(entering-eased)
+            visible=area.intersected(area.translated(0,dy))
+            if visible.isEmpty():continue
+            p.save()
+            p.setClipRect(visible,Qt.IntersectClip)
+            paint_item(window,p,placed,area.center().y()+dy,dense,None,visible,turn)
+            p.restore()
+            # Value hits are already clipped by paint_values. Keep the two
+            # halves of a reminder or mail transition independently clickable.
+            slot=placed.slot
+            if slot.kind=='badge':
+                window.reminder_bounds[-1]=window.reminder_bounds[-1].intersected(window_rect(window,visible))
+            elif slot.kind in ('mail','status') and slot.key in window.status_bounds:
+                window.status_bounds[slot.key]=window.status_bounds[slot.key].intersected(window_rect(window,visible))
+
+
 def paint_page(window,p,layout,scroll,overlays):
     current = layout['positions']
     calendar_page = clock_turn(layout,window.page_turns)
@@ -372,20 +455,20 @@ def paint_page(window,p,layout,scroll,overlays):
         for placed in current.values():
             paint_item(window,p,placed,mid,layout['dense'],overlays,clip,calendar_page)
         return
-    previous,progress,direction = scroll
-    before = positions(layout,previous,size.width())
-    eased = progress*progress*(3-2*progress)
-    distance = max(1,size.height()-4)*direction
-    p.save()
-    p.setClipRect(clip,Qt.IntersectClip)
-    for key,placed in before.items():
-        if placed != current.get(key):
-            paint_item(window,p,placed,mid-distance*eased,layout['dense'],None,clip,clock_turn(layout,previous))
-    for key,placed in current.items():
-        fixed = placed==before.get(key)
-        y = mid if fixed else mid+distance*(1-eased)
-        paint_item(window,p,placed,y,layout['dense'],overlays if fixed else None,clip,calendar_page)
-    p.restore()
+    previous=scroll[0]
+    before = positions(layout,previous)
+    height=compact_text_height(window.service.cfg,size.height())
+    moving=[]
+    for entering,slots,other,turn in ((0,before,current,clock_turn(layout,previous)),(1,current,before,calendar_page)):
+        for key,placed in slots.items():
+            if placed==other.get(key):
+                if entering:paint_item(window,p,placed,mid,layout['dense'],overlays,clip,calendar_page)
+            else:
+                area=QRectF(placed.x,mid-height/2,placed.width,height)
+                moving.append((area,placed,entering,turn))
+    transition=PageTransition(window,moving)
+    if overlays is None:transition.paint(window,p,layout['dense'],scroll)
+    else:overlays.page_turn=transition
 
 
 def ball_layout(window,limit,height=None,*,scale=None):

@@ -412,6 +412,118 @@ def check_paging(window, app, checks):
     checks.append('Independent left, center and right page positions survive timer changes and manual wheel turns. An 11-second interval, disabled zones and narrow shared pages were checked on the real capsule.')
 
 
+def check_stationary_neighbours(window,checks):
+    """Weather and traffic share a turn even with a calendar between them in settings."""
+    from resource_compact import plan
+    from resource_panel import COMPACT_SCROLL_SECONDS
+    service=window.service
+    cfg=service.cfg
+    original,turns=window.geometry(),window.page_turns
+    order=['ai','weather','alert_almanac','traffic','alert_weather']
+    values=[('ai','Codex','65%',dict(provider={'id':'Codex'},reading=SimpleNamespace(remaining=65,stale=False,daily=None))),
+            ('weather','武清区','-9℃',dict(temperature=-9,code=1)),
+            ('traffic','DAY','2.83 GB',''),('traffic','MONTH','179.01 GB','')]
+    warning=('weather_notice','明天多云，最低气温下降五度 · 武清区')
+    settings=dict(resource_fold='pill',resource_face=False,resource_runner_enabled=False,resource_mail=False,
+                  resource_clock=False,resource_content_scale=90,resource_compact_badge_height=18,
+                  resource_compact_order=order,resource_compact_readout_mode='single',resource_compact_zones={},
+                  resource_compact_rotate_left=True,resource_info_auto_weather_notice=True,
+                  resource_halo=True,motion_enabled=True)
+    try:
+        with patch.dict(cfg,settings),patch('resource_compact.compact_values',return_value=values), \
+                patch('resource_compact.compact_badges',return_value=([warning,('almanac','发薪日')],1)), \
+                patch('resource_compact.almanac_badge_lines',return_value={'发薪日':('发薪日','今天')}), \
+                patch('resource_compact.status_values',return_value=[]),patch.object(service,'indicators',None), \
+                patch.object(service,'weather_rotation_labels',return_value=()), \
+                patch('resource_panel.time.monotonic',return_value=time.monotonic()) as clock:
+            window.settle_compact_scroll()
+            for zone in ('left','right','center'):
+                cfg['resource_compact_zones']=dict.fromkeys(order,zone)
+                window.resize(232,33)
+                window.offset=0
+                window._compact_cache=window._compact_surface=None
+                first=plan(window,232)
+                fixed={'ai','alert_almanac','alert_weather'}
+                assert first['groups'][zone].fixed==fixed
+                for page in range(len(first['pages'])):
+                    window.offset=page
+                    slots=plan(window,232)['positions']
+                    assert set(slots)==fixed|{'traffic' if page%2 else 'weather'}
+                    assert all(slots[k]==first['positions'][k] for k in fixed)
+                    assert all(a.x+a.width+1<=b.x for a,b in zip(slots.values(),list(slots.values())[1:]))
+            window.offset=0
+            window.grab()
+            start=window.marquees[warning].since
+            def calendar():
+                image=window.grab().toImage()
+                rect=window.reminder_bounds[window.reminder_kinds.index('almanac')]
+                dpr=image.devicePixelRatioF()
+                return rect,image.copy(round(rect.x()*dpr),round(rect.y()*dpr),int(rect.width()*dpr),int(rect.height()*dpr))
+            baseline=calendar()
+            for direction in (1,-1):
+                assert window.shift_compact_page(direction)
+                since=window.compact_scroll[1]
+                for phase in (.15,.5,.85):
+                    clock.return_value=since+phase*COMPACT_SCROLL_SECONDS
+                    assert calendar()==baseline
+                    assert window.marquees[warning].since==start
+                    assert len(window.compact_shown)==len(window.compact_bounds)==3
+                    assert len(window.reminder_bounds)==2
+                    values_at=dict(zip(window.compact_shown,window.compact_bounds))
+                    assert not values_at['traffic'].intersects(values_at['weather'])
+                    assert window.component_at(baseline[0].center())=='alert_almanac'
+                    if phase==.15:
+                        surface=window._compact_surface
+                        assert surface[3].page_turn
+                    else:assert window._compact_surface is surface
+                    transition=surface[3].page_turn
+                    assert not transition.damage.contains(baseline[0].center().toPoint())
+                    assert all(placed.slot.key in ('weather','traffic') for _,placed,*_ in transition.items)
+                clock.return_value=since+COMPACT_SCROLL_SECONDS+.01
+                window.halo_updated_at=None
+                window.animate()
+                assert calendar()==baseline and not window.compact_scroll
+            window.resize(620,33)
+            assert list(plan(window,620)['positions'])==order
+            cfg.update(resource_compact_order=['alert_weather','alert_mail_new'],resource_compact_zones={},
+                       resource_info_auto_weather_notice=False,resource_info_width_weather_notice=80,
+                       resource_info_auto_mail_new=False,resource_info_width_mail_new=80)
+            values.clear()
+            with patch('resource_compact.compact_badges',return_value=([warning,('mail_new','项目进度例会资料')],2)):
+                window.resize(96,33)
+                window._compact_cache=window._compact_surface=None
+                window.offset=0
+                assert window.shift_compact_page(1)
+                clock.return_value=window.compact_scroll[1]+COMPACT_SCROLL_SECONDS/2
+                window.grab()
+                weather,mail=window.reminder_bounds
+                assert window.reminder_kinds==['weather_notice','mail_new']
+                assert not weather.intersects(mail) and not mail.isEmpty()
+                assert window.component_at(weather.center())=='alert_weather'
+                assert window.component_at(mail.center()) is None
+            # The older, unordered layout must not give a short page's spare
+            # space to the reminder and take it back on the next page.
+            window.settle_compact_scroll()
+            cfg.update(resource_compact_order=[],resource_compact_pinned=[],resource_info_auto_weather_notice=True)
+            values.extend([('music','音乐','远处传来熟悉的歌声',{'state':'Paused'}),
+                           ('weather','武清区','-9℃',dict(temperature=-9,code=1))])
+            cfg['resource_music_text']='title'
+            with patch('resource_compact.compact_badges',return_value=([warning],1)):
+                window.resize(162,33)
+                window._compact_cache=window._compact_surface=None
+                window.offset=0
+                first=plan(window,162)
+                assert 'positions' not in first and len(first['pages'])==2
+                window.offset=1
+                assert plan(window,162)['active_badges']==first['active_badges']
+    finally:
+        window.settle_compact_scroll()
+        window.setGeometry(original);window.page_turns=turns
+        window._compact_cache=window._compact_surface=None
+        window.sync_animation();window.grab()
+    checks.append('A shared paging slot in all three zones keeps adjacent badges, hit targets, and running title phases stable in both directions.')
+
+
 def check_weather_resize(window, app, output, checks):
     from PyQt5.QtCore import QRectF
     from capsule_badge_resize_tests import drag_frames
@@ -639,6 +751,7 @@ def run(api,runtime,app,output,checks):
             seen.update(slots)
         assert seen==set(expected),(seen,expected)
         check_paging(window,app,checks)
+        check_stationary_neighbours(window,checks)
         from calendar_almanac_tests import check_badge_rotation
         check_badge_rotation(window,output,checks)
         assert service.set_options(resource_fold='ball',resource_compact_width=560)

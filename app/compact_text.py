@@ -57,6 +57,7 @@ class CompactOverlays:
         self.motion = motion
         self.layers = []
         self.lines = {}
+        self.page_turn = None
 
     def marquee(self, kind, area, label, ink, font, *, baseline=None, scale=1., advance=None):
         if not self.motion or area.isEmpty() or scale <= 0:

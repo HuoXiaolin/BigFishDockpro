@@ -82,14 +82,18 @@ def check_centering(window, app, output, checks):
             cfg['resource_compact_zones'].update(agenda='center',weather='center')
             width=natural_width(window,1200)
             window.resize(width,35);window._compact_cache=None
+            previous_event=None
             for page in range(2):
                 window.offset=page;window.grab()
                 items=plan(window,width)['positions']
                 assert set(items)==set(cfg['resource_compact_order'])
                 weather=window.compact_bounds[window.compact_shown.index('weather')]
                 event=window.reminder_bounds[window.reminder_kinds.index('agenda')]
-                start,end=min(weather.left(),event.left()),max(weather.right(),event.right())
-                assert start+end==width and abs(weather.right()+1-event.left())<.001,(page,width,weather,event)
+                slot=items['weather']
+                assert slot.x+event.right()==width and slot.x+slot.width+1==event.left()
+                assert weather.center().x()==slot.x+slot.width/2 and weather.right()<event.left()
+                assert previous_event is None or event==previous_event
+                previous_event=event
             window.resize(96,35);window._compact_cache=None
             layout=plan(window,96);seen=set()
             for page in range(len(layout['pages'])):
