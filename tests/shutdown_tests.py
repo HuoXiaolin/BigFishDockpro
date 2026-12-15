@@ -36,9 +36,10 @@ def run(api,runtime,root,app,output,checks):
         assert save_state(runtime) and not runtime.notes.recovery.exists()
         assert next(row for row in api.load_config()['sticky_notes'] if row['id']==note_id)['text']=='写入失败时仍需恢复的正文'
         from probe_lifecycle import allowed,start as start_probe
-        registered=MagicMock();registered.state.return_value=QProcess.Running
+        registered=MagicMock();registered.state.return_value=QProcess.NotRunning
         unregistered=MagicMock();unregistered.state.return_value=QProcess.Running
         assert start_probe(registered,'mock-owned-probe.exe',[])
+        registered.state.return_value=QProcess.Running
         msg=wintypes.MSG();msg.message=0x11;msg.hWnd=int(runtime.dock.winId());msg.wParam=0
         fake=MagicMock()
         assert runtime.layout.native_filter.nativeEventFilter(b'windows_generic_MSG',ctypes.addressof(msg))==(False,0) and runtime.session_ending

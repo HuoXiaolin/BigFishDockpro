@@ -76,13 +76,14 @@ def check_components(runtime,app,output,checks):
     from resource_processes import Process,ProcessRanking
     main=os.getpid()
     pid=main+1000
-    with patch('probe_lifecycle.subprocess.Popen') as launch:
+    with patch('probe_lifecycle.subprocess.Popen') as launch, patch('probe_lifecycle.bind_child') as bind:
         child=launch.return_value
         child.pid=pid+50
         for mode,label in (('--weather-location-refresh','天气定位'),('--touchpad-events','触控板状态')):
             child.poll.return_value=None
             args=['DesktopResourceProbe.exe',mode]
             assert start_native(args) is child
+            bind.assert_called_with(child.pid,child._handle)
             launch.assert_called_with(args)
             assert member_identity(child.pid,main,0,'DesktopResourceProbe')==(args[0],label)
             child.poll.return_value=0
@@ -98,8 +99,9 @@ def check_components(runtime,app,output,checks):
     proc.setArguments(['--sensors'])
     watch_probe(proc)
     watch_probe(proc)
-    with patch.object(proc,'processId',return_value=pid):
+    with patch.object(proc,'processId',return_value=pid), patch('component_process.bind_child') as bind:
         proc.started.emit()
+        bind.assert_called_once_with(pid)
     for i,image in enumerate(('DesktopResourceProbe','PresentMon','TranslucentTB',
                               'BigFishDeckBridge','DesktopFrameProbe','BigFishShellAppearance')):
         records[pid+i]=records.get(pid+i,row(1000+i,6.2))._replace(name=image)

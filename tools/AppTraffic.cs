@@ -235,7 +235,10 @@ internal static class AppTraffic {
     }
 
     static int Capture(JavaScriptSerializer json) {
-        string name = "BigFishDockAppTraffic-" + Guid.NewGuid().ToString("N");
+        string name;
+        using (var owner = Process.GetCurrentProcess()) {
+            name = "BigFishDockAppTraffic-" + owner.Id + "-" + Guid.NewGuid().ToString("N");
+        }
         int offset = Marshal.SizeOf(typeof(TraceProperties));
         int size = offset + 2048; // Buffers for the returned logger and file names.
         IntPtr properties = Marshal.AllocHGlobal(size);

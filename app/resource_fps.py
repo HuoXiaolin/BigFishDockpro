@@ -10,12 +10,13 @@ import time
 import uuid
 from PyQt5.QtCore import QObject,QTimer,Qt,pyqtSignal
 from background_worker import BackgroundWorker
+from component_traces import stop_trace
 from resource_probes import binary
 from probe_lifecycle import allowed, release_native, start_native
 
 
-def open_stream(command, flags):
-    return start_native(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+def open_stream(command, flags, *, single_key=None):
+    return start_native(command, single_key=single_key, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                         stdin=subprocess.DEVNULL, creationflags=flags)
 
 
@@ -40,22 +41,6 @@ def foreground():
     name=C.create_unicode_buffer(64);user.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,C.c_int]
     user.GetClassNameW(window,name,len(name))
     return 0 if name.value in ('WorkerW','Progman','Shell_TrayWnd','Shell_SecondaryTrayWnd') else pid.value
-
-
-class TraceProperties(C.Structure):
-    _fields_=[('wnode',C.c_byte*48)]+[(key,W.DWORD) for key in ('buffer','minb','maxb','file_size','mode','flush',
-        'enable','age','buffers','free','events_lost','written','log_lost','realtime_lost')]+[
-        ('thread',W.HANDLE),('file_offset',W.DWORD),('name_offset',W.DWORD)]
-
-
-def stop_trace(name):
-    # Stop only this run's private session, including after an interrupted child.
-    size=C.sizeof(TraceProperties);buf=C.create_string_buffer(size+4096)
-    C.cast(buf,C.POINTER(W.DWORD))[0]=len(buf)
-    props=TraceProperties.from_buffer(buf);props.name_offset=size;props.file_offset=size+2048
-    fn=C.windll.advapi32.ControlTraceW
-    fn.argtypes=[C.c_uint64,W.LPCWSTR,C.c_void_p,W.DWORD];fn.restype=W.DWORD
-    fn(0,name,buf,1)
 
 
 class FrameRates:
@@ -124,7 +109,7 @@ class Capture(BackgroundWorker):
                   '--v1_metrics','--output_stdout','--no_console_stats','--no_track_gpu',
                   '--no_track_input']
             if self.pid:args+=['--process_id',str(self.pid),'--terminate_on_proc_exit']
-            process=open_stream(args,subprocess.DETACHED_PROCESS)
+            process=open_stream(args,subprocess.DETACHED_PROCESS,single_key=('presentmon',self.pid))
             if process is None:return
             self.own_process(process);sources=FrameSources();header=None;last=0
             for raw in process.stdout:

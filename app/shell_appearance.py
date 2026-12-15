@@ -12,6 +12,7 @@ import shutil
 import sys
 import time
 from PyQt5.QtCore import QObject, QProcess, QTimer, Qt, pyqtSignal
+from component_process import watch_probe
 from shell_appearance_model import KINDS, appearance, panel_ink, settings, encode_ini, samples_backdrop, shows_backdrop
 
 PAYLOAD_FILES = ('BigFishShellAppearance.exe', 'BigFishStartStyle.dll', 'BigFishNotificationStyle.dll')
@@ -794,6 +795,7 @@ class ShellAppearance(QObject):
         if self.host_names.get(pid) == 'startmenuexperiencehost.exe':
             self.start_attached_at.setdefault(pid, time.monotonic())
         process = self.process = QProcess(self)
+        watch_probe(process)
         container = self.containers.get(pid)
         payload = container['payload'] if container else self.payload
         process.setProgram(str(payload / PAYLOAD_FILES[0]))

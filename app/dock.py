@@ -2746,6 +2746,8 @@ def main():
 
     if not probe:
         migrate_legacy()          # 从旧名字迁移配置 + 清理旧自启动项
+        from component_traces import recover_traces
+        recover_traces(log)       # 仅由持有单实例锁的主进程处理
     cfg = load_config()
     set_lang(cfg.get("lang", "zh"))
 

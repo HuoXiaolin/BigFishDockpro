@@ -1,6 +1,8 @@
-"""Describe the separate helper images in Dock's own process list."""
+"""Track the lifetime and display names of Dock's own helper processes."""
+import logging
 from pathlib import Path
-import weakref
+from PyQt5.QtCore import QObject, QProcess, pyqtSlot
+from component_job import bind_child
 
 
 COMPONENT_ROLES = {
@@ -37,25 +39,41 @@ def unregister_probe(pid):
     _active.pop(pid,None)
 
 
+class _ChildWatch(QObject):
+    """Qt owns the receiver. Never enter a Python closure from QObject::destroyed."""
+    def __init__(self, process):
+        super().__init__(process)
+        self.pid = 0
+        process.started.connect(self.started)
+        process.finished.connect(self.finished)
+
+    @pyqtSlot()
+    def started(self):
+        child = self.parent()
+        unregister_probe(self.pid)
+        self.pid = int(child.processId())
+        if not self.pid:
+            return
+        try:
+            bind_child(self.pid)
+        except OSError as error:
+            # Never leave a newly started, unowned service running.
+            logging.warning('Dock helper %s could not join job: %s', self.pid, error)
+            child.kill()
+            return
+        register_probe(self.pid, child.program(), child.arguments())
+
+    @pyqtSlot()
+    def finished(self):
+        # An earlier finished handler can already have restarted this QProcess.
+        if self.parent().state() == QProcess.NotRunning:
+            unregister_probe(self.pid)
+            self.pid = 0
+
+
 def watch_probe(process):
-    """Only DesktopResourceProbe uses the same image for several jobs."""
-    if getattr(process,'_dock_role_watched',False):return
-    process._dock_role_watched = True
-    source = weakref.ref(process)
-    pid = 0
-    def started():
-        nonlocal pid
-        child = source()
-        if child is not None:
-            pid = int(child.processId())
-            register_probe(pid, child.program(), child.arguments())
-    def finished(*_):
-        nonlocal pid
-        unregister_probe(pid)
-        pid = 0
-    process.started.connect(started)
-    process.finished.connect(finished)
-    process.destroyed.connect(finished)
+    if not getattr(process, '_dock_child_watch', None):
+        process._dock_child_watch = _ChildWatch(process)
 
 
 def member_identity(pid, main, launcher, image):

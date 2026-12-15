@@ -212,7 +212,7 @@ class AppTrafficMonitor(QObject):
             return
         self.status = '正在启动应用流量采集…'
         self.watchdog.start(12000)
-        if not start_probe(self.process,program,['--app-traffic']):self.watchdog.stop()
+        if not start_probe(self.process,program,['--app-traffic'],graceful=True):self.watchdog.stop()
         self.owner.app_traffic_updated.emit()
 
     def started(self):

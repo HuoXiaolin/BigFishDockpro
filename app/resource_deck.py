@@ -25,7 +25,7 @@ def start_headless(process, executable, data_dir, runtime):
     kernel.SetErrorMode(previous | 0x0001 | 0x0002)  # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
     try:
         from probe_lifecycle import start
-        return start(process, executable, [str(data_dir)], graceful=True)
+        return start(process, executable, [str(data_dir)], graceful=True, single_key=('deck', Path(data_dir)))
     finally:
         kernel.SetErrorMode(previous)
 
@@ -176,6 +176,10 @@ class DeckBridge(QObject):
             self.launched_at=time.monotonic()
             self.launch_timed_out=False
             if not start_headless(self.process, exe, Path(self.owner.runtime.api.CONFIG_DIR)/'deck-data', runtime):
+                # A recently closed panel may still be flushing the same data directory.
+                from probe_lifecycle import allowed
+                if allowed() and not self.closed:
+                    self.restart.start(500)
                 return
             self.launch_watch.start(35000)
         self.send(op='configure',ai=signature[0],providers=signature[1],music=signature[2],lyrics=signature[3],equalizer=signature[4],presentation=signature[5],desktopSpectrum=signature[6])

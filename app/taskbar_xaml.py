@@ -9,6 +9,7 @@ from time import monotonic
 from PyQt5.QtCore import QProcess, QTimer
 from PyQt5.QtGui import QColor
 from probe_lifecycle import allowed
+from component_process import watch_probe
 
 
 CONTROL_CLASS = 'TTB_WorkerWindow'
@@ -273,6 +274,7 @@ class XamlTaskbar:
     def __init__(self, dock, directory, log, complete=None):
         self.dock, self.directory, self.log = dock, Path(directory), log
         self.process = QProcess(dock)
+        watch_probe(self.process)
         # The resident worker reports status through its control window and exit
         # signals. Qt would otherwise buffer unread output for its entire lifetime.
         self.process.setStandardOutputFile(QProcess.nullDevice())
