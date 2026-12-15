@@ -63,6 +63,8 @@ def run(output):
         run_shell_appearance(api,runtime,root.name,app,output,checks)
         from desktop_underlay_tests import run as check_underlay
         check_underlay(runtime,output,checks)
+        from desktop_responsiveness_tests import run as check_responsiveness
+        check_responsiveness(runtime,app,output,checks)
         from watermark_tests import run as check_watermark
         check_watermark(api,runtime,app,checks)
         from material_tests import check_edge_optics, check_zero_crystal
@@ -397,7 +399,7 @@ def run(output):
         assert all(action.isCheckable() for action in pause_menu.actions())
         context=dock.icon_context_menu(-1)
         dock_actions=[action.text() for action in context.actions() if not action.isSeparator()]
-        assert dock_actions==['应用批量管理…','Dock 布局','设置…','隐藏 Dock','退出'],dock_actions
+        assert dock_actions==['应用批量管理…','组件进程…','Dock 布局','设置…','隐藏 Dock','退出'],dock_actions
         context.deleteLater()
         tray.add_separator();assert sum(bool(item.get('sep')) for item in cfg['items'])==1
         snapshot=copy.deepcopy(cfg['items'])

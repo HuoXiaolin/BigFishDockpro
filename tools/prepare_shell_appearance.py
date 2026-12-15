@@ -13,8 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SOURCE=ROOT/'tools/ShellAppearance'
 BUILD=ROOT/'artifacts/shell-build'
 PAYLOAD=ROOT/'artifacts/shell-appearance'
-NAMES=('BigFishShellAppearance.exe','BigFishStartStyle.dll','BigFishNotificationStyle.dll',
-       'BigFishShellAppearance.dll')
+NAMES=('BigFishShellAppearance.exe','BigFishStartStyle.dll','BigFishNotificationStyle.dll')
 
 
 def sha(path):
@@ -295,8 +294,6 @@ def build(toolchain):
     (BUILD/'launcher.rc').write_text(f'1 ICON "{app_icon.as_posix()}"\n',encoding='utf-8')
     run([windres,'-i',BUILD/'launcher.rc','-o',BUILD/'launcher-res.o'])
     run([compiler,*cxx,'-static','-municode','-mwindows',SOURCE/'launcher.cpp',BUILD/'launcher-res.o','-lshell32','-ladvapi32','-Wl,--no-insert-timestamp','-o',PAYLOAD/NAMES[0]])
-    run([compiler,*cxx,'-static','-shared','-DDOCK_COMPONENT',SOURCE/'launcher.cpp',
-         '-lshell32','-ladvapi32','-Wl,--no-insert-timestamp','-o',PAYLOAD/NAMES[3]])
     (BUILD/'probe.rc').write_text('1 24 "'+(SOURCE/'probe.manifest').as_posix()+'"\n')
     run([windres,'-i',BUILD/'probe.rc','-o',BUILD/'probe-res.o'])
     run([compiler,*cxx,'-static','-municode','-mwindows',SOURCE/'probe.cpp',BUILD/'probe-res.o','-lshell32','-o',BUILD/'BigFishShellProbe.exe'])

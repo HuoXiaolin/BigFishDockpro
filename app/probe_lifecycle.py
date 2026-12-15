@@ -6,7 +6,7 @@ import time
 import weakref
 
 from PyQt5.QtCore import QProcess
-from component_process import command
+from component_process import register_probe, unregister_probe, watch_probe
 
 _ending = False
 _processes = weakref.WeakSet()
@@ -52,8 +52,9 @@ def start(process, program, arguments, *, graceful=False):
     if not allowed():
         return False
     (_graceful if graceful else _processes).add(process)
-    executable, *params = command(program, arguments)
-    process.start(executable, params)
+    if not graceful:
+        watch_probe(process)
+    process.start(str(program), arguments)
     return True
 
 
@@ -62,15 +63,20 @@ def start_native(arguments, **options):
     with _native_lock:
         if not allowed():
             return None
-        _native.difference_update([p for p in _native if p.poll() is not None])
-        process = subprocess.Popen(command(arguments[0], arguments[1:]), **options)
+        for previous in tuple(_native):
+            if previous.poll() is not None:
+                unregister_probe(previous.pid)
+                _native.discard(previous)
+        process = subprocess.Popen(arguments, **options)
+        register_probe(process.pid, arguments[0], arguments[1:])
         _native.add(process)
         return process
 
 
 def release_native(process):
     with _native_lock:
-        if process.poll() is not None:
+        if process in _native and process.poll() is not None:
+            unregister_probe(process.pid)
             _native.discard(process)
 
 

@@ -363,7 +363,14 @@ def run(api,runtime,app,output,checks):
             upgrade_installed_backend(payload,upgraded)
             assert (legacy/'TranslucentTB.exe').read_bytes()==b'installed worker'
             assert backend_ready(upgraded) and (upgraded/'ExplorerTAP.dll').read_bytes()==b'ExplorerTAP.dll'
-            # The hosted taskbar backend only ships the Explorer libraries.
+            # The previous shared-host release already installed both libraries.
+            partial=root/'previous';partial.mkdir()
+            for name in ('ExplorerTAP.dll','ExplorerHooks.dll','settings.json'):
+                (partial/name).write_bytes(b'keep')
+            assert not backend_ready(partial)
+            upgrade_installed_backend(payload,partial)
+            assert backend_ready(partial) and (partial/'TranslucentTB.exe').read_bytes()==b'TranslucentTB.exe'
+            assert all((partial/name).read_bytes()==b'keep' for name in ('ExplorerTAP.dll','ExplorerHooks.dll','settings.json'))
             # Each required file must be present and have non-empty contents.
             for name in BACKEND_FILES:
                 member=upgraded/name

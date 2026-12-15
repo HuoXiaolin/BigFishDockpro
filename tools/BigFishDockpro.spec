@@ -27,16 +27,17 @@ taskbar_data = []
 if single_file:
     payload = root / 'artifacts/taskbar-payload'
     taskbar_data = [(str(payload / name), 'taskbar-payload') for name in ('VCLibs-x64.appx', 'WinUI-x64.appx')]
-    taskbar_data += [(str(payload / 'backend' / name), 'taskbar-payload/backend') for name in (
-        'ExplorerTAP.dll', 'ExplorerHooks.dll', 'Microsoft-WinUI-LICENSE.txt',
-        'THIRD-PARTY-NOTICES.txt', 'TranslucentTB-LICENSE.txt',
-    )]
+    taskbar_data.append((str(payload / 'backend'), 'taskbar-payload/backend'))
     taskbar_data.append((str(root / 'tools/install_taskbar_frameworks.ps1'), 'taskbar-payload'))
+# Select the current shell payload explicitly. A build cache can still contain
+# the retired shared-host DLL from a previous version.
+shell = root / 'artifacts/shell-appearance'
+shell_files = json.loads((shell / 'manifest.json').read_text(encoding='utf-8'))['files']
+shell_data = [(str(shell / name), 'shell-appearance') for name in ('manifest.json', *shell_files)]
 a = Analysis([str(root / 'app/dock.py')], pathex=[str(root/name) for name in ('app','tests','tools')] + [str(pawnio_dir)],
     binaries=[(str(root / 'artifacts/dock-render/DockRefraction.dll'), 'dock-render')],
-    datas=[(str(root / 'artifacts/generated/DesktopResourceProbe.exe'), 'resource-probe'), (str(root / 'artifacts/presentmon/PresentMon.dll'), 'resource-probe'), (str(root / 'artifacts/presentmon/DesktopFrameProbe.dll'), 'resource-probe'), (str(root / 'licenses/PresentMon-LICENSE.txt'),'licenses'), (str(root / 'assets/dock.ico'), 'assets'), (str(root / 'assets/holidays'), 'assets/holidays'), (str(root / '使用说明.md'), '.'), (str(root / 'LICENSE'), '.'),
+    datas=[(str(root / 'artifacts/generated/DesktopResourceProbe.exe'), 'resource-probe'), (str(root / 'artifacts/presentmon/PresentMon.exe'), 'resource-probe'), (str(root / 'artifacts/presentmon/DesktopFrameProbe.exe'), 'resource-probe'), (str(root / 'licenses/PresentMon-LICENSE.txt'),'licenses'), (str(root / 'assets/dock.ico'), 'assets'), (str(root / 'assets/holidays'), 'assets/holidays'), (str(root / '使用说明.md'), '.'), (str(root / 'LICENSE'), '.'),
                         (str(root / 'licenses'), 'licenses'),
-                        (str(root / 'artifacts/shell-appearance'), 'shell-appearance'),
                         (str(root / 'docs/2.4G外设适配.md'), 'docs'),
                         (str(root / 'docs/系统面板外观.md'), 'docs'),
                         (str(root / 'assets/ai-providers'), 'assets/ai-providers'),
@@ -44,10 +45,10 @@ a = Analysis([str(root / 'app/dock.py')], pathex=[str(root/name) for name in ('a
                         (str(root / 'assets/almanac'), 'assets/almanac'),
                         (str(root / 'assets/runner/*.png'), 'assets/runner'),
                         (str(root / 'assets/reminder-sounds'), 'assets/reminder-sounds'),
-                        (str(root / 'artifacts/deck-bridge/hosted'), 'deck-bridge'),
+                        (str(root / 'artifacts/deck-bridge/BigFishDeckBridge.exe'), 'deck-bridge'),
                         (str(root / 'artifacts/generated/version.json'), '.'),
                         (str(root / 'tools/apply_update.ps1'), 'update'),
-                        (str(root / 'assets/default_settings.json'), 'assets')] + tls_data + taskbar_data + cursor_data,
+                        (str(root / 'assets/default_settings.json'), 'assets')] + shell_data + tls_data + taskbar_data + cursor_data,
     hiddenimports=[], hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=['PyQt5.QtNetwork', 'PyQt5.QtQml', 'PyQt5.QtQuick', 'PyQt5.QtWebEngine',
               'PyQt5.QtWebEngineCore', 'PyQt5.QtWebEngineWidgets', 'PyQt5.QtSql',

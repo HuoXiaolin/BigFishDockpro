@@ -71,6 +71,12 @@ def _sample_screen_dc(gdi, dc, points):
                 else:
                     copied = gdi.BitBlt(memory, 0, 0, width, height, dc, left, top, 0x00CC0020)
                 if copied:
+                    # One synchronization for the batch instead of one GDI
+                    # round trip per point. A top-down 32-bit DIB stores BGRX.
+                    if bits.value and gdi.GdiFlush():
+                        pixels = ctypes.cast(bits,ctypes.POINTER(wintypes.DWORD))
+                        return [((v & 255)<<16) | (v & 0xff00) | ((v>>16)&255)
+                                for x,y in dots for v in (pixels[y*width+x],)]
                     return [gdi.GetPixel(memory, x, y) for x, y in dots]
     finally:
         if previous:

@@ -110,12 +110,17 @@ def _read(key, entry, desktop):
             except RuntimeError:pass  # Qt may already have shut down.
 
 
-def rendered_colors(hwnd, rect, points):
-    """Return only the requested grid, never wait for a foreign window to paint."""
+def prepare_updates():
+    """Create the queued receiver on the GUI thread before any worker can read."""
     global _updates
     if _updates is None:
         _updates = _Updates()
         _updates.ready.connect(_updates.refresh,Qt.QueuedConnection)
+
+
+def rendered_colors(hwnd, rect, points):
+    """Return only the requested grid, never wait for a foreign window to paint."""
+    prepare_updates()
     user = native()
     pid = W.DWORD()
     tid = user.GetWindowThreadProcessId(hwnd,C.byref(pid))

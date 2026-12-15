@@ -181,7 +181,8 @@ def window_samples(window, local_rect, *, sources=None, unreadable=None, previou
     return underlay_samples(*grid, sources=sources, unreadable=unreadable, previous_chromium=previous_chromium)
 
 
-def underlay_samples(hwnd, frame, points, *, sources=None, unreadable=None, previous_chromium=None):
+def underlay_samples(hwnd, frame, points, *, sources=None, unreadable=None, previous_chromium=None,
+                     overlay_handles=None):
     """Sample the windows beneath a native frame at the supplied physical points."""
     from PyQt5.QtWidgets import QWidget
     user = _user()
@@ -204,8 +205,11 @@ def underlay_samples(hwnd, frame, points, *, sources=None, unreadable=None, prev
         if attribute(current,14,C.byref(cloaked),C.sizeof(cloaked)) == 0 and cloaked.value:
             continue
         flags = user.GetWindowLongW(current,-20)
-        overlay = QWidget.find(current)
-        if overlay is not None and (overlay.property('clickThroughKey') or overlay.property('desktopLayerKey')):
+        if overlay_handles is None:
+            overlay = QWidget.find(current)
+            if overlay is not None and (overlay.property('clickThroughKey') or overlay.property('desktopLayerKey')):
+                continue
+        elif current in overlay_handles:
             continue
         box = visible_frame(current,rect)
         inside = [i for i in pending if box.left<=points[i][0]<box.right and box.top<=points[i][1]<box.bottom]

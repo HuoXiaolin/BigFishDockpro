@@ -15,12 +15,6 @@ Liquid Glass Dock —— Windows 11 仿 macOS / iOS 液态玻璃桌面图标栏
      命令行运行  python dock.py --reset          清空所有已固定的图标
 """
 
-import sys
-
-if __name__ == '__main__' and getattr(sys, 'frozen', False) and sys.argv[1:2] == ['--dock-component']:
-    from component_worker import run
-    raise SystemExit(run(sys.argv[2:]))
-
 import ctypes
 from collections import OrderedDict
 import json
@@ -30,6 +24,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import tempfile
 import time

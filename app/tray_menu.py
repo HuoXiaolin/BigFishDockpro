@@ -136,6 +136,9 @@ def common_actions(menu,tray,dock_context=False,insert_at=None):
         dock_actions=menu.addMenu('Dock 与应用')
         dock_actions.setIcon(navigation_icon('apps',menu.palette()))
     dock_actions.addAction('应用批量管理…').triggered.connect(lambda:runtime.show_batch() if runtime else tray.importer.show())
+    if runtime:
+        from component_dialog import show_processes
+        dock_actions.addAction('组件进程…').triggered.connect(lambda:show_processes(runtime))
     if not dock_context and runtime and hasattr(runtime,'productivity'):
         tools=dock_actions.addMenu('查找与整理')
         tools.addAction('统一搜索…').triggered.connect(runtime.productivity.open_search)

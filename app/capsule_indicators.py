@@ -137,6 +137,9 @@ class Indicators(QObject):
         self.bluetooth=QProcess(self);self.bluetooth.finished.connect(self.links_finished)
         self.link_timer=QTimer(self);self.link_timer.setInterval(5000);self.link_timer.timeout.connect(self.read_links)
         self.link_timeout=QTimer(self);self.link_timeout.setSingleShot(True);self.link_timeout.timeout.connect(self.bluetooth.kill)
+        self.link_request=0
+        self.bridge_timeout=QTimer(self,singleShot=True,interval=3800)
+        self.bridge_timeout.timeout.connect(self.standalone_links)
 
     def configure(self,selected,watch_touchpad=False):
         selected=tuple(k for k in DEVICE_ALERTS if k in selected)
@@ -150,7 +153,7 @@ class Indicators(QObject):
         self.selected=selected
         self.values={k:v for k,v in self.values.items() if k in selected}
         self.transitions={k:v for k,v in self.transitions.items() if k in selected}
-        self.poll.stop();self.link_timer.stop()
+        self.poll.stop();self.link_timer.stop();self.bridge_timeout.stop()
         self.configure_readers(set(selected) if live else set())
         if live:
             if KEYBOARD.intersection(selected) or 'touchpad' in selected:
@@ -158,7 +161,9 @@ class Indicators(QObject):
                 self.poll.start(240)
                 self.read_local()
             if 'bluetooth_link' in selected:
-                self.link_timer.start();self.read_links()
+                self.link_timer.start()
+                # Let the other enabled services finish starting first.
+                QTimer.singleShot(500,self.read_links)
         if 'bluetooth_link' not in selected:
             self.link_timeout.stop()
             if self.bluetooth.state()!=QProcess.NotRunning:self.bluetooth.kill()
@@ -232,9 +237,25 @@ class Indicators(QObject):
         if 'touchpad' in self.selected:self.read_touchpad()
 
     def read_links(self):
+        from probe_lifecycle import allowed
+        if (not self.link_timer.isActive() or self.bridge_timeout.isActive()
+                or self.bluetooth.state()!=QProcess.NotRunning or not allowed()):return
+        deck=getattr(self.owner,'deck',None)
+        self.link_request+=1
+        if deck and deck.request_links(self.link_request):
+            self.bridge_timeout.start()
+        else:
+            self.standalone_links()
+
+    def bridge_links(self,data):
+        if not self.bridge_timeout.isActive() or data.get('request')!=self.link_request:return
+        self.bridge_timeout.stop()
+        if not self.accept_links(data.get('devices')):self.standalone_links()
+
+    def standalone_links(self):
         from bluetooth_gauge import probe_program
         from probe_lifecycle import allowed,start
-        if self.bluetooth.state()!=QProcess.NotRunning or not allowed():return
+        if not self.link_timer.isActive() or self.bluetooth.state()!=QProcess.NotRunning or not allowed():return
         program=probe_program()
         if program.is_file() and start(self.bluetooth,program,['--bluetooth-links']):
             self.link_timeout.start(4000)
@@ -243,12 +264,16 @@ class Indicators(QObject):
         self.link_timeout.stop()
         raw=bytes(self.bluetooth.readAllStandardOutput())
         if code or status!=QProcess.NormalExit or len(raw)>65536:return
+        try:self.accept_links(json.loads(raw.decode('utf-8-sig')))
+        except ValueError:return
+
+    def accept_links(self,rows):
+        if not isinstance(rows,list):return False
         try:
-            rows=json.loads(raw.decode('utf-8-sig'))
-            if not isinstance(rows,list):return
             devices=tuple(sorted((r['id'],str(r['name'] or '蓝牙设备')[:96]) for r in rows if r.get('id')))
-        except (AttributeError,KeyError,TypeError,ValueError):return
+        except (AttributeError,KeyError,TypeError,ValueError):return False
         self.observe('bluetooth_link',devices)
+        return True
 
     def observe(self,kind,value,*,changed=False):
         if kind not in self.selected:return

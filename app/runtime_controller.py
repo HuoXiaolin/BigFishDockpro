@@ -607,6 +607,8 @@ class RuntimeController:
         self.idle_fade.close()
         self.click_policy.close()
         self.closed = True
+        if getattr(self,'component_dialog',None) is not None:
+            self.component_dialog.close()
         self.watermarks.sync()
         self.shell_appearance.close()
         self.wallpaper_timer.stop()

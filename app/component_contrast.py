@@ -55,10 +55,11 @@ class ContentContrast(QObject):
         self.region_size = None
         self.regions = {}
         self.live = False
+        self.sample_token = None
         self.texture = None
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.timeout.connect(self.schedule_refresh)
         widget.installEventFilter(self)
         widget.destroyed.connect(self.retire)
         _windows.add(self)
@@ -70,13 +71,23 @@ class ContentContrast(QObject):
 
     def eventFilter(self, watched, event):
         if event.type() in (QEvent.Show,QEvent.Move,QEvent.Resize) and self.spec:
+            self.sample_token = None
             self.timer.start(100)
         elif event.type() == QEvent.Hide:
+            self.sample_token = None
             self.timer.stop()
             self.chromium_samples.clear()
         return False
 
-    def measure(self):
+    def schedule_refresh(self):
+        if self.live and self.widget and self.widget.isVisible():
+            from contrast_sampler import schedule
+            schedule(self)
+        else:
+            self.refresh()
+
+    def measure(self, sampled_window=None):
+        self.sample_token = None
         (mode, app_light, fallback_light, material, theme, tint, opacity, highlight, system_light, design,
          solid, desktop_fallback, backdrop_mode, prefer_material) = self.spec
         if solid:
@@ -101,10 +112,13 @@ class ContentContrast(QObject):
                 top = native_host(self.widget)
                 rect = widget_rect(top,self.widget,self.widget.rect()).toAlignedRect()
                 if self.live:
-                    from desktop_underlay import window_samples
-                    unreadable=set()
-                    pixels = window_samples(top, rect, sources=sources, unreadable=unreadable,
-                                            previous_chromium=self.chromium_samples)
+                    if sampled_window is None:
+                        from desktop_underlay import window_samples
+                        unreadable=set()
+                        pixels = window_samples(top, rect, sources=sources, unreadable=unreadable,
+                                                previous_chromium=self.chromium_samples)
+                    else:
+                        pixels, sources, unreadable, self.chromium_samples = sampled_window
                     if diagnostics is not None and pixels:
                         sampled=pixels
                         app_cells=sum(color is not None for color in pixels)
@@ -167,17 +181,17 @@ class ContentContrast(QObject):
             self.regions[key]=majority_surface([self.surface_samples[y*16+x] for y in range(top,bottom) for x in range(left,right)])
         return self.regions[key]
 
-    def refresh(self):
+    def refresh(self, sampled_window=None):
         if self.widget is None or not self.widget.isVisible() or not self.spec:return
         previous=self.surface_samples
         previous_ink=self.ink_background
-        result = self.measure()
+        result = self.measure(sampled_window)
         size=self.widget.size() if self.regional else None
         if result != self.result or self.surface_samples!=previous or self.ink_background!=previous_ink or size!=self.region_size:
             self.result = result
             self.region_size=size
             self.callback()
-        if self.live and self.widget is not None and self.widget.isVisible():
+        if self.live and self.widget is not None and self.widget.isVisible() and not self.timer.isActive():
             self.timer.start(900)
 
 
@@ -223,6 +237,7 @@ def transparent_surface(widget, dock, enabled):
     state = getattr(widget,'_content_contrast',None)
     if state is not None and state.spec is not None:
         state.spec = None
+        state.sample_token = None
         state.live = False
         state.surface_samples = ()
         state.texture = None

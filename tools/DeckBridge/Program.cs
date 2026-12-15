@@ -10,6 +10,8 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BrimDeck.Core;
 using BrimDeck.Native;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Enumeration;
 
 internal static class Program
 {
@@ -27,6 +29,7 @@ internal static class Program
     static string? Cover;
     static CancellationTokenSource? Reading, LyricReading;
     static bool AiEnabled, LyricsEnabled, Spectrum, Busy, Presentation;
+    static bool ReadingLinks;
     static string[] Providers = [];
     static DateTimeOffset NextAi;
     static long LastMedia, LastLevels;
@@ -51,28 +54,6 @@ internal static class Program
     static extern int WerGetFlags(nint process, out uint flags);
     [DllImport("kernel32")]
     static extern int WerSetFlags(uint flags);
-
-    [UnmanagedCallersOnly]
-    public static int RunHosted(nint payload)
-    {
-        var arguments = JsonSerializer.Deserialize<string[]>(Marshal.PtrToStringUni(payload) ?? "[]") ?? [];
-        int exitCode = 0;
-        // The standalone apphost establishes STA through Main's attribute.
-        // A managed entry invoked by hostfxr needs to establish it explicitly.
-        var thread = new Thread(() =>
-        {
-            try { Main(arguments); }
-            catch (Exception error)
-            {
-                Console.Error.WriteLine(error);
-                exitCode = 1;
-            }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        return exitCode;
-    }
 
     [STAThread]
     static void Main(string[] args)
@@ -99,7 +80,7 @@ internal static class Program
             if (AiEnabled && !Busy && DateTimeOffset.UtcNow >= NextAi) _ = ReadAi();
         };
         Tick.Start();
-        Emit(new { type = "ready" });
+        Emit(new { type = "ready", bluetoothLinks = true });
         _ = Task.Run(async () =>
         {
             string? line;
@@ -120,12 +101,45 @@ internal static class Program
         lock (OutputGate) { Console.WriteLine(JsonSerializer.Serialize(data, Json)); Console.Out.Flush(); }
     }
     static bool Flag(JsonElement q, string name) => q.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+    // Reuse an already running bridge for the same connected-device query as
+    // BluetoothBattery.Connections. Never connect, pair, or query battery levels.
+    static async Task BluetoothLinks(int request)
+    {
+        const string address = "System.Devices.Aep.DeviceAddress";
+        const string type = "bluetooth-links";
+        if (ReadingLinks) { Emit(new { type, request, failed = true }); return; }
+        ReadingLinks = true;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string[] selectors = [
+                BluetoothDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected),
+                BluetoothLEDevice.GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus.Connected)
+            ];
+            foreach (string selector in selectors)
+            {
+                var devices = await DeviceInformation.FindAllAsync(selector, new[] { address }).AsTask(timeout.Token);
+                foreach (var info in devices)
+                {
+                    var id = info.Properties.TryGetValue(address, out var value) && value is not null
+                        ? value.ToString()!.Replace(":", "").Replace("-", "").ToUpperInvariant() : info.Id;
+                    names[id] = info.Name;
+                }
+            }
+            Emit(new { type, request, devices = names.Select(pair => new { id = pair.Key, name = pair.Value }) });
+        }
+        catch (Exception) { Emit(new { type, request, failed = true }); }
+        finally { ReadingLinks = false; }
+    }
+
     static async Task Command(JsonElement q)
     {
         try
         {
             string op = q.Get("op").Text();
             if (op == "quit") { Ui.InvokeShutdown(); return; }
+            if (op == "bluetooth-links") { await BluetoothLinks(q.GetProperty("request").GetInt32()); return; }
             if (op == "history")
             {
                 var range = q.Get("range").Text();

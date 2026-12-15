@@ -12,7 +12,8 @@ from taskbar_xaml import effect_key, effect_settings, taskbar_surfaces_requested
 MODES = [('跟随系统', 'system'), ('全透明', 'clear'), ('自定义颜色', 'color'),
          ('亚克力模糊', 'acrylic'), ('玻璃模糊', 'glass')]
 BACKEND_VERSION = '2026.2-flyouts-2'
-BACKEND_FILES = ('ExplorerTAP.dll', 'ExplorerHooks.dll')
+BACKEND_LIBRARIES = ('ExplorerTAP.dll', 'ExplorerHooks.dll')
+BACKEND_FILES = (*BACKEND_LIBRARIES, 'Xaml.dll', 'ProgramLog.dll', 'resources.pri', 'TranslucentTB.exe')
 
 
 class AccentPolicy(ctypes.Structure):
@@ -44,19 +45,22 @@ def accent_policy(mode, color, opacity):
     return AccentPolicy(0, 0, 0, 0)
 
 
-def backend_ready(directory):
+def backend_ready(directory, files=BACKEND_FILES):
     try:
         return all((directory / name).is_file() and (directory / name).stat().st_size > 0
-                   for name in BACKEND_FILES)
+                   for name in files)
     except OSError:
         return False
 
 
 def upgrade_installed_backend(payload, directory):
     # Existing installations already have the Windows UI prerequisites.
-    if directory.exists() or not any((directory.with_name(old) / 'TranslucentTB.exe').is_file()
-                                     for old in ('2026.2-tray-menu-windowed', '2026.2-tray-menu-input', '2026.2-tray-menu',
-                                                 '2026.2-tray', '2026.2-xamlroot', '2026.2')):
+    if directory.exists():
+        if backend_ready(directory) or not backend_ready(directory, BACKEND_LIBRARIES):
+            return
+    elif not any((directory.with_name(old) / 'TranslucentTB.exe').is_file()
+                 for old in ('2026.2-tray-menu-windowed', '2026.2-tray-menu-input', '2026.2-tray-menu',
+                             '2026.2-tray', '2026.2-xamlroot', '2026.2')):
         return
     source = payload / 'backend'
     if not backend_ready(source):
@@ -64,10 +68,25 @@ def upgrade_installed_backend(payload, directory):
     with TemporaryDirectory(prefix='taskbar-update-',dir=directory.parent) as stage:
         copy = Path(stage) / 'backend'
         copytree(source,copy)
-        try:
-            copy.rename(directory)
-        except FileExistsError:
-            pass  # Another Dock instance finished staging first.
+        if not directory.exists():
+            try:
+                copy.rename(directory)
+                return
+            except FileExistsError:
+                pass  # Another Dock instance finished staging first.
+        # The shared-host release installed just the Explorer libraries at
+        # this path. Keep loaded DLLs and user settings, fill missing files
+        # atomically on Windows and make the standalone EXE available last.
+        for file in sorted(copy.rglob('*'), key=lambda p: p.name == 'TranslucentTB.exe'):
+            if not file.is_file():
+                continue
+            target = directory / file.relative_to(copy)
+            if not target.exists():
+                target.parent.mkdir(parents=True,exist_ok=True)
+                try:
+                    file.rename(target)
+                except FileExistsError:
+                    pass
 
 
 class _TaskbarEvents(QObject):

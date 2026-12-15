@@ -8,9 +8,8 @@ from PyQt5.QtWidgets import QApplication
 
 
 def deck_program():
-    if getattr(sys, 'frozen', False):
-        return Path(sys._MEIPASS) / 'deck-bridge/BigFishDeckBridge.dll'
-    return Path(__file__).resolve().parents[1] / 'artifacts/deck-bridge/BigFishDeckBridge.exe'
+    root = Path(sys._MEIPASS) if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1] / 'artifacts'
+    return root / 'deck-bridge/BigFishDeckBridge.exe'
 
 
 def start_headless(process, executable, data_dir, runtime):
@@ -48,6 +47,7 @@ class DeckBridge(QObject):
         self.failures=0
         self.launched_at=0.
         self.launch_timed_out=False
+        self.supports_links=False
         self.process=QProcess(self);self.process.readyReadStandardOutput.connect(self.read)
         self.process.readyReadStandardError.connect(self.process.readAllStandardError)
         self.process.errorOccurred.connect(self.failed);self.process.finished.connect(self.finished)
@@ -217,7 +217,11 @@ class DeckBridge(QObject):
 
     def send(self,**data):
         if not self.closed and self.process.state()!=QProcess.NotRunning:
-            self.process.write((json.dumps(data,ensure_ascii=False)+'\n').encode('utf-8'))
+            return self.process.write((json.dumps(data,ensure_ascii=False)+'\n').encode('utf-8'))>0
+        return False
+
+    def request_links(self,request):
+        return self.supports_links and not self.idling and self.send(op='bluetooth-links',request=request)
 
     def read(self):
         self.buffer.extend(bytes(self.process.readAllStandardOutput()))
@@ -230,7 +234,12 @@ class DeckBridge(QObject):
     def accept(self,data):
         kind=data.get('type');cfg=self.owner.cfg
         if kind=='ready':
+            self.supports_links=data.get('bluetoothLinks') is True
             self.launch_watch.stop()
+            return
+        if kind=='bluetooth-links':
+            if not self.closed and self.owner.deck is self and self.owner.indicators:
+                self.owner.indicators.bridge_links(data)
             return
         if kind=='spectrum':
             window=getattr(self.owner.runtime,'spectrum',None)
@@ -275,6 +284,7 @@ class DeckBridge(QObject):
             self.process.kill()
 
     def finished(self,*args):
+        self.supports_links=False
         if self.closed:return
         self.launch_watch.stop()
         if self.idling:

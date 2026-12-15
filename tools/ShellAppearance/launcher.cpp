@@ -56,12 +56,6 @@ static int dispatch(int count,wchar_t** args,const std::filesystem::path& payloa
     return 2;
 }
 
-#ifdef DOCK_COMPONENT
-extern "C" __declspec(dllexport) int WINAPI DockComponentMainW(int count,wchar_t** args) {
-    if(count==2&&wcscmp(args[1],L"--self-test")==0)return 0;
-    return count==5?dispatch(count-1,args+1,args[1]):2;
-}
-#else
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     wchar_t executable[32768];
     if(!GetModuleFileNameW(nullptr,executable,32768))return 2;
@@ -72,4 +66,3 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     LocalFree(args);
     return result;
 }
-#endif

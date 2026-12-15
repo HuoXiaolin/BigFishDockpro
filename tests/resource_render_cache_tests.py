@@ -343,6 +343,47 @@ def check_folded_marquees(window, checks):
     checks.append('Folded text: independent weather, mail and agenda cycles, clipped movement, stable short titles, motion off and cached layer reuse.')
 
 
+def check_halo_cache(window,checks):
+    """Scrolling and flipping use |= and must never grow the saved stroke."""
+    import resource_compact as compact
+    from PyQt5.QtCore import QRect
+    from math import ceil
+
+    def draw(phase,dpr):
+        frame = QImage(ceil(window.width()*dpr),ceil(window.height()*dpr),QImage.Format_ARGB32_Premultiplied)
+        frame.setDevicePixelRatio(dpr)
+        frame.fill(Qt.transparent)
+        p = QPainter(frame)
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
+            window.halo_phase=phase
+            compact.paint_halo(window,p)
+        finally:p.end()
+        return frame
+
+    phase=window.halo_phase
+    try:
+        with patch.dict(window.service.cfg,resource_halo=True,resource_halo_color_mode='orchid'):
+            for dpr in (1.,1.25,2.):
+                actual=draw(.19,dpr)
+                mask=window._halo_mask
+                assert mask and mask[0]==dpr and draw(.58,dpr)!=actual and window._halo_mask is mask
+                with patch.object(compact,'_compact_halo',return_value=False):
+                    expected=draw(.19,dpr)
+                # Premultiplied samples allow small palette and opacity rounding errors.
+                a=actual.constBits().asstring(actual.sizeInBytes())
+                b=expected.constBits().asstring(expected.sizeInBytes())
+                error=max(abs(x-y) for x,y in zip(a,b))
+                assert error<=12,(dpr,error)
+                damage=compact.halo_damage(window)
+                center=window.rect().center()
+                damage|=QRegion(QRect(center,window.rect().bottomRight()))
+                assert damage.contains(center) and not compact.halo_damage(window).contains(center)
+    finally:
+        window.halo_phase=phase
+    checks.append('Compact halo matches the vector strokes across DPI changes. Scrolling never mutates the saved region.')
+
+
 def run(api, runtime, app, output, checks):
     import resource_compact as compact
     from resource_options import DEFAULTS
@@ -448,6 +489,7 @@ def run(api, runtime, app, output, checks):
         assert partial==render(False,damage=damage) and window.compact_bounds==hit_targets
 
         # The dirty halo region must include every changed pixel, including corners.
+        check_halo_cache(window,checks)
         for folded, size in ((True, (500, 35)), (False, (500, 280))):
             service.auto_compact = folded
             window.resize(*size)

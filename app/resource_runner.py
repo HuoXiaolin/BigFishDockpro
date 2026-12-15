@@ -131,6 +131,7 @@ class RunningAnimal(QObject):
         self.next_frame = 0.0
         self.frame_remaining = 1.0
         self.tray = ReadoutTrayIcon(self) if target == 'tray' else None
+        self.frame_writer = None
         if self.tray is not None:
             self.tray.setContextMenu(service.runtime.tray.contextMenu())
             self.tray.activated.connect(self.tray_activated)
@@ -249,7 +250,16 @@ class RunningAnimal(QObject):
             return
         self.frame = frame
         if self.tray is not None:
-            self.tray.setIcon(tray_frame(self.animal, self.frame))
+            icon = tray_frame(self.animal, self.frame)
+            if self.frame_writer and self.frame_writer.hwnd != self.tray.hwnd:
+                self.frame_writer.close()
+                self.frame_writer = None
+            if self.tray.hwnd and self.frame_writer is None:
+                from tray_animation import TrayFrames
+                self.frame_writer = TrayFrames(self.tray.hwnd)
+                self.tray.destroyed.connect(self.frame_writer.close)
+            if not self.frame_writer or not self.frame_writer.post(icon):
+                self.tray.setIcon(icon)
         else:
             window = self.service.window
             window.update(capsule_rect(window))
@@ -264,6 +274,7 @@ class RunningAnimal(QObject):
     def close(self):
         self.timer.stop()
         if self.tray is not None:
+            if self.frame_writer:self.frame_writer.close()
             self.tray.hide()
             _tray_frames.cache_clear()
         else:

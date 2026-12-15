@@ -2,7 +2,6 @@
 import ctypes
 import json
 import os
-import sys
 from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path
@@ -278,13 +277,7 @@ class XamlTaskbar:
         # signals. Qt would otherwise buffer unread output for its entire lifetime.
         self.process.setStandardOutputFile(QProcess.nullDevice())
         self.process.setStandardErrorFile(QProcess.nullDevice())
-        if getattr(sys, 'frozen', False):
-            from component_process import hosted
-            executable, *parameters = hosted('taskbar', [os.getpid()])
-            self.program = Path(executable)
-            self.process.setArguments(parameters)
-        else:
-            self.program = self.directory / 'TranslucentTB.exe'
+        self.program = self.directory / 'TranslucentTB.exe'
         self.process.setProgram(str(self.program))
         self.process.setWorkingDirectory(str(self.directory))
         self.process.finished.connect(self.finished)

@@ -41,8 +41,8 @@ Name: "taskbar"; Description: "安装 Windows 11 任务栏效果组件（离线�
 [Files]
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-Source: "..\artifacts\taskbar-payload\backend\*"; Excludes: "TranslucentTB.exe,Xaml.dll,ProgramLog.dll,resources.pri,Assets"; DestDir: "{localappdata}\BigFishDock\TaskbarBackend\2026.2-flyouts-2"; Tasks: taskbar; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\artifacts\taskbar-payload\backend\*"; Excludes: "TranslucentTB.exe,Xaml.dll,ProgramLog.dll,resources.pri,Assets"; DestDir: "{app}\_internal\taskbar-payload\backend"; Check: SupportsTaskbarComponent; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\artifacts\taskbar-payload\backend\*"; DestDir: "{localappdata}\BigFishDock\TaskbarBackend\2026.2-flyouts-2"; Tasks: taskbar; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\artifacts\taskbar-payload\backend\*"; DestDir: "{app}\_internal\taskbar-payload\backend"; Check: SupportsTaskbarComponent; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\artifacts\taskbar-payload\VCLibs-x64.appx"; DestDir: "{app}\_internal\taskbar-payload"; Check: SupportsTaskbarComponent; Flags: ignoreversion
 Source: "..\artifacts\taskbar-payload\WinUI-x64.appx"; DestDir: "{app}\_internal\taskbar-payload"; Check: SupportsTaskbarComponent; Flags: ignoreversion
 Source: "install_taskbar_frameworks.ps1"; DestDir: "{app}\_internal\taskbar-payload"; Check: SupportsTaskbarComponent; Flags: ignoreversion

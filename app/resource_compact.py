@@ -4,7 +4,7 @@ from datetime import datetime
 from math import atan2, ceil, degrees, sqrt, tau
 import time
 from PyQt5.QtCore import Qt,QRectF,QPointF,QSizeF
-from PyQt5.QtGui import QColor,QFont,QFontMetrics,QFontMetricsF,QPainter,QPainterPath,QPainterPathStroker,QPen,QPixmap,QConicalGradient,QLinearGradient,QBrush,QRegion,QTransform
+from PyQt5.QtGui import QColor,QFont,QFontMetrics,QFontMetricsF,QImage,QPainter,QPainterPath,QPainterPathStroker,QPen,QPixmap,QConicalGradient,QLinearGradient,QBrush,QRegion,QTransform
 from resource_status import connection_labels,metric_ink,metric_number
 from resource_traffic import amount
 from resource_labels import readout_label
@@ -83,12 +83,15 @@ def halo_default_color(cfg, light):
     return cfg.get('theme_color') or ('#297bc9' if light else '#78c9ff')
 
 
+HALO_STROKES = ((7, 30), (4, 65), (1.5, 230))
+
+
 @lru_cache(maxsize=len(SPECTRUM_PALETTES) + 1)
 def halo_brushes(mode='rainbow'):
     preset = SPECTRUM_PALETTES.get(mode)
     colors = tuple(map(QColor, preset[1])) if preset else HALO_RAINBOW
     layers = []
-    for width, alpha in ((7, 30), (4, 65), (1.5, 230)):
+    for width, alpha in HALO_STROKES:
         gradient = QConicalGradient(QPointF(0, 0), 0)
         for i, color in enumerate((*colors, colors[0])):
             ink = QColor(color)
@@ -96,6 +99,69 @@ def halo_brushes(mode='rainbow'):
             gradient.setColorAt(i / len(colors), ink)
         layers.append((width, QBrush(gradient)))
     return tuple(layers)
+
+
+@lru_cache(maxsize=len(SPECTRUM_PALETTES) + 1)
+def _halo_palette(mode):
+    gradient = QLinearGradient(0,0,256,0)
+    for pos, color in halo_brushes(mode)[0][1].gradient().stops():
+        color.setAlpha(255)
+        gradient.setColorAt(pos, color)
+    strip = QImage(256,1,QImage.Format_RGB32)
+    painter = QPainter(strip)
+    painter.fillRect(strip.rect(),gradient)
+    painter.end()
+    return [strip.pixel(x,0) for x in range(256)]
+
+
+def _compact_halo(target, painter, mode, transform):
+    # The three strokes share the same colour field. Cache their alpha and
+    # angular position at native DPI. Rotate only the 256-entry palette.
+    dpr = painter.device().devicePixelRatioF()
+    width, height = ceil(target.width()*dpr), ceil(target.height()*dpr)
+    if width * height > 128 * 1024:
+        return False
+    cached = getattr(target, '_halo_mask', None)
+    if cached is None or cached[0] != dpr:
+        mask = QImage(width, height, QImage.Format_ARGB32_Premultiplied)
+        if mask.isNull():return False
+        mask.setDevicePixelRatio(dpr)
+        mask.fill(Qt.transparent)
+        stroke = QPainter(mask)
+        try:
+            stroke.setRenderHint(QPainter.Antialiasing)
+            for size, alpha in HALO_STROKES:
+                stroke.setPen(QPen(QColor(255,255,255,alpha),size,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+                stroke.drawPath(target.halo_path)
+        finally:
+            stroke.end()
+        angles = QImage(width,height,QImage.Format_Grayscale8)
+        if angles.isNull():return False
+        angles.setDevicePixelRatio(dpr)
+        angles.fill(0)
+        gradient = QConicalGradient(QPointF(),0)
+        gradient.setColorAt(0,Qt.black)
+        gradient.setColorAt(1,Qt.white)
+        brush = QBrush(gradient)
+        brush.setTransform(transform)
+        field = QPainter(angles)
+        field.fillRect(target.rect(),brush)
+        field.end()
+        if not angles.reinterpretAsFormat(QImage.Format_Indexed8):return False
+        target._halo_mask = cached = (dpr, mask, angles)
+    palette = _halo_palette(mode)
+    offset = round(target.halo_phase * 256) % 256
+    cached[2].setColorTable(palette[-offset:] + palette[:-offset])
+    frame = cached[2].convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    if frame.isNull():return False
+    field = QPainter(frame)
+    try:
+        field.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        field.drawImage(QPointF(),cached[1])
+    finally:
+        field.end()
+    painter.drawImage(QPointF(), frame)
+    return True
 
 
 @lru_cache(maxsize=24)
@@ -165,6 +231,7 @@ def paint_halo(window,p,damage=None,fold=None,*,ball_widget=None):
         else:target.halo_path=window.liquid.shape(r,radius)
         target.halo_length=target.halo_path.length()
         target.halo_key=key
+        target._halo_mask=None
         stroke=QPainterPathStroker();stroke.setWidth(10);stroke.setJoinStyle(Qt.RoundJoin)
         target.halo_region=QRegion(stroke.createStroke(target.halo_path).toFillPolygon().toPolygon())
     if damage is not None and not damage.intersects(target.halo_region):return
@@ -176,6 +243,8 @@ def paint_halo(window,p,damage=None,fold=None,*,ball_widget=None):
         light = window.colors['light']
         color = cfg.get('resource_halo_mono_color') or halo_default_color(cfg, light)
         paint_mono_halo(target.halo_path,target.halo_length,window.halo_phase,p,r,transform,color,light)
+        return
+    if window.service.compact and target is window and _compact_halo(target,p,mode,transform):
         return
     transform.rotate(-window.halo_phase * 360)
     p.save()
@@ -191,7 +260,10 @@ def paint_halo(window,p,damage=None,fold=None,*,ball_widget=None):
 
 def halo_damage(window):
     """The animated stroke never needs to invalidate the cards inside it."""
-    return getattr(window,'halo_region',QRegion(window.rect()))
+    # animate() unions the current frame's text and page damage in place.
+    # Never let these temporary rectangles accumulate in the cached stroke.
+    region = getattr(window, 'halo_region', None)
+    return QRegion(region if region is not None else window.rect())
 
 
 def status_values(service):

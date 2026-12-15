@@ -12,7 +12,7 @@ using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Enumeration;
 using Windows.Storage.Streams;
 
-public static class BluetoothBattery {
+internal static class BluetoothBattery {
     // The inbox .NET compiler references split OS WinMD files. Await their native
     // completion callback directly, without depending on a separately installed SDK.
     internal static System.Runtime.CompilerServices.TaskAwaiter<T> GetAwaiter<T>(this Windows.Foundation.IAsyncOperation<T> op) {
@@ -153,10 +153,6 @@ public static class BluetoothBattery {
             }
         }
         return found.Values.ToList();
-    }
-
-    public static int RunHosted(string arguments) {
-        return Main(new JavaScriptSerializer().Deserialize<string[]>(arguments));
     }
 
     [MTAThread]

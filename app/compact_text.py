@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QStaticText
 
 
 MARQUEE_SPEED = 32
@@ -37,6 +37,13 @@ class MarqueeLine:
     since: float = 0.
     shift: float = 0.
 
+    def __post_init__(self):
+        # Keep the shaped glyphs with this visible line only. Scrolling changes
+        # the translation, not the font, text or glyph positions.
+        self.glyphs = QStaticText(self.label)
+        self.glyphs.setTextFormat(Qt.PlainText)
+        self.top = -QFontMetricsF(self.font).ascent()
+
     def paint(self, painter, now):
         self.shift = marquee_frame(now-self.since, self.span)[0]
         painter.save()
@@ -45,9 +52,9 @@ class MarqueeLine:
         painter.setPen(self.ink)
         painter.translate(self.area.left()-self.shift, self.baseline)
         painter.scale(self.scale, self.scale)
-        painter.drawText(QPointF(), self.label)
+        painter.drawStaticText(QPointF(0,self.top), self.glyphs)
         if self.span-self.shift < self.area.width():
-            painter.drawText(QPointF(self.span/self.scale, 0), self.label)
+            painter.drawStaticText(QPointF(self.span/self.scale,self.top), self.glyphs)
         painter.restore()
 
 

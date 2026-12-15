@@ -3,11 +3,12 @@ from collections import namedtuple
 import ctypes as C
 from ctypes import wintypes as W
 from heapq import nlargest
+from component_process import COMPONENT_ROLES, member_identity
 import os
 import sys
 
 Process = namedtuple('Process','pid parent born name ticks memory')
-OWNED_IMAGES = {'bigfishdockpro','desktopresourceprobe','presentmon','translucenttb'}
+OWNED_IMAGES = {'bigfishdockpro', *COMPONENT_ROLES}
 
 
 class UnicodeName(C.Structure):
@@ -50,7 +51,8 @@ def group_members(records,main_pid,launcher):
                 members.add(row.pid)
                 break
             parent=records.get(item.parent)
-            if not parent or parent.born>item.born or parent.name.casefold() not in OWNED_IMAGES:break
+            if not parent or parent.born>item.born:break
+            if parent.pid not in members and parent.name.casefold() not in OWNED_IMAGES:break
             item=parent
     return members
 
@@ -92,19 +94,26 @@ class ProcessRanking:
             offset+=row.next
         return rows
 
-    def sample(self,now):
+    def sample(self,now,*,own_only=False):
         records=self.snapshot()
         if not records:return None
         divisor=(now-self.at)*100000*(os.cpu_count() or 1)
         members=group_members(records,self.main,self.launcher)
         entries=[];detail=[]
-        for row in records.values():
+        selected = [records[pid] for pid in members] if own_only else records.values()
+        for row in selected:
             old=self.previous.get(row.pid)
             cpu=min(100.,(row.ticks-old[1])/divisor) if old and old[0]==row.born and row.ticks>=old[1] and divisor>0 else None
-            entry=(row.name,row.pid,cpu,row.memory)
-            if row.pid in members:detail.append(entry)
-            else:entries.append(entry)
-        self.previous={r.pid:(r.born,r.ticks) for r in records.values()};self.at=now
+            if row.pid in members:
+                image,role=member_identity(row.pid,self.main,self.launcher,row.name)
+                if own_only:
+                    detail.append((image,row.pid,cpu,row.memory,role))
+                else:
+                    label=f'{image} · {role}' if role else image
+                    detail.append((label,row.pid,cpu,row.memory))
+            else:entries.append((row.name,row.pid,cpu,row.memory))
+        self.previous={r.pid:(r.born,r.ticks) for r in selected};self.at=now
+        if own_only:return detail
         if detail:
             rates=[r[2] for r in detail if r[2] is not None]
             title='大肥鱼Dock' if len(detail)==1 else f'大肥鱼Dock ({len(detail)})'
