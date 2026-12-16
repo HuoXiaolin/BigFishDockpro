@@ -219,11 +219,24 @@ def run(api,runtime,root,output,checks):
         cfg.update(api.normalize_features(cfg));api.save_config(cfg);manager=runtime.panels=DesktopPanels(runtime,roots=[]);manager.apply_settings();app.processEvents()
         a,b=manager.windows['a'],manager.windows['b'];before=list(a.bounds())
         cfg['motion_enabled']=True
+        paths=[]
+        for i in range(14):
+            path=Path(root)/f'fold-grid-{i:02}.txt'
+            path.touch()
+            paths.append(str(path))
+        assert manager.add_paths('a',paths)
+        def positions():
+            return [a.list.visualItemRect(a.list.item(i)).topLeft() for i in range(a.list.count())]
         for shape in ('bar','capsule','ball'):
             assert manager.update_panel('a',fold={'style':shape,'ratio':55})
             a.collapse()
             sample_transition(a,Path(output)/('fold-card-'+shape+'.png'))
-            a.expand();sample_transition(a)
+            a.expand()
+            initial=positions()
+            assert len(initial)==14 and not a.fit_timer.isActive()
+            sample_transition(a)
+            app.processEvents()
+            assert positions()==initial
             assert list(a.bounds())==before
         a.collapse();a._fold_surface.animation.setCurrentTime(86)
         surface=a._fold_surface

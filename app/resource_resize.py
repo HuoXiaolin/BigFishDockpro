@@ -88,6 +88,7 @@ class ResizeEdges:
                     if not isinstance(child,ResizeEdge):break
                     front.append(child)
         for key,handle in self.handles.items():
-            handle.setGeometry(*boxes[key])
+            if show and handle.geometry().getRect()!=boxes[key]:
+                handle.setGeometry(*boxes[key])
             if handle.isHidden()==show:handle.setVisible(show)
             if show and handle not in front:handle.raise_()

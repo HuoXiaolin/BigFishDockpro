@@ -371,9 +371,8 @@ class DesktopPanel(Foldable,QDialog):
         body.addWidget(self.content, 1)
         self.query.textChanged.connect(self.render)
         self.setGeometry(*self.model.get('geometry', self.default_geometry))
-        self.apply_options()
-        self.set_collapsed_geometry(bool(self.model.get('collapsed')))
-        self.restoring = False
+        # DesktopPanels.sync_windows applies the final tab group's options
+        # and collapsed geometry once, after registering this window.
 
     def update_tabs(self, models):
         self.tabs.blockSignals(True)
@@ -387,7 +386,7 @@ class DesktopPanel(Foldable,QDialog):
                 self.tabs.setTabData(index, identity)
         for index,(identity,name) in enumerate(expected):
             if identity==self.identity and not self.tabs.pressing and self.tabs.currentIndex()!=index: self.tabs.setCurrentIndex(index)
-        self.update_tab_icons()
+        if not self.restoring:self.update_tab_icons()
         merged = self.manager.is_merged(self.identity)
         self.tabs.setVisible(merged)
         self.tabs.blockSignals(False)
@@ -714,7 +713,7 @@ class DesktopPanel(Foldable,QDialog):
         # Preserve freely chosen dimensions, including when merged pages switch.
         self.fit_timer.stop()
         self.list.doItemsLayout()
-        self.list.align_icons(self.model.get('icon_alignment','center'))
+        self.list.align_icons(self.model.get('icon_alignment','left'))
         self.notice.update()
 
     def set_compact(self, enabled):
@@ -796,7 +795,7 @@ class DesktopPanel(Foldable,QDialog):
                for key,title in [('small','小图标'),('large','大图标'),('list','列表')]]
         commands.append(('显示方式',views))
         if self.model.get('view','small')!='list':
-            alignment=self.model.get('icon_alignment','center')
+            alignment=self.model.get('icon_alignment','left')
             commands.append(('图标对齐',[(title+('（当前）' if value==alignment else ''),
                              lambda mode=value:self.manager.update_panel(identity,icon_alignment=mode))
                             for title,value in ICON_ALIGNMENTS]))
@@ -889,7 +888,7 @@ class DesktopPanel(Foldable,QDialog):
             align=menu.addMenu('图标对齐')
             for title,value in ICON_ALIGNMENTS:
                 action=align.addAction(title);action.setCheckable(True)
-                action.setChecked(self.model.get('icon_alignment','center')==value)
+                action.setChecked(self.model.get('icon_alignment','left')==value)
                 action.triggered.connect(lambda checked=False,mode=value:self.manager.update_panel(self.identity,icon_alignment=mode))
         return views
 
@@ -1061,7 +1060,13 @@ class DesktopPanel(Foldable,QDialog):
         if not collapsed:
             if self.isVisible() and getattr(self,'_idle_state',None) is not None:
                 self.render(prepare=True)
-            self.fit_timer.start(0)
+            # Capture the same rows/columns that will remain after the proxy exits.
+            if self.isVisible():
+                self.layout().activate()
+                self.content.layout().activate()
+                self.fit_content()
+            else:
+                self.fit_timer.start(0)
         self.restoring = False
         if self.isVisible():
             self.refresh_timer.stop()
@@ -1449,7 +1454,7 @@ class PanelOptions(QDialog):
         self.icon_alignment=ModernComboBox()
         for title,value in ICON_ALIGNMENTS:self.icon_alignment.addItem(title,value)
         self.icon_alignment.setAccessibleName('当前分类的图标对齐')
-        self.icon_alignment.setCurrentIndex(self.icon_alignment.findData(panel.model.get('icon_alignment','center')))
+        self.icon_alignment.setCurrentIndex(self.icon_alignment.findData(panel.model.get('icon_alignment','left')))
         behavior.addRow('当前分类的图标对齐',self.icon_alignment)
         self.text_size=ModernSpinBox()
         self.text_size.setRange(8,48)

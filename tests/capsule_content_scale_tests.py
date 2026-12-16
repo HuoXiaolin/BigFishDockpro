@@ -67,6 +67,59 @@ def check_live_detail(app, checks):
         owner.deleteLater()
 
 
+def check_released_detail(service, app, checks):
+    """An animated reopen must paint the body even after full page eviction."""
+    from folding_tests import sample_transition
+    with patch.dict(service.cfg, resource_enabled=True, resource_auto_hide=False,
+                    resource_collapsed=False, motion_enabled=True, resource_edge_hide=False,
+                    resource_app_fold='off', resource_capsule_taskbar=False, resource_fold='pill',
+                    resource_component_locations={}, resource_weather=True, resource_open_page='weather',
+                    resource_compact_auto_width=False, resource_compact_width=480, resource_runner_enabled=False,
+                    resource_content_scale=90, resource_expanded_width=480, resource_expanded_height=282), \
+            patch.object(service, 'auto_compact', None):
+        service.sync()
+        w=service.window
+        w.select_page('weather')
+        app.processEvents()
+        retired=w.view('weather')
+        assert service.fold(True, automatic=True)
+        sample_transition(w)
+        w.release_inactive_views()
+        assert retired.isHidden()
+        assert w.scaled_detail is None and w.detail.parentWidget() is w
+        assert service.fold(False, automatic=True)
+        sample_transition(w)
+        for key in ('weather','resources','weather'):
+            if w.page_key!=key:w.select_page(key)
+            app.processEvents()
+            assert w.detail.isVisible() and w.detail.updatesEnabled(),key
+            assert w.weather_view.cards.isVisible() if key=='weather' else w.scroll.isVisible()
+            # The glass and title bar alone still produce a non-null grab.
+            # Compare the body with the proxy hidden to check actual pixels.
+            view=w.scaled_detail
+            body=w.grab(view.geometry()).toImage()
+            view.proxy.setOpacity(0.)
+            try:
+                assert body!=w.grab(view.geometry()).toImage(),key
+            finally:
+                view.proxy.setOpacity(1.)
+        checks.append('Animated reopen at 90% after releasing the embedded page paints weather, resources and weather again.')
+        # A compact weather hit should not build the configured dashboard first.
+        service.cfg['resource_open_page']='resources'
+        assert service.fold(True, automatic=True)
+        sample_transition(w)
+        w.release_inactive_views()
+        with patch.object(w,'compact_shown',['weather']),patch.object(w,'compact_bounds',[QRectF(w.rect())]), \
+                patch.object(w,'reminder_kinds',[]),patch.object(w,'status_bounds',{}), \
+                patch.object(w,'refresh',wraps=w.refresh) as refresh:
+            w.expand_from(w.rect().center(),automatic=True)
+            refresh.assert_called_once()
+        sample_transition(w)
+        assert w.page_key=='weather' and w.weather_view.cards.isVisible() and w.detail.updatesEnabled()
+        assert w.dashboard is None and service.cfg['resource_open_page']=='resources'
+        checks.append('A weather hit after eviction opens directly with one refresh and keeps the default page.')
+
+
 def run(api, runtime, app, output, checks):
     check_live_detail(app, checks)
     from capsule_order import PageTurns
@@ -87,6 +140,7 @@ def run(api, runtime, app, output, checks):
                   resource_alert_almanac=False,resource_alert_volume=True,resource_content_scale=100)
     readings=[('weather','滨海新区','8℃',dict(temperature=8,code=2)),('cpu','CPU','28%','')]
     try:
+        check_released_detail(service,app,checks)
         with patch.dict(cfg,settings),patch('resource_compact.compact_values',return_value=readings), \
                 patch('resource_compact.compact_badges',return_value=([],0)),patch('resource_compact.status_values',return_value=[]):
             service.sync()

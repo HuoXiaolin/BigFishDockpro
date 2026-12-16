@@ -711,7 +711,7 @@ class IconProvider(object):
         hicon=extract_card_hicon(sys.modules[__name__],path,px,hide_shortcut=hide_shortcut)
         return hicon_to_qimage(hicon) if hicon else None
 
-    def get(self, path, px, custom=False, shell_state=False, hide_shortcut=False, icon_index=0, *, cache_result=True, on_stale=None):
+    def get(self, path, px, custom=False, shell_state=False, hide_shortcut=False, icon_index=0, *, cache_result=True, on_stale=None, on_shell_miss=None):
         state=None
         if shell_state:
             try:
@@ -735,6 +735,8 @@ class IconProvider(object):
             expired = self.cache.pop(key)
             self.shell_until.pop(key)
             self.cache_bytes -= expired.width()*expired.height()*expired.depth()//8
+        if shell_state and on_shell_miss is not None:
+            return on_shell_miss(key)
         pm = None
         if shell_state:
             try:
@@ -809,6 +811,13 @@ class IconProvider(object):
 
     def replace_shell(self, key, previous, image):
         old=self.cache.get(key)
+        if previous is None:
+            # A concurrent load may already have filled this exact cache key.
+            if old is not None:return old
+            pm=QPixmap.fromImage(image)
+            if pm.isNull():return None
+            self.remember(key,pm,True)
+            return pm
         if old is None or old.cacheKey()!=previous:return old
         pm=QPixmap.fromImage(image)
         if pm.isNull():return old
@@ -855,6 +864,9 @@ class Dock(QWidget):
 
         from screen_layout import screen_records, scale
         displays=screen_records()
+        # Use the same work area as DisplayLayout from the first layout.
+        # An unchanged primary screen must not rebuild all the launchers twice.
+        self._display_area=QRect(*displays[0]['area']) if displays else None
         self.display_scale=scale(cfg.get('display_layout',{}).get('dock',{}),displays[0] if displays else None)
         self.base_icon = int(cfg["icon_size"])
         self.ui_mult = self._ui_mult()
@@ -2816,7 +2828,10 @@ def main():
 
     def initialize():
         from platform_services import set_priority
-        set_priority('normal' if '--autostart' in args else cfg['startup_priority'])
+        priority=cfg['startup_priority']
+        # Honour low priority during logon. Apply an above-normal priority
+        # only after Dock has restored its own windows.
+        set_priority('normal' if '--autostart' in args and priority=='high' else priority)
         dock = Dock(cfg, preview=bool(probe and probe.fresh))
         tray = DockTray(dock)
         dock.tray = tray
@@ -2828,15 +2843,10 @@ def main():
         if cfg.get('dock_visible', True):
             dock.show()
         from runtime_controller import RuntimeController
-        tray.runtime = RuntimeController(dock, tray, sys.modules[__name__], from_logon='--autostart' in args)
+        tray.runtime = RuntimeController(dock, tray, sys.modules[__name__], from_logon='--autostart' in args,
+                                         startup_ready=complete_startup)
         dock.winId()  # A hidden instance still needs its settings-wake HWND.
         state.update(dock=dock, tray=tray, runtime=tray.runtime)
-        if cfg['check_updates_on_start']:
-            QTimer.singleShot(2000, tray.runtime.updater.check)
-        log('启动完成，共 %d 个入口' % len(cfg['items']))
-        # First-time widget creation and icon extraction run on this Qt thread.
-        # Start the animation after that work, so none of it holds a visible frame.
-        QTimer.singleShot(0, complete_startup)
 
     def finish_startup():
         if probe or state.get('closing'):
@@ -2854,6 +2864,10 @@ def main():
         finish_startup()
 
     def complete_startup():
+        if state.get('closing') or state['runtime'].closed:return
+        if cfg['check_updates_on_start']:
+            QTimer.singleShot(2000, state['runtime'].updater.check)
+        log('启动完成，共 %d 个入口' % len(cfg['items']))
         if cfg['startup_animation']:
             from startup_animation import StartupAnimation
             animation = state['startup_animation'] = StartupAnimation(cfg['startup_animation_style'], cfg['lang'])

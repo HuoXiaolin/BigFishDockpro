@@ -167,6 +167,8 @@ class DeckBridge(QObject):
         if self.owner.runtime.dock.preview:return
         starting=self.process.state()==QProcess.NotRunning
         if starting:
+            from startup_work import defer
+            if defer(self.owner.runtime,'deck',self.configure):return
             wait=getattr(self.owner.runtime,'bridge_start_after',0)-time.monotonic()
             if wait>0:
                 self.restart.start(max(1, round(wait*1000)))

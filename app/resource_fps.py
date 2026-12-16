@@ -186,7 +186,15 @@ class FrameMonitor(QObject):
         self.timer=QTimer(self);self.timer.setInterval(1000);self.timer.timeout.connect(self.tick)
         owner.hardware_changed.connect(self.refresh_scope)
         self.refresh_scope()
-        if not owner.runtime.dock.preview:self.timer.start();self.tick()
+        if not owner.runtime.dock.preview:
+            from startup_work import defer
+            if not defer(owner.runtime,'fps',self.start):self.start()
+
+    def start(self):
+        if self.closed or not allowed():return
+        self.fallback_at=time.monotonic()+(0. if self.display_key else self.FALLBACK_DELAY)
+        self.timer.start()
+        self.tick()
 
     def refresh_scope(self):
         if self.closed:return

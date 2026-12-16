@@ -6,6 +6,96 @@ from types import SimpleNamespace
 from startup_service import inspect_startup, repair_startup, read_entry, split_command
 
 
+def paced_startup(checks):
+    from unittest.mock import patch
+    from PyQt5.QtCore import QObject, QProcess
+    from startup_work import StartupIcons, StartupWork, defer, SERVICE_MS
+
+    calls=[]
+    sensors=SimpleNamespace(process=SimpleNamespace(state=lambda:QProcess.NotRunning))
+    runtime=SimpleNamespace(dock=QObject(),closed=False,session_ending=False,
+                            resources=SimpleNamespace(sensors=sensors,bluetooth=None,
+                                                      peripherals=None,strip=None,window=None))
+    runtime.dock.cfg={'startup_priority':'low'}
+    def steps():
+        calls.append('panels')
+        yield
+        calls.append('clock')
+
+    work=runtime.startup=StartupWork(runtime,steps(),lambda:calls.append('ready'))
+    for name in ('deck','bluetooth','weather','fps','sensors','monitor'):
+        assert defer(runtime,name,lambda key=name:calls.append(key))
+    assert defer(runtime,'monitor',lambda:calls.append('latest'))
+    with patch('startup_work.monotonic',side_effect=[1.,1.4]),patch('startup_work.process_time',side_effect=[0.,.4]):
+        work.advance()
+    assert calls==['panels'] and work.timer.interval()==160
+    with patch('startup_work.monotonic',return_value=2.):
+        work.icons.started()
+        work.advance()
+        assert calls==['panels'] and work.timer.interval()==40
+    with patch('startup_work.monotonic',return_value=3.):
+        assert not work.icons.busy()
+    work.icons.finished()
+    runtime.session_ending=True
+    work.advance()
+    assert calls==['panels']
+    runtime.session_ending=False
+    with patch('startup_work.monotonic',side_effect=[2.,2.4]),patch('startup_work.process_time',side_effect=[0.,.02]):
+        work.advance()
+    assert work.timer.interval()==16
+    work.advance()
+    assert calls==['panels','clock','ready']
+    for name in ('latest','sensors'):
+        work.advance()
+        assert calls[-1]==name and work.timer.interval()==SERVICE_MS
+    sensors.process.state=lambda:QProcess.Running
+    assert not defer(runtime,'monitor',lambda:None)
+    with patch('startup_work.monotonic',return_value=10.):
+        work.advance()
+        assert calls[-1]=='sensors'
+    with patch('startup_work.monotonic',return_value=20.):
+        work.advance()
+        assert calls[-1]=='fps'
+    runtime.resources.sensors=None
+    work.advance()
+    work.advance()
+    work.advance()
+    assert calls==['panels','clock','ready','latest','sensors','fps','weather','bluetooth','deck']
+    assert runtime.startup is None and not work.timer.isActive()
+    def fail():
+        raise OSError('probe unavailable')
+    work=runtime.startup=StartupWork(runtime,iter(()),lambda:None)
+    assert defer(runtime,'screen_fps',fail)
+    assert defer(runtime,'peripherals',lambda:calls.append('peripherals'))
+    work.advance()
+    work.advance()
+    try:
+        work.advance()
+    except OSError:
+        assert work.timer.isActive() and work.timer.interval()==SERVICE_MS
+    else:
+        raise AssertionError('Missing probe error')
+    work.advance()
+    assert calls[-1]=='peripherals' and runtime.startup is None
+    work=runtime.startup=StartupWork(runtime,steps(),lambda:calls.append('unexpected'))
+    assert defer(runtime,'weather',lambda:calls.append('unexpected'))
+    assert not defer(runtime,'weather',lambda:None,immediate=True)
+    assert 'weather' not in work.pending and not defer(runtime,'weather',lambda:None)
+    assert defer(runtime,'sensors',lambda:calls.append('unexpected'))
+    runtime.closed=True
+    work.advance()
+    assert runtime.startup is None and not work.pending and not work.timer.isActive() and calls[-1]=='peripherals'
+    waits=[]
+    cancel=SimpleNamespace(is_set=lambda:False,wait=lambda delay:waits.append(delay) or False)
+    icons=StartupIcons()
+    with patch('startup_work.monotonic',side_effect=[1.,1.,1.05]),patch('startup_work.process_time',side_effect=[0.,0.,.5]):
+        assert icons.wait(cancel) and icons.wait(cancel) and icons.wait(cancel)
+    assert [round(wait,3) for wait in waits]==[.032,.15]
+    cancel.is_set=lambda:True
+    assert not icons.wait(cancel)
+    checks.append('Startup restores UI before collectors, coalesces requests, bounds sensor waits, resumes after cancelled logoff and cancels on exit.')
+
+
 def early_logon(root, checks):
     from unittest.mock import patch
     from startup_service import configure
@@ -50,6 +140,7 @@ def early_logon(root, checks):
 
 
 def run(api, tray, root, checks):
+    paced_startup(checks)
     original_cfg=copy.deepcopy(tray.cfg)
     original=read_entry(api)
     assert not original['error']

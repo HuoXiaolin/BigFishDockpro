@@ -1,13 +1,13 @@
 """Date selection and local agenda in the capsule's card layout."""
 from datetime import date
 from math import ceil
-from PyQt5.QtCore import QDate, QDateTime, QRectF, QSize, Qt, QTimer
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
+from PyQt5.QtCore import QDate, QDateTime, QPointF, QRectF, QSize, Qt, QTimer
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen, QPolygonF
 from PyQt5.QtWidgets import (QAbstractItemView, QBoxLayout, QCalendarWidget, QDateTimeEdit, QDialog, QFormLayout,
-                             QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                             QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QSizePolicy, QStyle, QStyledItemDelegate, QTableView, QToolButton, QVBoxLayout, QWidget)
 from card_design import paint_capsule_card
-from calendar_markers import MARKER_TONES,countdowns,countdown_on,event_last_second,month_markers,paint_markers
+from calendar_markers import MARKER_TONES,countdowns,countdown_on,event_last_second,month_markers
 from resource_agenda import SOURCES
 from resource_charts import DashboardCard, sync_card_controls
 from capsule_visuals import accent, text, ui_font
@@ -34,8 +34,60 @@ def local_time(epoch):
     return QDateTime.fromSecsSinceEpoch(epoch)
 
 
+AGENDA_TONES = {
+    **MARKER_TONES,
+    'dingtalk': ('#1046d1','#70baff'),
+    'opentodo': ('#00604e','#42f6ca'),
+    'feishu': ('#32640d','#b5ed66'),
+    'dida': ('#5924b3','#c2a0ff'),
+    'countdown': ('#a20b65','#ff88d8'),
+    'nexttodo': ('#b12631','#ff9487'),
+}
+
+
 def source_color(source, colors):
-    return MARKER_TONES[source][0 if colors['light'] else 1]
+    return AGENDA_TONES[source][0 if colors['light'] else 1]
+
+
+def draw_key(p,source,x,y,size,colors):
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(source_color(source,colors)))
+    r=size/2
+    box=QRectF(x-r,y-r,size,size)
+    if source=='dingtalk':
+        p.drawRect(box)
+    elif source=='opentodo':
+        p.drawPolygon(QPolygonF([QPointF(x,y-r),QPointF(x+r,y),QPointF(x,y+r),QPointF(x-r,y)]))
+    elif source in ('feishu','nexttodo'):
+        if source=='nexttodo':r=-r
+        p.drawPolygon(QPolygonF([QPointF(x,y-r),QPointF(x+r,y+r),QPointF(x-r,y+r)]))
+    elif source=='tencent':
+        p.drawRoundedRect(box.adjusted(0,r*.4,0,-r*.4),1,1)
+    elif source=='countdown':
+        p.drawRect(QRectF(x-r,y-size*.18,size,size*.36))
+        p.drawRect(QRectF(x-size*.18,y-r,size*.36,size))
+    elif source=='dida':
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(source_color(source,colors)),size*.28))
+        p.drawEllipse(QPointF(x,y),size*.36,size*.36)
+    else:
+        p.drawEllipse(box)
+
+
+class AgendaKey(QLabel):
+    def __init__(self,source,owner):
+        super().__init__(DISPLAY_SOURCES[source])
+        self.source=source
+        self.owner=owner
+        self.setContentsMargins(13,0,0,0)
+        self.setStyleSheet('font-size: 11px; font-weight: 600;')
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        p=QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        draw_key(p,self.source,5,self.height()/2,8,self.owner.colors)
+        p.end()
 
 
 class AgendaCalendar(QCalendarWidget):
@@ -50,11 +102,16 @@ class AgendaCalendar(QCalendarWidget):
         self.setHorizontalHeaderFormat(QCalendarWidget.NoHorizontalHeader)
         self.setDateRange(QDate(1,1,1),QDate(9999,12,31))
         self.setFirstDayOfWeek(Qt.Monday)
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.setFixedHeight(128)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumHeight(126)
+        self.setMaximumHeight(138)
         # Six weeks share the same viewport, even when the platform style uses tall rows.
         grid=self.findChild(QTableView)
         if grid is not None:
+            # Platform header minimums can otherwise push Fri–Sun outside the viewport.
+            grid.horizontalHeader().setMinimumSectionSize(1)
+            grid.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+            grid.verticalHeader().setSectionResizeMode(QHeaderView.Stretch)
             grid.verticalHeader().setMinimumSectionSize(18)
         self.setAccessibleName('日程月历')
         self.setStyleSheet('QCalendarWidget QAbstractItemView {background: transparent; border: 0; padding: 0;'
@@ -73,7 +130,8 @@ class AgendaCalendar(QCalendarWidget):
     def index_month(self, *_):
         first = QDate(self.yearShown(), self.monthShown(), 1)
         # Include the leading and trailing dates shown from adjacent months.
-        first=first.addDays(1-first.dayOfWeek())
+        # Qt includes the preceding week for months starting on Monday.
+        first=max(self.minimumDate(),first.addDays(1-first.dayOfWeek() if first.dayOfWeek()!=1 else -7))
         self.markers=month_markers(self.events or (),self.countdowns,date(first.year(),first.month(),first.day()),42)
         self.updateCells()
 
@@ -96,10 +154,24 @@ class AgendaCalendar(QCalendarWidget):
             painter.drawRoundedRect(highlight, 6, 6)
         ink = colors['ink'] if day.month() == self.monthShown() else colors['muted']
         if selected or today:ink=accent(colors['light'])
-        digits = cell.adjusted(0, 1, 0, -5)
+        digits = cell.adjusted(0, 2, 0, -7)
         text(painter, digits, str(day.day()), ink, 12, selected or today, Qt.AlignHCenter)
         sources=self.markers.get(date(day.year(),day.month(),day.day()),()) if 1<=day.year()<=9999 else ()
-        paint_markers(painter,cell.adjusted(0,0,0,-1),sources,colors['light'])
+        if sources:
+            keys=[key for key in DISPLAY_SOURCES if key in sources]
+            size=min(4.8,cell.height()-14)
+            step=size+2
+            available=cell.width()-2
+            extra=len(keys)*step-2>available
+            count=max(0,int((available-12)//step)) if extra else len(keys)
+            width=count*step+(12 if extra else -2)
+            x=cell.center().x()-width/2
+            y=cell.bottom()-size/2-1.5
+            for key in keys[:count]:
+                draw_key(painter,key,x+size/2,y,size,colors)
+                x+=step
+            if extra:
+                text(painter,QRectF(x,y-5,12,10),f'+{len(keys)-count}',colors['ink'],8,True,Qt.AlignCenter)
         painter.restore()
 
 
@@ -153,7 +225,7 @@ class AgendaView(QWidget):
         self.layout_=QBoxLayout(QBoxLayout.LeftToRight,self)
         self.layout_.setContentsMargins(0,0,0,0);self.layout_.setSpacing(7)
         month=DashboardCard(window,'mint')
-        month_body=QVBoxLayout(month);month_body.setContentsMargins(9,7,9,8);month_body.setSpacing(4)
+        month_body=QVBoxLayout(month);month_body.setContentsMargins(9,6,9,6);month_body.setSpacing(2)
         self.calendar=AgendaCalendar(window)
         navigation = QHBoxLayout()
         navigation.setSpacing(3)
@@ -183,20 +255,11 @@ class AgendaView(QWidget):
             weekdays.addWidget(label, 1)
         month_body.addLayout(weekdays)
         month_body.addWidget(self.calendar)
-        legend = QGridLayout()
-        legend.setHorizontalSpacing(5)
-        legend.setVerticalSpacing(1)
-        columns = 3
-        for column in range(columns):
-            legend.setColumnStretch(column, 1)
+        self.legend_grid = QGridLayout()
+        self.legend_grid.setHorizontalSpacing(4)
+        self.legend_grid.setVerticalSpacing(2)
         self.legend = {}
-        for index, source in enumerate(DISPLAY_SOURCES):
-            label = QLabel()
-            label.setTextFormat(Qt.RichText)
-            label.setStyleSheet('font-size: 9px;')
-            self.legend[source] = label
-            legend.addWidget(label, index // columns, index % columns)
-        month_body.addLayout(legend)
+        month_body.addLayout(self.legend_grid)
         month_body.addStretch(1)
         self.calendar.currentPageChanged.connect(self.update_month)
         self.update_month(self.calendar.yearShown(), self.calendar.monthShown())
@@ -291,13 +354,17 @@ class AgendaView(QWidget):
         if not self.owner.colors:return
         colors=self.owner.colors
         sync_card_controls(self,colors)
-        self.sync_calendar(colors)
         day = self.calendar.selectedDate()
         now = self.model.clock()
         due = {event['id'] for event in self.model.due(now)}
         today=QDate.currentDate()
         events=self.model.events
         items=countdowns(self.owner.service.cfg)
+        sync=self.owner.service.calendar_sync
+        sources=set(sync.states) if sync else set()
+        sources.update(event['source'] for event in events)
+        if items:sources.add('countdown')
+        self.sync_calendar(colors,tuple(key for key in DISPLAY_SOURCES if key in sources))
         self.calendar.set_events(events,items)
         day_start = day.startOfDay().toSecsSinceEpoch()
         day_end = day.endOfDay().toSecsSinceEpoch()
@@ -375,8 +442,8 @@ class AgendaView(QWidget):
         self.status.setText(self.model.error);self.status.setVisible(bool(self.model.error))
         self.refresh_actions()
 
-    def sync_calendar(self,colors):
-        style=tuple(colors[key] for key in ('ink','muted','light'))
+    def sync_calendar(self,colors,sources):
+        style=tuple(colors[key] for key in ('ink','muted','light'))+(sources,)
         if style==self.calendar_style:return
         self.calendar_style=style
         self.rows.viewport().update()
@@ -384,8 +451,22 @@ class AgendaView(QWidget):
         for control, symbol in ((self.previous_month, 'back'), (self.next_month, 'fold')):
             control.setIcon(icon(symbol, colors['ink'], 13))
             control.setIconSize(QSize(13, 13))
-        for source, label in self.legend.items():
-            label.setText(f'<span style="color:{source_color(source, colors)}">●</span> {DISPLAY_SOURCES[source]}')
+        if tuple(self.legend)!=sources:
+            self.calendar.setMinimumHeight(114 if len(sources)>6 else 126)
+            for label in self.legend.values():
+                self.legend_grid.removeWidget(label)
+                label.hide()
+                label.deleteLater()
+            self.legend.clear()
+            columns=3 if len(sources)>4 else 2
+            for col in range(3):
+                self.legend_grid.setColumnStretch(col,int(col<columns))
+            for index,source in enumerate(sources):
+                label=AgendaKey(source,self.owner)
+                self.legend[source]=label
+                self.legend_grid.addWidget(label,index//columns,index%columns)
+        for label in self.legend.values():
+            label.update()
 
     def toggle_reminder(self):
         event=next((row for row in self.model.events if row['id']==self.selected()),None)

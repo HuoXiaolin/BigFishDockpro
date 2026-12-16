@@ -86,6 +86,8 @@ class SensorRead(QObject):
 
     def read(self):
         if self.closed or not allowed() or self.process.state()!=QProcess.NotRunning:return
+        from startup_work import defer
+        if defer(self.owner.runtime,'sensors',self.read):return
         self.owner.discover_hardware(*self.scopes)
         self.next.stop()
         keys, targets = self.targets()

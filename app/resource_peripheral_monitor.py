@@ -19,7 +19,9 @@ class PeripheralMonitor(QObject):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
-        self.timer.start(0)
+        from startup_work import defer
+        if not defer(owner.runtime, 'peripherals', self.refresh):
+            self.timer.start(0)
 
     def device_changed(self):
         if self.probe.busy:

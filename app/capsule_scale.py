@@ -56,7 +56,10 @@ class _DetailProxy(QGraphicsProxyWidget):
             self.frame = None
             super().paint(painter, option, widget)
             return
-        key = (rect, transform)
+        # A fold snapshot and the live viewport can have different integer
+        # origins. Only the transform inside the raster affects its pixels.
+        local = transform * QTransform.fromTranslate(-pixels.x(),-pixels.y())
+        key = (rect, pixels.size(), local)
         if self.frame is None or self.frame[0] != key:
             image = QPixmap(pixels.size())
             if image.isNull():
@@ -67,7 +70,7 @@ class _DetailProxy(QGraphicsProxyWidget):
             layer = QPainter(image)
             try:
                 layer.setRenderHints(painter.renderHints())
-                layer.setWorldTransform(transform * QTransform.fromTranslate(-pixels.x(),-pixels.y()))
+                layer.setWorldTransform(local)
                 whole = QStyleOptionGraphicsItem(option)
                 whole.exposedRect = rect
                 super().paint(layer, whole, widget)
@@ -101,6 +104,11 @@ class ScaledDetailView(QGraphicsView):
         detail = owner.detail
         detail.capsule_owner=ref(owner)
         detail.setParent(None)
+        # A fold can temporarily disable updates on the old parent. Now that
+        # the page lives outside that tree it won't inherit the resume signal.
+        # Only clear inherited suppression, never a page's own explicit pause.
+        if not detail.updatesEnabled() and not detail.testAttribute(Qt.WA_ForceUpdatesDisabled):
+            detail.setUpdatesEnabled(True)
         detail.setStyleSheet(owner.styleSheet())
         detail.setPalette(owner.palette())
         self.proxy = _DetailProxy()

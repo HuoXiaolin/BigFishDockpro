@@ -100,6 +100,15 @@ def run(api,runtime,root,output,checks):
         assert panel.grab().save(str(Path(output)/'collection-dense.png'))
         checks.append('Collection edges: all four sides and four corners resize at the native widget margin, merged geometry persists, wheel scroll works while both rails and the resize grip are absent.')
         from PyQt5.QtWidgets import QAbstractItemView
+        # Newly restored cards default to left alignment. Select centering
+        # explicitly before testing its full and partial rows below.
+        assert panel.model.get('icon_alignment','left')=='left'
+        assert panel.list.visualItemRect(panel.list.item(0)).left()==0
+        assert manager.update_panel('other',icon_alignment='right')
+        app.processEvents();panel.fit_content()
+        last=panel.list.visualItemRect(panel.list.item(panel.list.count()-1))
+        assert last.right()==panel.list.viewport().width()-1
+        assert manager.update_panel('other',icon_alignment='center')
         for mode in ('small','large'):
             assert manager.update_panel('other',view=mode)
             for width in (430,590):

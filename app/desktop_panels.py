@@ -69,9 +69,13 @@ class DesktopPanels(QObject):
         self.shown=bool(self.cfg['panels_visible'])
         if self.cfg['panel_enabled'] and not self.cfg['desktop_panels'] and not self.cfg.get('disabled_categories'):
             self.commit(desktop_panels=[{'id': 'other', 'name': '其他'}])
+        existing=set(self.windows)
         self.sync_windows()
-        for window in self.windows.values():
-            window.apply_options();window.collapse_timer.stop()
+        for identity,window in self.windows.items():
+            # Newly created panels already applied the current options with
+            # their final tab group in sync_windows().
+            if identity in existing:window.apply_options()
+            window.collapse_timer.stop()
             if window.isVisible() and window.option('auto_hide'):window.collapse_timer.start()
         self.shared_settings_changed.emit()
         self.update_watchers()

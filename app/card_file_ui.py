@@ -31,19 +31,13 @@ def extract_card_hicon(api,path,pixels,hide_shortcut=False):
     info=api.SHFILEINFOW()
     if not shell.SHGetFileInfoW(path,0,ctypes.byref(info),ctypes.sizeof(info),0x100|0x4000|0x20|0x40):return None
     fallback=info.hIcon
-    overlay=(info.iIcon>>24)&0xff
+    original_overlay=overlay=(info.iIcon>>24)&0xff
     if hide_shortcut and overlay:
         shell.SHGetIconOverlayIndexW.argtypes=[wintypes.LPCWSTR,ctypes.c_int]
         shell.SHGetIconOverlayIndexW.restype=ctypes.c_int
         # IDO_SHGIOI_LINK is the documented standard shortcut overlay slot.
         shortcut=shell.SHGetIconOverlayIndexW(None,0x0ffffffe)
-        filtered=card_overlay_index(overlay,shortcut,True)
-        if filtered!=overlay:
-            base=api.SHFILEINFOW()
-            if shell.SHGetFileInfoW(path,0,ctypes.byref(base),ctypes.sizeof(base),0x100|0x4000):
-                if fallback:api.user32.DestroyIcon(fallback)
-                fallback=base.hIcon
-            overlay=filtered
+        overlay=card_overlay_index(overlay,shortcut,True)
     try:
         if api._SHGetImageList:
             from native_file_menu import method,release
@@ -59,6 +53,13 @@ def extract_card_hicon(api,path,pixels,hide_shortcut=False):
                         fallback=None
                         return icon.value
                 finally:release(image_list)
+        # Only ask the Shell for an unbadged fallback if the correctly sized
+        # image-list icon was unavailable. Resolving shortcuts can be slow.
+        if original_overlay!=overlay:
+            base=api.SHFILEINFOW()
+            if shell.SHGetFileInfoW(path,0,ctypes.byref(base),ctypes.sizeof(base),0x100|0x4000) and base.hIcon:
+                if fallback:api.user32.DestroyIcon(fallback)
+                fallback=base.hIcon
         icon=fallback;fallback=None;return icon
     finally:
         if fallback:api.user32.DestroyIcon(fallback)
@@ -80,9 +81,10 @@ class ShellRefresh(BackgroundWorker):
     """Refresh unchanged files' aging Shell overlays in one bounded batch."""
     ready = pyqtSignal(object)
 
-    def __init__(self, read_image, requests):
+    def __init__(self, read_image, requests, startup_icons=None):
         super().__init__()
         self.read_image, self.requests = read_image, requests
+        self.startup_icons = startup_icons
 
     def run(self):
         ole = ctypes.windll.ole32
@@ -91,6 +93,7 @@ class ShellRefresh(BackgroundWorker):
             results = []
             for key, (cache_key, previous) in self.requests.items():
                 if self.isInterruptionRequested():return
+                if self.startup_icons and not self.startup_icons.wait(self.cancelled):return
                 path, pixels, hide_shortcut, _ = key
                 try:
                     image = self.read_image(path, pixels, hide_shortcut)
@@ -98,6 +101,11 @@ class ShellRefresh(BackgroundWorker):
                     continue
                 if image is not None and not image.isNull():
                     results.append((key,cache_key,previous,image))
+                    # A slow shortcut later in the batch must not delay icons
+                    # already available for a newly expanded card.
+                    if previous is None and len(results)>=4:
+                        self.ready.emit(results)
+                        results=[]
             if results and not self.isInterruptionRequested():self.ready.emit(results)
         finally:
             ole.CoUninitialize()
@@ -110,6 +118,7 @@ class FileNameDelegate(QStyledItemDelegate):
         self.icons = OrderedDict()
         self.line_cache = OrderedDict()
         self.pending = {}
+        self.placeholders = {}
         self.worker = None
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setSingleShot(True)
@@ -119,13 +128,19 @@ class FileNameDelegate(QStyledItemDelegate):
         self.icons.clear()
         self.line_cache.clear()
         self.pending.clear()
+        self.placeholders.clear()
         self.refresh_timer.stop()
         if self.worker:self.worker.requestInterruption()
+
+    def startup_icons(self):
+        startup=getattr(getattr(self.parent().window(),'runtime',None),'startup',None)
+        return startup.icons if startup and startup.steps is not None else None
 
     def refresh_overlays(self):
         if not self.pending or self.worker:return
         pending, self.pending = self.pending, {}
-        self.worker = ShellRefresh(self.provider.shell_image, pending)
+        self.worker = ShellRefresh(self.provider.shell_image, pending, self.startup_icons())
+        if self.worker.startup_icons:self.worker.startup_icons.started()
         self.worker.ready.connect(self.receive_overlays, Qt.QueuedConnection)
         self.worker.finished.connect(self.overlay_finished, Qt.QueuedConnection)
         self.worker.start()
@@ -142,6 +157,7 @@ class FileNameDelegate(QStyledItemDelegate):
         if changed:self.parent().viewport().update()
 
     def overlay_finished(self):
+        if self.worker.startup_icons:self.worker.startup_icons.finished()
         self.worker.deleteLater()
         self.worker = None
         self.refresh_overlays()
@@ -165,7 +181,22 @@ class FileNameDelegate(QStyledItemDelegate):
                 if not self.worker and not self.refresh_timer.isActive():self.refresh_timer.start(0)
             pm = picture_thumbnail(path, pixels, state)
             if pm is None:
-                pm = self.provider.get(path, pixels, shell_state=True, hide_shortcut=icon_view, on_stale=stale)
+                view=self.parent()
+                window=view.window()
+                options={}
+                if (getattr(window,'_fold_surface',None) or getattr(window,'restoring',False)
+                        or self.startup_icons()):
+                    # Cold shortcuts may invoke slow Shell extensions. Keep the
+                    # cell geometry fixed while the existing COM worker loads them.
+                    def placeholder(cache_key):
+                        stale(cache_key,None)
+                        symbol=QStyle.SP_DirIcon if state and state[3] else QStyle.SP_FileIcon
+                        token=(symbol,pixels)
+                        if token not in self.placeholders:
+                            self.placeholders[token]=view.style().standardIcon(symbol).pixmap(pixels,pixels)
+                        return self.placeholders[token]
+                    options['on_shell_miss']=placeholder
+                pm = self.provider.get(path, pixels, shell_state=True, hide_shortcut=icon_view, on_stale=stale, **options)
             self.icons[key] = QIcon(pm)
             if len(self.icons) > 48:
                 old,_ = self.icons.popitem(last=False)

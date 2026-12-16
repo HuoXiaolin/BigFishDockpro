@@ -127,8 +127,10 @@ class ResourceExtras(QObject):
         if job:job.requestInterruption();job.deleteLater()
     def refresh_weather(self,*,refresh_location=False):
         if self.closed or self.weather_job or not self.service.cfg['resource_weather'] or self.service.runtime.dock.preview:return
-        from resource_weather import WeatherJob
         if not self.weather_key:return
+        from startup_work import defer
+        if defer(self.service.runtime,'weather',self.refresh_weather,immediate=refresh_location):return
+        from resource_weather import WeatherJob
         self.location_retry.stop()
         self.weather_job=WeatherJob(*self.weather_key,location_session=self.service.weather_location,
                                     correction=self.correction,

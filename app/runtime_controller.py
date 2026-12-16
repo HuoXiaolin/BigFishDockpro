@@ -77,7 +77,7 @@ class RuntimeController:
                 if window.isVisible():
                     window.update()
 
-    def __init__(self, dock, tray, api, from_logon=False):
+    def __init__(self, dock, tray, api, from_logon=False, *, startup_ready=None):
         self.dock, self.tray, self.api = dock, tray, api
         self.time_windows = {}
         from component_passthrough import ClickThroughPolicy
@@ -142,7 +142,20 @@ class RuntimeController:
         attach(self.dock,lambda:self.dock.cfg,material=lambda:self.dock.cfg.get('dock_material'))
         from desktop_idle_fade import DesktopIdleFade
         self.idle_fade=DesktopIdleFade(self)
-        self.apply_settings()
+        self._card_density=dock.cfg.get('card_scale',70)
+        self.startup=None
+        if startup_ready is None:
+            self.apply_settings()
+        else:
+            from startup_work import StartupWork
+            # With multiple event turns, honour an already paused desktop
+            # before the first paint rather than hiding it after the last step.
+            self.manual_game=bool(dock.cfg['game_mode'])
+            self.auto_game=bool(dock.cfg['fullscreen_detection'] and foreground_fullscreen())
+            self.game_active=self.manual_game or self.auto_game
+            self.panels.blocked=self.game_active
+            if self.game_active:dock.hide()
+            self.startup=StartupWork(self,self._settings_steps(starting=True),startup_ready)
         self._wallpaper_keys={}
         self.wallpaper_timer=QTimer(self.dock)
         self.wallpaper_timer.setTimerType(Qt.VeryCoarseTimer)
@@ -228,7 +241,6 @@ class RuntimeController:
         self.auto_game = bool(self.dock.cfg['fullscreen_detection'] and
                               not self.settings_open and foreground_fullscreen())
         self.apply_visibility()
-        self.refresh_corners()
 
     def apply_visibility(self):
         manual = self.dock.cfg['game_mode'] and not self.settings_open
@@ -306,6 +318,11 @@ class RuntimeController:
                 if top:repair_top(hwnd,cover)
 
     def apply_settings(self,changed=None):
+        # An interactive save still applies all its changes synchronously.
+        for _ in self._settings_steps(changed):
+            pass
+
+    def _settings_steps(self,changed=None,*,starting=False):
         from idle_fade_options import POLICY_FIELDS
         if changed is not None:changed=set(changed)
         layers=getattr(self,'foreground_layers',None)
@@ -348,6 +365,12 @@ class RuntimeController:
         capsule_style=DOCK_GLASS | {'panel_appearance_source','panel_color','panel_theme','panel_material','panel_highlight','panel_opacity','panel_blur','card_design','adaptive_text_material'}
         if changed is None or any(key.startswith('watermark_') for key in changed):
             self.watermarks.sync()
+        if starting:
+            yield
+            # Restore collections while the other animated windows and
+            # collectors are still idle. Cold Shell reads run off-thread.
+            self.restore_panels()
+            yield
         quick = self.dock.extras.popup
         if quick and quick.isVisible():
             quick.refresh()
@@ -361,8 +384,10 @@ class RuntimeController:
             self.sync_daily_picture()
         if placement_changed or changed & (capsule_style|{'card_scale','custom_cards','custom_card_content_mode'}):
             self.sync_custom_cards()
+        if starting:yield
         if policy_changed or any(key.startswith('resource_') for key in changed) or changed & (capsule_style|{'taskbar_text_mode','motion_enabled','card_snap','spectrum_enabled','custom_cards','calendar_enabled'}):
             self.resources.sync()
+        if starting:yield
         if changed is None or any(key.startswith('flash_') for key in changed) or changed & capsule_style:
             self.flash.sync()
         from taskbar_xaml import taskbar_surfaces_requested
@@ -400,9 +425,8 @@ class RuntimeController:
             if 'startup_priority' in changed:set_priority(self.dock.cfg['startup_priority'])
             if policy_changed or changed&{'card_edge_hide','resource_edge_hide','resource_app_fold','passthrough_alt_unlock'} or 'apps' in cfg['component_passthrough'].values():self.click_policy.refresh()
             return
-        self.desktop_shortcut.set_enabled(self.dock.cfg['desktop_middle_toggle'])
-        self.sync_tray_visibility()
-        self.panels.apply_settings()
+        if starting:yield
+        else:self.restore_panels()
         self.notes.sync()
         self.sync_time_windows()
         density=self.dock.cfg.get('card_scale',70)
@@ -410,11 +434,15 @@ class RuntimeController:
             self.panels.reposition();self.notes.reposition()
             for window in self.time_windows.values():window.reposition()
             self._card_density=density
+        # check_fullscreen() also applies visibility and refreshes corners.
         self.configure_fullscreen_timer()
-        self.apply_visibility()
         if policy_changed:self.click_policy.refresh()
-        self.refresh_corners()
         set_priority(self.dock.cfg['startup_priority'])
+
+    def restore_panels(self):
+        self.desktop_shortcut.set_enabled(self.dock.cfg['desktop_middle_toggle'])
+        self.sync_tray_visibility()
+        self.panels.apply_settings()
 
     def sync_tray_visibility(self):
         from component_passthrough import pointer_mode
@@ -604,6 +632,7 @@ class RuntimeController:
 
     def close(self):
         if self.closed: return
+        if self.startup:self.startup.close()
         if hasattr(self, 'operation_cursors'):
             self.operation_cursors.close()
         self.idle_fade.close()

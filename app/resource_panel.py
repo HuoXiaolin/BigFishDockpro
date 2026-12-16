@@ -544,6 +544,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.taskbar_placement=None
         self.taskbar_size=None
         self.page_key='resources';self._displayed_compact=None;self.halo_phase=0.;self.compact_pages=1
+        self._opening_page=None
         self.halo_updated_at = None
         self.compact_scroll = None
         self.compact_scroll_pending = 0
@@ -619,17 +620,20 @@ class ResourceWindow(Foldable,ResourceContentHost):
 
 
 
+    def reset_page_scroll(self):
+        if self.page_key=='resources':scroll=self.scroll
+        elif self.page_key=='ai':scroll=self.ai_view.statistics.scroll
+        else:scroll=self.view(self.page_key)
+        scroll.verticalScrollBar().setValue(0)
+        self.view_release_timer.start(1250)
+
     def select_page(self,key):
         before=self.service.needs()
         previous=self.page_key
         self.page_key='ai' if key=='stats' else key
         self.refresh();self.reposition()
         if self.page_key and self.page_key!=previous and not self.service.compact:
-            if self.page_key=='resources':scroll=self.scroll
-            elif self.page_key=='ai':scroll=self.ai_view.statistics.scroll
-            else:scroll=self.view(self.page_key)
-            scroll.verticalScrollBar().setValue(0)
-            self.view_release_timer.start(1250)
+            self.reset_page_scroll()
         if self.page_key:self.nav.ensureWidgetVisible(self.page_buttons[self.page_key],0,0)
         if before!=self.service.needs():self.service.sync()
         else:
@@ -816,6 +820,9 @@ class ResourceWindow(Foldable,ResourceContentHost):
                     content.repeat.isChecked(), content.model.state['alarm_time'], content.model.state['alarm_daily'])
             elif key == 'custom':
                 self._saved_view_state[key] = view.selected
+            # A hidden parent can be shown again before deleteLater runs.
+            # Keep the retired page out of both painting and hit testing.
+            view.hide()
             self.detail.layout().removeWidget(view)
             setattr(self, name, None)
             view.deleteLater()
@@ -1160,16 +1167,19 @@ class ResourceWindow(Foldable,ResourceContentHost):
         elif opening and self.view_release_timer.interval()!=1250:
             self.view_release_timer.start(1250)
         self._displayed_compact = compact
-        preferred = cfg['resource_open_page']
+        preferred = self._opening_page or cfg['resource_open_page']
         if opening and preferred != 'last':
             self.page_key = preferred if self.page_enabled(preferred) else self.first_page()
         # A scaled page embeds the whole widget tree. Size the visible host
         # before laying that tree out, so it never opens at the folded height.
         position_first = opening and self.isVisible()
+        old_size=self.size()
         if position_first:
             self.sync_taskbar()
             self.reposition()
-        self.layout_content()
+        # A visible resize already laid out the scaled page synchronously.
+        if not position_first or self.size()==old_size:
+            self.layout_content()
         for child in (self.detail, self.scaled_detail, self.settings_button, self.fold_button):
             if child is not None and child.isHidden()!=compact:child.setVisible(not compact)
         if compact or not cfg['resource_rank']:
@@ -1722,12 +1732,24 @@ class ResourceWindow(Foldable,ResourceContentHost):
             return
         was_compact = self.service.compact
         with self.service.fold_transition():
-            if self.service.fold(False,automatic=automatic) and not self.service.compact:
+            # Resolve a compact hit before sync builds the page and starts its
+            # collectors. Never build the default page just to replace it.
+            previous=self.page_key
+            if was_compact and target and self.page_enabled(target):
+                self._opening_page=target
+            try:
+                opened=self.service.fold(False,automatic=automatic)
+            finally:
+                self._opening_page=None
+            if opened and not self.service.compact:
                 if was_compact and not automatic:
                     from usage_stats import record
                     record(self.service.runtime, 'resource_open')
                 if target and self.page_enabled(target):
-                    self.select_page(target)
+                    if not was_compact or self.page_key!=target:
+                        self.select_page(target)
+                    elif previous!=target:
+                        self.reset_page_scroll()
                     if weather:self.weather_view.select_city(weather[0])
                     if target=='pomodoro' and kind:self.view('pomodoro').content.show_timer(kind)
     def leaveEvent(self,event):

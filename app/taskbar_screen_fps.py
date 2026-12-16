@@ -24,6 +24,9 @@ class ScreenRates(QObject):
 
     def sync(self):
         if self.closed or not allowed():return
+        if not self.jobs and getattr(self.owner.runtime,'startup',None):
+            from startup_work import defer
+            if defer(self.owner.runtime,'screen_fps',self.sync):return
         self.owner.discover_hardware('display')
         mode,selected=task_device_policy(self.owner.cfg,'fps')
         targets=[(key,display) for key,display in self.owner.hardware.get('display',{}).items()

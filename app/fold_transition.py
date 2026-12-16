@@ -304,7 +304,16 @@ def transition(window, enabled, corners, *, content_change=False, target_rect=No
         bounds = first.rect.united(target_rect()) if target_rect is not None else first.rect
         surface.present(bounds)
     try:
-        yield
+        # The proxy already owns the visible pixels. Batch the target's native
+        # geometry and visibility changes before measuring the final frame.
+        suspend=window.updatesEnabled() and window._fold_surface is surface
+        if suspend:
+            window.setUpdatesEnabled(False)
+        try:
+            yield
+        finally:
+            if suspend and not sip.isdeleted(window):
+                window.setUpdatesEnabled(True)
         if sip.isdeleted(surface) or window._fold_surface is not surface:
             return
         if window.isVisible() and (content_change or window.geometry() != surface.first.rect):

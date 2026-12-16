@@ -110,7 +110,17 @@ def header(window,collapsed):
         controls=[window.header_icon,window.title,window.count,window.settings_button,window.menu_button,window.collapse_button];pixmap=window.header_icon.pixmap();title=window.model['name']
     else:
         controls=[window.handle,window.title,window.flip_button,window.settings_button,window.more,window.collapse_button];pixmap=window.handle.pixmap();title=window.row()['title']
-    for control in controls:control.setVisible(not compact)
+    # Showing each control can trigger a full layout of the expanded file view.
+    layout=window.layout()
+    batch=layout.isEnabled() and any(c.isHidden()!=compact for c in controls)
+    if batch:layout.setEnabled(False)
+    try:
+        for control in controls:
+            if control.isHidden()!=compact:control.setVisible(not compact)
+    finally:
+        if batch:
+            layout.setEnabled(True)
+            layout.invalidate()
     badge=getattr(window,'fold_badge',None)
     if badge is None:badge=window.fold_badge=Badge(window)
     badge.setVisible(compact)
@@ -225,6 +235,7 @@ def instant_geometry(function):
     def apply(window, *args, **kwargs):
         updates = window.updatesEnabled()
         restore = None
+        covered = getattr(window,'_fold_surface',None) is not None
         try:
             import ctypes
             import sys
@@ -246,11 +257,11 @@ def instant_geometry(function):
             return function(window, *args, **kwargs)
         finally:
             window.setUpdatesEnabled(updates)
-            if updates:
+            if updates and not covered:
                 window.repaint()
             if restore:
                 dwm, handle, old = restore
-                dwm.DwmFlush()
+                if not covered:dwm.DwmFlush()
                 dwm.DwmSetWindowAttribute(handle, 3, ctypes.byref(old), ctypes.sizeof(old))
     return apply
 

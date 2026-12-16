@@ -719,7 +719,12 @@ def run(api,runtime,app,output,checks):
             agenda_page.calendar.setSelectedDate(tomorrow)
             app.processEvents()
             legend_labels=list(agenda_page.legend.values())
-            assert all(label.font().pixelSize()==9 and label.width()>=label.sizeHint().width()
+            assert set(agenda_page.legend)=={'local','dingtalk','feishu','tencent','dida','nexttodo','countdown'} | set(service.calendar_sync.states)
+            from PyQt5.QtWidgets import QTableView
+            grid=agenda_page.calendar.findChild(QTableView)
+            widths=[grid.columnWidth(i) for i in range(7)]
+            assert sum(widths)==grid.viewport().width() and max(widths)-min(widths)<=1
+            assert all(label.font().pixelSize()>=11 and label.width()>=label.sizeHint().width()
                        for label in legend_labels)
             positions=[label.pos() for label in legend_labels]
             assert len({pos.y() for pos in positions[:3]})==1 and len({pos.x() for pos in positions[:3]})==3

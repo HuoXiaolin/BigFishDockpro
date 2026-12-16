@@ -725,7 +725,9 @@ class ResourceCapsule(QObject):
         use_bt=bt_visible or self.cfg['resource_bt_tray']
         if use_bt and self.bluetooth is None:
             from bluetooth_gauge import BluetoothGauge
-            self.bluetooth=BluetoothGauge(self);self.bluetooth.set_tray(self.cfg['resource_bt_tray']);self.bluetooth.refresh()
+            from startup_work import defer
+            self.bluetooth=BluetoothGauge(self);self.bluetooth.set_tray(self.cfg['resource_bt_tray'])
+            if not defer(self.runtime,'bluetooth',self.bluetooth.refresh):self.bluetooth.refresh()
         elif use_bt:
             self.bluetooth.set_tray(self.cfg['resource_bt_tray'])
         elif self.bluetooth is not None:
@@ -848,7 +850,9 @@ class ResourceCapsule(QObject):
         else:self.start_job()
 
     def start_job(self):
-        if self.closed or self.runtime.session_ending or not self.signature or self.runtime.dock.preview:return
+        if self.closed or self.runtime.session_ending or not self.signature or self.runtime.dock.preview or self.job:return
+        from startup_work import defer
+        if defer(self.runtime,'monitor',self.start_job):return
         from pathlib import Path
         self.job=MonitorJob(*self.signature,traffic_path=Path(self.runtime.api.CONFIG_DIR)/'network-traffic.json')
         self.job.sample_ready.connect(self.receive,Qt.QueuedConnection)
@@ -1017,8 +1021,11 @@ class ResourceCapsule(QObject):
         return separator.join(statuses) or '暂无外设电量'
 
     def refresh_batteries(self):
-        if self.bluetooth:self.bluetooth.refresh()
-        if self.peripherals:self.peripherals.refresh()
+        from startup_work import defer
+        for name,reader in (('bluetooth',self.bluetooth),('peripherals',self.peripherals)):
+            if reader:
+                defer(self.runtime,name,reader.refresh,immediate=True)
+                reader.refresh()
 
     def batteries_changed(self):
         if self.closed:return
