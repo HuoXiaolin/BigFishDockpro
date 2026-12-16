@@ -3,10 +3,11 @@ from PyQt5.QtCore import QObject, QEvent, QVariantAnimation, QEasingCurve
 
 
 class InteractionMotion(QObject):
-    def __init__(self, window, settings):
+    def __init__(self, window, settings, material):
         super().__init__(window)
         self.window=window
         self.settings=settings
+        self.material=material
         self.progress=None
         self.animation=QVariantAnimation(self)
         self.animation.setDuration(320)
@@ -22,6 +23,13 @@ class InteractionMotion(QObject):
         return cfg.get('motion_enabled',True) and self.window.isVisible()
 
     def trigger(self, reason='interaction'):
+        # This timer drives only the moving sheen. Other materials already
+        # receive local pointer and press feedback from GlassFeedback.
+        if self.material is not None:
+            from liquid_glass import SWEEP_MATERIALS
+            if self.material() not in SWEEP_MATERIALS:
+                self.stop()
+                return False
         if not self.enabled():
             self.stop()
             return False
@@ -58,9 +66,9 @@ class InteractionMotion(QObject):
         return False
 
 
-def attach(window, settings):
+def attach(window, settings, *, material=None):
     controller=getattr(window,'_interaction_motion',None)
     if controller is None:
-        controller=InteractionMotion(window,settings)
+        controller=InteractionMotion(window,settings,material)
         window._interaction_motion=controller
     return controller

@@ -2,13 +2,13 @@
 import datetime
 from types import SimpleNamespace
 from PyQt5.QtCore import Qt, QTimer, QRect, QRectF, QPointF, QSize, QVariantAnimation, QEasingCurve
-from PyQt5.QtGui import QPainter, QPainterPath, QColor, QPen, QFont, QPixmap, QIcon
+from PyQt5.QtGui import QPainter, QPainterPath, QColor, QPen, QFont, QPixmap, QIcon, QTransform
 from PyQt5.QtWidgets import (QWidget, QSizeGrip, QApplication, QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea, QLineEdit, QColorDialog, QComboBox)
 from ui_style import (SettingsHeader, ModernComboBox, ModernSpinBox, ModernCheckBox, ThemeSwatches, button, label, compact_dialog)
 from clock_appearance import STYLES, FONTS, PRESETS, effective_appearance, theme_family, normalize as normalize_appearance
 from appearance_presets import LIGHT_GLASS_INK, MATERIALS, COLOR_MODES, THEME_ACCENTS, material_design
 from screen_layout import capture, project, screen_records, valid_record
-from liquid_glass import paint_liquid_glass, tint_palette, material_palette, material_blur
+from liquid_glass import GLASS_MATERIALS, paint_liquid_glass, tint_palette, material_palette, material_blur
 from window_edges import edges_at, paint_edge_targets, resize_cursor, resized_rect
 
 
@@ -208,6 +208,7 @@ class DesktopClock(QWidget):
         super().showEvent(event)
         if self.parentWidget() is None:self.layer();self.refresh_timer.start()
     def hideEvent(self,event):
+        self._month_layer=None
         self.almanac_transition.reset()
         self.tick.stop(); self.refresh_timer.stop();self.backdrop=None
         self.drag=None
@@ -358,11 +359,15 @@ class DesktopClock(QWidget):
         return options
 
     def paint_face(self,painter,style,**values):
+        self._press_radius=None
         rect=QRectF(self.rect()).adjusted(1,1,-1,-1)
         options=self.draw_options(**values)
         from window_backdrop import desktop_backdrop
         live=self.isWindow() and desktop_backdrop(self,self.dock.cfg)=='dynamic'
         appearance=effective_appearance(options,self.dock.cfg)
+        if (self.isWindow() and style=='calendar_card' and appearance['material'] in GLASS_MATERIALS
+                and (live or self.backdrop is None) and getattr(self,'flip_progress',None) is None):
+            self._press_radius=min(appearance['corner_radius'],rect.height()*.24)
         from component_contrast import transparent_surface
         state=transparent_surface(self,self.dock,live and style!='almanac' and appearance['material']!='solid' and
                                   appearance.get('content_mode','auto')=='auto' and appearance['auto_contrast'])
@@ -389,6 +394,12 @@ class DesktopClock(QWidget):
         day, choice = getattr(self, '_art_for_day', (None,0))
         self.paint_face(painter,'almanac' if face else self.option('style'),_header_controls=self.kind=='clock',
                         _almanac_controls='clock',_almanac_art=choice if face and day==datetime.date.today() else 0)
+
+    def update_glass_press(self):
+        from glass_feedback import update_press_rims
+        radius=getattr(self,'_press_radius',None)
+        if radius is None:self.update()
+        else:update_press_rims(self,radius)
 
     def paint_resize_targets(self,painter):
         if self.can_drag():paint_edge_targets(painter,self.rect())
@@ -481,7 +492,7 @@ def draw_clock(painter,rect,dock,options,style,backdrop=None):
     light=colors['light']
     ink=QColor(options['text_color'] or (LIGHT_GLASS_INK if light else '#ffffff'))
     muted=QColor(ink)
-    from clock_legibility import surface_map,background_at,readable,contrast,neutral_text
+    from clock_legibility import surface_map,background_at,readable,needs_shadow,neutral_text
     analysis=None
     samples=[]
     content_mode=options.get('content_mode','auto')
@@ -548,9 +559,8 @@ def draw_clock(painter,rect,dock,options,style,backdrop=None):
         color=QColor(accent_text if QColor(color)==accent else color)
         color.setAlpha(round(color.alpha()*options['text_opacity']/100))
         text_rect=QRectF(x,baseline+tight.top(),max(1,width),max(1,tight.height()))
-        if analysis is not None and color.alpha()>=120:
-            local_background=background_at(analysis,text_rect,w,h)
-            if min(contrast(color,bg) for bg in local_background)<4.0 and color.lightness()>150:
+        if analysis is not None and color.alpha()>=120 and color.lightness()>150:
+            if needs_shadow(analysis,text_rect,w,h,color):
                 shadows=((1.0,65),(2.0,24))
         for offset,opacity in shadows:
             shadow=QColor('#10253a');shadow.setAlpha(opacity)
@@ -571,7 +581,37 @@ def draw_clock(painter,rect,dock,options,style,backdrop=None):
         return text_rect
     from clock_design import draw
     options['_marker_light']=light
-    draw(style,painter,w,h,now,options,ink,muted,accent,text,time_text,period)
+    # Calendar text and event markers are independent of pointer reflections.
+    # Keep one layer per visible calendar at its native pixel alignment.
+    owner=painter.device()
+    if (style=='calendar_card' and isinstance(owner,DesktopClock) and not host
+            and painter.worldTransform().type()<=QTransform.TxTranslate and '_text_audit' not in options
+            and w*h*owner.devicePixelRatioF()**2<=1024*1024):
+        ratio=owner.devicePixelRatioF()
+        origin=painter.deviceTransform().map(QPointF())
+        offset=QPointF((origin.x()%1)/ratio,(origin.y()%1)/ratio)
+        values={k:v for k,v in options.items() if k!='_underlay'}
+        basis=(w,h,ratio,offset,now.date(),ink.rgba(),muted.rgba(),accent.rgba(),accent_text.rgba(),
+               analysis.cacheKey() if analysis is not None else None,
+               backdrop.cacheKey() if backdrop is not None and options['text_effect']!='clear' else None)
+        layer=getattr(owner,'_month_layer',None)
+        if layer is None or layer[0]!=basis or layer[1]!=values:
+            from copy import deepcopy
+            image=QPixmap(math.ceil((w+offset.x())*ratio),math.ceil((h+offset.y())*ratio))
+            image.setDevicePixelRatio(ratio)
+            image.fill(Qt.transparent)
+            original,painter=painter,QPainter(image)
+            try:
+                painter.setRenderHints(original.renderHints())
+                painter.translate(offset)
+                draw(style,painter,w,h,now,options,ink,muted,accent,text,time_text,period)
+            finally:
+                painter.end()
+                painter=original
+            layer=owner._month_layer=(basis,deepcopy(values),image)
+        painter.drawPixmap(-offset,layer[2])
+    else:
+        draw(style,painter,w,h,now,options,ink,muted,accent,text,time_text,period)
     painter.restore()
     return muted.name()
 

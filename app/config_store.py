@@ -114,7 +114,9 @@ class ConfigStore:
 
     def save(self, data, explicit_recovery=False):
         try:
-            payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode('utf-8')
+            # Folding persists the same configuration as the settings dialog.
+            # Keep the C encoder fast path and both atomic recovery writes.
+            payload = json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
             _decode(payload)
             if self.blocked and not explicit_recovery:
                 self.log('配置处于保护状态，未覆盖原文件。')

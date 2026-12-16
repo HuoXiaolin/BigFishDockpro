@@ -499,6 +499,11 @@ class WeatherView(QWidget):
         self.city.currentTextChanged.connect(self.city.setToolTip)
         self.city.setStyleSheet('QComboBox{min-height:0;padding:1px 23px 1px 7px;border:0;background:transparent;font-size:11px}')
         head.addWidget(self.city);head.addStretch(1)
+        self.correct_button=WeatherAction(owner);self.correct_button.setText('校正')
+        self.correct_button.setAccessibleName('校正天气位置')
+        self.correct_button.setToolTip('手动校正系统定位或清除校正')
+        self.correct_button.setFixedHeight(22)
+        self.correct_button.clicked.connect(self.correct_location);head.addWidget(self.correct_button)
         self.week=WeatherAction(owner);self.week.setText('七天');self.week.setCheckable(True)
         self.week.setToolTip('切换昨天、今天、明天与未来七天')
         self.week.clicked.connect(self.set_range);head.addWidget(self.week)
@@ -519,6 +524,13 @@ class WeatherView(QWidget):
         if self.owner.service.extras:
             self.owner.service.extras.refresh_weather(refresh_location=True)
             self.refresh()
+    def correct_location(self):
+        extra=self.owner.service.extras
+        if not extra or not extra.system_location:return
+        from capsule_scale import native_host
+        from weather_correction import CorrectionDialog
+        from ui_style import exec_dialog
+        exec_dialog(CorrectionDialog(native_host(self),extra))
     def select_city(self,name):
         index=self.city.findText(name)
         if index>=0:self.city.setCurrentIndex(index)
@@ -534,6 +546,10 @@ class WeatherView(QWidget):
         service=self.owner.service;extra=service.extras
         self.setVisible(service.cfg['resource_weather'])
         self.refresh_button.setEnabled(not extra or extra.weather_job is None)
+        self.correct_button.setVisible(bool(service.cfg['resource_weather_location']))
+        self.correct_button.setEnabled(bool(extra and getattr(extra,'system_location',None)))
+        corrected=getattr(extra,'location_corrected',False)
+        self.correct_button.setText('已校正' if corrected else '校正')
         names=extra.city_names() if extra else tuple(service.cfg['resource_weather_cities'])
         self.city.setEnabled(bool(names))
         if names!=getattr(self,'names',None):
@@ -545,8 +561,9 @@ class WeatherView(QWidget):
         if located and located!=getattr(self,'located_city',None):self.select_city(located)
         self.located_city=located
         tip=self.city.currentText()
-        if tip and extra and tip==extra.location_name and extra.location_status!='ready':
-            tip+='\n'+('正在等待更精确的位置' if tip=='当前位置' else '上次定位')
+        if tip and extra and tip==extra.location_name and (corrected or extra.location_status!='ready'):
+            tip+='\n'+('手动校正' if corrected else
+                       '正在等待更精确的位置' if tip=='当前位置' else '上次定位')
         self.city.setToolTip(tip)
         self.week.setChecked(service.cfg['resource_weather_days']==7)
         self.cards.refresh()

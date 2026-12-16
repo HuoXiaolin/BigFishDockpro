@@ -41,6 +41,42 @@ def check_weather_startup(output,checks):
         session=WeatherLocation()
         assert session.resolve(directory,lambda _:address('河西区'),lambda:False,read=lambda **_:dict(fix,latitude=39.1,longitude=117.2))[0][0]=='天津市 · 河西区'
     checks.append('Startup rejects a coarse district, retains the last verified district through a timeout, then replaces it on a fresh precise fix. Later confirmed moves also update the cached district.')
+    check_weather_correction(output,checks)
+
+
+def check_weather_correction(output,checks):
+    from tempfile import TemporaryDirectory
+    from unittest.mock import Mock
+    from weather_correction import districts, load_correction, save_correction
+    from resource_weather import WeatherJob
+    areas=[dict(adcode=120000,name='天津市',level='province',parent=100000,lat=39.1,lng=117.2),
+           dict(adcode=120114,name='武清区',level='district',parent=120000,lat=39.377,lng=117.058),
+           dict(adcode=123456,name='无效',level='district',parent=120000,lat=391,lng=117.1)]
+    choices=list(districts(areas))
+    assert len(choices)==2 and choices[1][1]=='天津市 · 武清区'
+    source='旧城区'
+    target=choices[1][1]
+    coords=choices[1][2]
+    with TemporaryDirectory(dir=output) as directory:
+        assert load_correction(directory) is None
+        save_correction(directory,dict(name=target,source=source,latitude=coords[0],longitude=coords[1]))
+        for original,expected,position in [(source,target,coords),('上海','上海',(31.2,121.5))]:
+            session=Mock()
+            session.resolve.return_value=((original,(31.2,121.5)),'ready')
+            job=WeatherJob([],location_dir=directory,location_session=session,correction=load_correction(directory))
+            received=[]
+            job.ready.connect(received.extend)
+            with patch('resource_weather.forecast',return_value={'name':expected}) as fetch, \
+                    patch.object(job,'read_air',return_value=({},'')) as air, \
+                    patch.object(job,'read_warnings') as warnings:
+                job.run()
+            session.resolve.assert_called_once()
+            fetch.assert_called_once_with(expected,coordinates=position)
+            assert warnings.call_args.args[1]=={expected:position} and air.call_args.args[0]=={expected:position}
+            assert received[0]['name']==expected and received[0]['located']
+        save_correction(directory,None)
+        assert load_correction(directory) is None
+    checks.append('Manual correction changes forecast, warnings and air for one source district and keeps automatic location active.')
 
 
 def daily_picture_recovery_checks(runtime,app,output,checks):

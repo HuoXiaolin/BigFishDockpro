@@ -97,6 +97,16 @@ def check_native_glass_input():
         assert hit() and window.grab().toImage().pixelColor(20,20).alpha()==35
         surface.animation.setCurrentTime(200)
         assert hit()
+        with transition(window,True,lambda:17):
+            window.resize(215,90)
+        surface=window._fold_surface
+        assert not window.updatesEnabled()
+        window.hide()
+        assert window._fold_surface is None and window.updatesEnabled()
+        assert not surface.animation.wake.isActive()
+        window.show()
+        QApplication.processEvents()
+        assert hit()
     finally:
         window.close();window.deleteLater()
 
@@ -151,6 +161,7 @@ def sample_transition(window, preview=None):
     """Step the real presentation clock; the real app window already owns its final layout."""
     surface=window._fold_surface
     assert surface is not None and surface.isVisible() and surface.animation.duration()==200
+    assert not window.updatesEnabled() and surface.updatesEnabled() and surface.animation.wake.isActive()
     first,last=surface.first.rect,surface.last.rect
     assert window.geometry()==last and window.windowOpacity()<.01
     assert surface.windowFlags() & Qt.WindowTransparentForInput
@@ -191,6 +202,7 @@ def sample_transition(window, preview=None):
             p.drawPixmap(visual.x()-area.x()+area.width()*index,visual.y()-area.y(),visual.grab())
             p.end()
     assert window._fold_surface is None and window.windowOpacity()==opacity and window.geometry()==last
+    assert window.updatesEnabled() and not surface.animation.wake.isActive()
     if preview:assert sheet.save(str(preview))
 
 

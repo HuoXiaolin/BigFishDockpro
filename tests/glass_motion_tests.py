@@ -157,11 +157,35 @@ def check_dock_motion(api, checks):
 
 
 def check_glass_feedback(checks):
-    from glass_feedback import attach
+    from display_animation import DisplayAnimation
+    from types import SimpleNamespace
+    from glass_feedback import attach, update_press_rims
     from liquid_lens import pointer_glint
     widget = QWidget()
+    for hz, slots in ((60,12), (144,29), (0,12)):
+        target = SimpleNamespace(screen=lambda: SimpleNamespace(refreshRate=lambda:hz))
+        clock = DisplayAnimation(widget, target)
+        clock.setDuration(200)
+        clock.setStartValue(0.)
+        clock.setEndValue(1.)
+        clock.start()
+        assert clock.slots == slots and clock.wake.isActive()
+        clock.setCurrentTime(100)
+        assert clock.currentValue() == .5
+        clock.stop()
+        assert not clock.wake.isActive()
+        clock.start()
+        clock.setCurrentTime(200)
+        assert clock.currentValue() == 1. and not clock.wake.isActive()
     child = QPushButton('test',widget)
     widget.setGeometry(64,60,230,80)
+    with patch.object(widget,'update') as redraw:
+        update_press_rims(widget, 12)
+        region, = redraw.call_args.args
+        assert region.contains(QPoint(60,3)) and region.contains(QPoint(60,77))
+        assert not region.contains(QPoint(60,40))
+        update_press_rims(widget, 34)
+        redraw.assert_called_with()
     child.setGeometry(20,12,90,30)
     state = attach(widget, {'motion_enabled':True})
     clicks = []

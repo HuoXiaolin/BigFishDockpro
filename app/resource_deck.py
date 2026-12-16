@@ -2,7 +2,7 @@
 import base64,ctypes,json,os,sys,time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from PyQt5.QtCore import QObject,QProcess,QProcessEnvironment,QTimer,Qt
+from PyQt5.QtCore import QObject,QProcess,QProcessEnvironment,QTimer,Qt,pyqtSignal
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication
 
@@ -31,6 +31,8 @@ def start_headless(process, executable, data_dir, runtime):
 
 
 class DeckBridge(QObject):
+    price_status = pyqtSignal(object)
+
     def __init__(self,owner):
         super().__init__(owner);self.owner=owner;self.signature=None;self.closed=False;self.buffer=bytearray()
         self.providers=[];self.media={};self.cover=QPixmap();self.levels=[0.]*8;self.status='正在连接…'
@@ -42,6 +44,7 @@ class DeckBridge(QObject):
         self.quota_midnight.timeout.connect(self.publish_ai)
         self.ai_status='正在读取…';self.alert='';self.alert_until=0.;self.previous_levels={}
         self.history_requested=False
+        self.price_editor=False
         self.heatmap_since=None
         self.memory_blocked=False
         self.failures=0
@@ -144,7 +147,8 @@ class DeckBridge(QObject):
         ai=bool(cfg['resource_ai_tray'] or cfg['resource_ai'] and ai_visible)
         if self.gateway:self.gateway.set_active(ai)
         signature=(ai and bool(cfg['resource_ai_providers']),tuple(cfg['resource_ai_providers']),cfg['resource_music'] and music_visible or task_music,cfg['resource_lyrics'] and cfg['resource_music'] and music_visible,cfg['resource_equalizer'],presentation,spectrum)
-        if not (signature[0] or signature[2] or signature[6]):
+        signature += (cfg.get('resource_ai_price_auto',True),self.price_editor)
+        if not (signature[0] or signature[2] or signature[6] or self.price_editor):
             self.signature=signature
             self.restart.stop()
             if self.local_providers:
@@ -182,7 +186,11 @@ class DeckBridge(QObject):
                     self.restart.start(500)
                 return
             self.launch_watch.start(35000)
-        self.send(op='configure',ai=signature[0],providers=signature[1],music=signature[2],lyrics=signature[3],equalizer=signature[4],presentation=signature[5],desktopSpectrum=signature[6])
+        self.send(op='configure',ai=signature[0],providers=signature[1],music=signature[2],lyrics=signature[3],
+                  equalizer=signature[4],presentation=signature[5],desktopSpectrum=signature[6],
+                  autoPrices=signature[7],priceEditor=self.price_editor)
+        if self.price_editor:
+            self.send(op='prices',action='list')
         if starting and self.history_requested:
             self.send(op='history',range='all')
         elif starting and self.heatmap_since is not None:
@@ -237,6 +245,9 @@ class DeckBridge(QObject):
 
     def accept(self,data):
         kind=data.get('type');cfg=self.owner.cfg
+        if kind=='prices':
+            if self.price_editor:self.price_status.emit(data)
+            return
         if kind=='ready':
             self.supports_links=data.get('bluetoothLinks') is True
             self.launch_watch.stop()
@@ -290,6 +301,8 @@ class DeckBridge(QObject):
     def finished(self,*args):
         self.supports_links=False
         if self.closed:return
+        if self.price_editor:
+            self.price_status.emit(dict(message='价格组件暂时无法使用，正在重连。',disconnected=True))
         self.launch_watch.stop()
         if self.idling:
             self.idling=False;self.signature=None;self.buffer.clear()

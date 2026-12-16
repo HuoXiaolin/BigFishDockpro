@@ -436,15 +436,15 @@ class DesktopPanels(QObject):
             if field:field.setCurrentIndex(field.findData(mode))
         return True
 
-    def rows(self, identity):
+    def rows(self, identity, *, key_for=path_key):
         model = self.model(identity)
         excluded = set(model.get('excluded', []))
         rows = [dict(row) for row in self.cfg['desktop_entries'] if row['panel'] == identity]
         if self.cfg['desktop_auto_sort'] and model.get('extensions'):
             from desktop_catalog import effective_suffix
-            candidates = {path_key(row['path']):row for row in self.cfg['desktop_entries']+self.scanned_rows if row.get('source')=='desktop'}
+            candidates = {key_for(row['path']):row for row in self.cfg['desktop_entries']+self.scanned_rows if row.get('source')=='desktop'}
             def matches(row):
-                key=path_key(row['path'])
+                key=key_for(row['path'])
                 if key in self.file_metadata:
                     state=self.file_metadata[key]
                     return state is not None and state[4] in model['extensions']
@@ -452,18 +452,18 @@ class DesktopPanels(QObject):
             rows += [dict(row, panel=identity, pinned=False) for row in candidates.values() if matches(row)]
         unique = {}
         for row in rows:
-            key = path_key(row['path'])
+            key = key_for(row['path'])
             if key not in excluded and key not in unique: unique[key] = row
         rows = list(unique.values())
         if 'pinned_paths' in model:
-            for row in rows: row['pinned'] = path_key(row['path']) in model['pinned_paths']
+            for row in rows: row['pinned'] = key_for(row['path']) in model['pinned_paths']
         order = self.model(identity).get('sort', 'name_asc')
         def key(row):
             name = (row['name'].casefold(), row['path'].casefold())
             if order.startswith('modified'):
-                state=self.file_metadata.get(path_key(row['path']))
+                state=self.file_metadata.get(key_for(row['path']))
                 if state is not None:modified=state[0]/1_000_000_000
-                elif path_key(row['path']) in self.file_metadata:modified=0
+                elif key_for(row['path']) in self.file_metadata:modified=0
                 else:
                     try: modified = os.path.getmtime(row['path'])
                     except OSError: modified = 0
@@ -527,7 +527,10 @@ class DesktopPanels(QObject):
                 if 'card_sizing' in changes:
                     for note in self.runtime.notes.windows.values():note.apply_style()
                 self.shared_settings_changed.emit()
-            elif identity in self.windows:self.windows[identity].apply_options()
+            # change_fold commits geometry itself. Reapplying the whole card
+            # here also lays out the old state and repolishes every child.
+            elif identity in self.windows and (set(values)!={'collapsed'} or set(changes)-{'desktop_panels','merge_groups','merged_collapsed'}):
+                self.windows[identity].apply_options()
             if 'component_passthrough' in changes:self.runtime.click_policy.refresh()
             if _fade_changes:self.runtime.idle_fade.refresh()
             return True

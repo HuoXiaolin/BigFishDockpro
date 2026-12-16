@@ -34,13 +34,16 @@ def release_unused_heap():
 
 class MemoryBudget:
     def __init__(self,runtime):
-        self.runtime=runtime;self.cursor=QCursor.pos();self.last_release=0.
+        self.runtime=runtime;self.cursor=QCursor.pos();self.last_release=time.monotonic()
         self.timer=QTimer(runtime.dock);self.timer.setInterval(5000);self.timer.timeout.connect(self.check);self.timer.start()
 
     def check(self):
         runtime=self.runtime;cursor=QCursor.pos();moved=cursor!=self.cursor;self.cursor=cursor
-        if runtime.closed or moved or runtime.ui_busy() or QApplication.mouseButtons()!=Qt.NoButton:return
+        from glass_feedback import pointer_busy
+        if runtime.closed or moved or runtime.ui_busy() or pointer_busy():return
         if time.monotonic()-self.last_release<60:return
+        if runtime.dock.timer.isActive() or any(getattr(w,'_fold_surface',None)
+                                                 for w in QApplication.topLevelWidgets()):return
         self.reclaim(trim_caches=private_resident()>=44*2**20)
 
     def prepare_settings(self):

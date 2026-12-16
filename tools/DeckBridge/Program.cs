@@ -13,7 +13,7 @@ using BrimDeck.Native;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Enumeration;
 
-internal static class Program
+internal static partial class Program
 {
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     static readonly object OutputGate = new();
@@ -39,7 +39,6 @@ internal static class Program
     static readonly DateTime EarliestUsage = new(2000, 1, 1);
     static DateTime? UsageSince;
     static bool AllHistory => UsageSince == EarliestUsage;
-    static bool RefreshPrices;
     static DispatcherTimer Tick = null!;
     const uint AlwaysShowErrorUi = 0x10;
     const uint NoErrorUi = 0x20;
@@ -139,6 +138,7 @@ internal static class Program
         {
             string op = q.Get("op").Text();
             if (op == "quit") { Ui.InvokeShutdown(); return; }
+            if (op == "prices") { await PriceCommand(q); return; }
             if (op == "bluetooth-links") { await BluetoothLinks(q.GetProperty("request").GetInt32()); return; }
             if (op == "history")
             {
@@ -170,10 +170,15 @@ internal static class Program
                 }
                 Tick.Interval = TimeSpan.FromMilliseconds(spectrum ? 34 : music && Presentation ? 100 : 1000);
                 AiEnabled = Flag(q, "ai"); LyricsEnabled = Flag(q, "lyrics"); Spectrum = q.Get("equalizer").Text() == "spectrum";
+                bool automatic = q.Get("autoPrices").ValueKind != JsonValueKind.False;
+                if (automatic && !AutoPrices) NextAi = DateTimeOffset.MinValue;
+                AutoPrices = automatic;
+                PriceEditor = Flag(q, "priceEditor");
                 Providers = q.Get("providers").Items().Select(x => x.Text()).Take(7).ToArray();
                 var key = string.Join(",", Providers);
                 if (key != ProviderKey) { ProviderKey = key; Reading?.Cancel(); NextAi = DateTimeOffset.MinValue; }
-                if (!AiEnabled) { Reading?.Cancel(); Usage?.Dispose(); Usage = null; Prices?.Dispose(); Prices = null; }
+                if (!AiEnabled) { Reading?.Cancel(); Usage?.Dispose(); Usage = null; }
+                if (!AiEnabled && !PriceEditor) ReleasePrices();
                 if (!LyricsEnabled) { LyricReading?.Cancel(); Lines = Lyrics.Empty; Song = ""; }
                 if (music && Media is null)
                 {
@@ -193,7 +198,7 @@ internal static class Program
             }
             if (op == "refresh")
             {
-                RefreshPrices |= Flag(q, "prices");
+                if (Flag(q, "prices") && AiEnabled) await UpdatePrices(true);
                 NextAi = DateTimeOffset.MinValue;
                 if (Media is not null) await Media.RefreshAsync();
                 return;
@@ -229,21 +234,20 @@ internal static class Program
             var snapshots = await Task.Run(() => reader.RefreshAsync(Settings, cancellation, since), cancellation);
             if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
             Prices ??= new Pricing(Data);
-            bool refreshPrices = RefreshPrices;
-            RefreshPrices = false;
-            try { await Prices.RefreshAsync(force: refreshPrices, cancellation: cancellation); } catch (Exception) { }
-            if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
             var columns = DashboardUsage.Columns(Settings, snapshots);
             (ResetCreditReading? Credits, string Plan, DateTimeOffset? PeriodEnd, string AccountKey) codexAccount = (null, "", null, "");
             if (columns.FirstOrDefault(c => c.Entry.Id == ProviderId.Codex) is { } codex)
                 codexAccount = await CodexResetCredits.ReadAsync(cancellation, !codex.Quota.LiveQuota || string.IsNullOrWhiteSpace(codex.Quota.Plan));
             if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
             Emit(new { type = "ai", at = DateTimeOffset.Now, providers = columns.Select(c => Provider(c, DateTime.Today, codexAccount.Credits, codexAccount.Plan, codexAccount.PeriodEnd, codexAccount.AccountKey)).ToArray() });
+            // Publish cached costs immediately. Summarize has also identified
+            // the models whose first-party endpoints need a price check.
+            if (AutoPrices) _ = UpdatePrices(false);
         }
         catch (OperationCanceledException) { }
         catch (OutOfMemoryException)
         {
-            Reading?.Cancel(); Usage?.Dispose(); Usage = null; Prices?.Dispose(); Prices = null;
+            Reading?.Cancel(); Usage?.Dispose(); Usage = null; ReleasePrices();
             NextAi = DateTimeOffset.UtcNow.AddMinutes(5);
             Emit(new { type = "ai_error", message = "已达到 50 MB 内存预算，保留上次统计，稍后重试" });
         }

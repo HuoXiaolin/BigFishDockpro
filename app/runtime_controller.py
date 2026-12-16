@@ -24,7 +24,9 @@ class RuntimeController:
                 from desktop_calendar import DesktopCalendar as Window
             window = self.time_windows[kind] = Window(self)
             from interaction_motion import attach
-            attach(window,lambda:self.dock.cfg)
+            from clock_appearance import effective_appearance
+            attach(window,lambda:self.dock.cfg,
+                   material=lambda:effective_appearance(window.draw_options(),self.dock.cfg)['material'])
         return self.time_windows[kind]
 
     def sync_time_windows(self, *kinds):
@@ -137,7 +139,7 @@ class RuntimeController:
         self.productivity=Productivity(self)
         self._update_source_key=self.updater.source_key()
         from interaction_motion import attach
-        attach(self.dock,lambda:self.dock.cfg)
+        attach(self.dock,lambda:self.dock.cfg,material=lambda:self.dock.cfg.get('dock_material'))
         from desktop_idle_fade import DesktopIdleFade
         self.idle_fade=DesktopIdleFade(self)
         self.apply_settings()

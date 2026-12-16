@@ -501,6 +501,7 @@ def hicon_to_qimage(hicon):
     from PyQt5.QtCore import Qt
     info = ICONINFO()
     if not user32.GetIconInfo(wintypes.HICON(int(hicon)), ctypes.byref(info)):
+        user32.DestroyIcon(wintypes.HICON(int(hicon)))
         return None
     hdc = None
     memdc = None
@@ -686,6 +687,7 @@ class IconProvider(object):
     def __init__(self):
         self.provider = QFileIconProvider()
         self.cache = OrderedDict()
+        self.shell_until = {}
         self.cache_bytes = 0
         self.max_cache_bytes = 6*1024*1024
         self.max_cache_entries = 128
@@ -701,30 +703,43 @@ class IconProvider(object):
             return file_item_pixmap(self, path, px)
         return self.get(path, px,cache_result=cache_result)
 
-    def get(self, path, px, custom=False, shell_state=False, hide_shortcut=False, icon_index=0, *, cache_result=True):
+    @staticmethod
+    def shell_image(path, px, hide_shortcut):
+        # This path can also run on the card refresh worker. Never create
+        # QPixmap or use QFileIconProvider off the GUI thread.
+        from card_file_ui import extract_card_hicon
+        hicon=extract_card_hicon(sys.modules[__name__],path,px,hide_shortcut=hide_shortcut)
+        return hicon_to_qimage(hicon) if hicon else None
+
+    def get(self, path, px, custom=False, shell_state=False, hide_shortcut=False, icon_index=0, *, cache_result=True, on_stale=None):
         state=None
         if shell_state:
-            import time
             try:
                 stat=os.stat(path,follow_symlinks=False)
-                state=(stat.st_mtime_ns,stat.st_ctime_ns,getattr(stat,'st_file_attributes',0),int(time.monotonic()//15))
-            except OSError:state=('unavailable',int(time.monotonic()//15))
+                state=(stat.st_mtime_ns,stat.st_ctime_ns,getattr(stat,'st_file_attributes',0))
+            except OSError:state=('unavailable',)
         if not shell_state:
             try:state=os.stat(path).st_mtime_ns
             except OSError:state=None
         key = (path.lower(), int(px), custom, state, bool(hide_shortcut),int(icon_index))
         if key in self.cache:
-            self.cache.move_to_end(key)
-            return self.cache[key]
+            # A global 15 s time bucket could expire the entire card between
+            # two clicks. Give each Shell result its own full lifetime.
+            if not shell_state or time.monotonic() < self.shell_until[key]:
+                self.cache.move_to_end(key)
+                return self.cache[key]
+            if on_stale:
+                self.cache.move_to_end(key)
+                on_stale(key,self.cache[key].cacheKey())
+                return self.cache[key]
+            expired = self.cache.pop(key)
+            self.shell_until.pop(key)
+            self.cache_bytes -= expired.width()*expired.height()*expired.depth()//8
         pm = None
         if shell_state:
             try:
-                from card_file_ui import extract_card_hicon
-                api=sys.modules[__name__]
-                hicon=extract_card_hicon(api,path,px,hide_shortcut=hide_shortcut)
-                if hicon:
-                    img=hicon_to_qimage(hicon)
-                    if img is not None and not img.isNull():pm=QPixmap.fromImage(img)
+                img=self.shell_image(path,px,hide_shortcut)
+                if img is not None and not img.isNull():pm=QPixmap.fromImage(img)
             except Exception:log('卡片 Shell 状态图标读取失败：'+traceback.format_exc())
         if custom and path.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif')):
             from PyQt5.QtGui import QImageReader
@@ -778,17 +793,34 @@ class IconProvider(object):
             if img.width() > cap or img.height() > cap:
                 img = img.scaled(cap, cap, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             pm = QPixmap.fromImage(img)
+        if cache_result:self.remember(key,pm,shell_state)
+        return pm
+
+    def remember(self, key, pm, shell_state):
         cost = pm.width()*pm.height()*pm.depth()//8
-        if cache_result and cost <= self.max_cache_bytes:
+        if cost <= self.max_cache_bytes:
             while self.cache and (len(self.cache)>=self.max_cache_entries or self.cache_bytes+cost>self.max_cache_bytes):
-                _, discarded = self.cache.popitem(last=False)
+                old_key, discarded = self.cache.popitem(last=False)
+                self.shell_until.pop(old_key, None)
                 self.cache_bytes -= discarded.width()*discarded.height()*discarded.depth()//8
             self.cache[key] = pm
+            if shell_state:self.shell_until[key] = time.monotonic()+15
             self.cache_bytes += cost
+
+    def replace_shell(self, key, previous, image):
+        old=self.cache.get(key)
+        if old is None or old.cacheKey()!=previous:return old
+        pm=QPixmap.fromImage(image)
+        if pm.isNull():return old
+        self.cache.pop(key)
+        self.shell_until.pop(key)
+        self.cache_bytes-=old.width()*old.height()*old.depth()//8
+        self.remember(key,pm,True)
         return pm
 
     def clear(self):
         self.cache.clear()
+        self.shell_until.clear()
         self.cache_bytes = 0
 
 
@@ -1507,7 +1539,10 @@ class Dock(QWidget):
             changes = [target-current for current, target in zip(self.cur, self.tgt)]
             if any(abs(change) > .4 for change in changes):
                 step = 1. - math.exp(-elapsed / .045)
-                self.cur = [width + step*change for width, change in zip(self.cur, changes)]
+                # Settle each run independently. Moving into the next group
+                # must not keep sub-pixel tails in every prior group alive.
+                self.cur = [width + step*change if abs(change)>.025 else target
+                            for width, change, target in zip(self.cur, changes, self.tgt)]
             else:
                 self.cur = self.tgt.copy()
             self._layout()
@@ -1999,7 +2034,8 @@ class Dock(QWidget):
         # 悬停时的程序名称：默认画在最上方（图标、拉伸动画的上方），不挡任何东西；
         # 如果 Dock 贴着屏幕顶部，就改画在玻璃条下面，保证看得清。
         if (self.cfg.get("show_name", True) and self.label_alpha > 0.02
-                and 0 <= self.label_index < len(self.rects)):
+                and 0 <= self.label_index < len(self.rects)
+                and damage.intersects(QRectF(0,self.label_top_y(bar)-2,self.width(),self.label_height()+4).toAlignedRect())):
             name = self.items[self.label_index]["name"]
             f = QFont("Microsoft YaHei UI", self.font_pt)
             fm = QFontMetrics(f)
@@ -2052,14 +2088,19 @@ class Dock(QWidget):
 
         # 图标 / 分隔符（点击时弹一下：平时以底边为支点往上弹，贴屏幕顶部时反过来）
         down = self.bump_down()
+        dirty = e.rect()
+        viewport_height = self.height()
+        first, last = dirty.left()-1, dirty.right()+1
         for i, it in enumerate(self.items):
-            cx, w, h, by = self.rects[i][0], self.rects[i][1], self.rects[i][2], self.rects[i][3]
+            cx, w, h, by, separator = self.rects[i]
             # A clock tick invalidates only the clock. Include the breathing
             # icon, marker and folder target before skipping a disjoint column.
             reach = .55*w + 5
-            if not damage.intersects(QRectF(cx-reach,0,2*reach,self.height()).toAlignedRect()):
+            if cx+reach < first or cx-reach > last:
                 continue
-            if self.rects[i][4] or it.get("sep"):
+            if not damage.intersects(QRectF(cx-reach,0,2*reach,viewport_height).toAlignedRect()):
+                continue
+            if separator or it.get("sep"):
                 # 分隔符：一根居中的圆头细竖条，长度约为图标区的 44%
                 sh = max(9.0, self.icon_size * 0.44)
                 swid = max(1.6, self.icon_size * 0.055)
@@ -2076,7 +2117,9 @@ class Dock(QWidget):
             feedback = self.icon_feedback[i]
             rect = feedback.rect(cx,w,h,by,down)
             dw, dh = rect.width(), rect.height()
-            paint_contact(p, rect, by, down, c, feedback, self.selected_item == ('entry',it['path']))
+            selected = self.selected_item == ('entry',it['path'])
+            if selected or feedback.hover or feedback.release:
+                paint_contact(p, rect, by, down, c, feedback, selected)
             if i == self.folder_candidate and i != self.folder_hover:
                 p.setPen(QPen(QColor(90, 160, 215, 160), 1, Qt.DashLine))
                 p.setBrush(Qt.NoBrush)

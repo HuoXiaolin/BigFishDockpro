@@ -105,7 +105,11 @@ def account_name(value):
 def read_connection(path, source):
     state = read_private(path)
     account = check_fields(state['account'], (('identity', 512),))
-    if source in TOKEN_SOURCES:
+    if source == 'opentodo':
+        from resource_opentodo import valid_session
+        if not valid_session(account):
+            raise ValueError('Invalid OpenTodo connection')
+    elif source in TOKEN_SOURCES:
         check_fields(account, (('token', 8192),))
         if source == 'nexttodo':
             check_fields(account, (('endpoint', 2048),))
@@ -205,6 +209,10 @@ class CalendarJob(BackgroundWorker):
 
     def run(self):
         try:
+            if self.source == 'opentodo':
+                from resource_opentodo import read_events as read_opentodo
+                self.result = read_opentodo(self.account, self.now, self.cancelled)
+                return
             if self.source in TOKEN_SOURCES:
                 if not self.cancelled.is_set():
                     self.result = read_task_events(self.source, self.account, self.now)
@@ -324,12 +332,16 @@ class CalendarSync(QObject):
         if state and not state.get('needs_auth'):
             self.store(source, dict(state, needs_auth=True))
 
-    def connect_account(self, source, *, token='', endpoint=''):
+    def connect_account(self, source, *, token='', endpoint='', mode='local', email='', password=''):
         if source not in SOURCES or self.job or self.owner.runtime.dock.preview:
             return False
-        if source in TOKEN_SOURCES:
+        if source in TOKEN_SOURCES or source == 'opentodo':
             try:
-                account = token_account(source, token, endpoint)
+                if source == 'opentodo':
+                    from resource_opentodo import connection
+                    account = connection(mode, endpoint, email, password)
+                else:
+                    account = token_account(source, token, endpoint)
             except ValueError as error:
                 self.errors[source] = str(error)
                 self.changed.emit()
@@ -464,7 +476,7 @@ class CalendarSync(QObject):
             if job.error is not None:
                 if source not in self.errors:
                     self.errors[source] = str(job.error)
-                replacing_token = job.connecting and source in TOKEN_SOURCES
+                replacing_token = job.connecting and (source in TOKEN_SOURCES or source == 'opentodo')
                 if not (job.disconnecting or replacing_token) and job.error.kind in ('login', 'token'):
                     self.require_authorization(source)
             elif job.disconnecting:

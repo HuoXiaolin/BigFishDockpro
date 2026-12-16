@@ -161,6 +161,7 @@ def _compact_halo(target, painter, mode, transform):
     finally:
         field.end()
     painter.drawImage(QPointF(), frame)
+    target._halo_painted_offset=offset
     return True
 
 

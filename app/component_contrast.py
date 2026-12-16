@@ -80,6 +80,8 @@ class ContentContrast(QObject):
         return False
 
     def schedule_refresh(self):
+        if self.defer_during_fold():
+            return
         if self.live and self.widget and self.widget.isVisible():
             from contrast_sampler import schedule
             schedule(self)
@@ -181,8 +183,18 @@ class ContentContrast(QObject):
             self.regions[key]=majority_surface([self.surface_samples[y*16+x] for y in range(top,bottom) for x in range(left,right)])
         return self.regions[key]
 
+    def defer_during_fold(self):
+        # Neither start a new sample nor apply an old one to a snapshot.
+        if not self.widget or getattr(self.widget.window(), '_fold_surface', None) is None:
+            return False
+        self.sample_token = None
+        self.timer.start(220)
+        return True
+
     def refresh(self, sampled_window=None):
         if self.widget is None or not self.widget.isVisible() or not self.spec:return
+        if self.defer_during_fold():
+            return
         previous=self.surface_samples
         previous_ink=self.ink_background
         result = self.measure(sampled_window)

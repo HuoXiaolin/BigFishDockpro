@@ -504,6 +504,8 @@ def run(output):
         check_capsule_order(api,runtime,app,output,checks)
         from resource_calendar_tests import run as check_calendar_sync
         check_calendar_sync(app,output,checks)
+        from opentodo_tests import run as check_opentodo
+        check_opentodo(app,output,checks)
         from mail_tests import run as check_mail
         check_mail(api,runtime,app,output,checks)
         from resource_gateway_tests import run as check_gateway

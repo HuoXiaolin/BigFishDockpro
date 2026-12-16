@@ -2,6 +2,7 @@
 import math
 from functools import lru_cache
 
+from PyQt5.QtCore import QRectF
 from PyQt5.QtGui import QPainterPath
 
 
@@ -28,10 +29,23 @@ def _corners(exponent):
 
 
 def segment_path(rect, radius, center, icon_width, icon_size, height, down, exponent=4.):
+    clearance = min(center-rect.left(), rect.right()-center)
+    peak = height * max(0., min(1., clearance / max(1., icon_size*.55)))
+    if peak <= .25:
+        # Keep unbent groups independent of pointer position. A copy shares
+        # Qt's path data until a caller actually edits it.
+        return QPainterPath(_flat_path(rect.getRect(), radius, exponent))
+    return _path(rect, radius, center, icon_width, peak, down, exponent)
+
+
+@lru_cache(maxsize=48)
+def _flat_path(bounds, radius, exponent):
+    return _path(QRectF(*bounds), radius, 0., 0., 0., False, exponent)
+
+
+def _path(rect, radius, center, icon_width, peak, down, exponent):
     left, right, top, bottom = rect.left(), rect.right(), rect.top(), rect.bottom()
     r = min(radius, rect.width() / 2. - .5, rect.height() / 2.)
-    clearance = min(center-left, right-center)
-    peak = height * max(0., min(1., clearance / max(1., icon_size*.55)))
     reach = icon_width * 1.44
     free = bottom if down else top
 

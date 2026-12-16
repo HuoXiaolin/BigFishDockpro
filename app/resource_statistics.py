@@ -684,7 +684,7 @@ class StatisticsView(QWidget):
         self.recalculate()
     def set_metric(self,key):self.metric=key;self.recalculate()
     def refresh_request(self):
-        if self.owner.service.deck:self.owner.service.deck.refresh(prices=True)
+        if self.owner.service.deck:self.owner.service.deck.refresh()
         self.request_usage(force=True)
     def show_details(self,provider=None):
         self.owner.ai_view.show_details(provider if isinstance(provider,str) else self.provider.currentData() or '',self.period)

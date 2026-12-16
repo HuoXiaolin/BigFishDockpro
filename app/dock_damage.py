@@ -46,21 +46,31 @@ def motion_parts(dock):
             parts['spec'] = (_box(dock.spec_x-reach, top-height, dock.spec_x+reach, bottom+height),
                              dock.spec_x, dock.spec_alpha)
 
+    previous = dock._motion_parts or {}
+    reflect = dock.cfg.get('dock_reflections', True)
     for i, (cx, w, h, anchor, separator) in enumerate(dock.rects):
         if separator:
             parts['divider', i] = (_box(cx-3, top, cx+3, bottom), cx, anchor)
             continue
         item = dock.items[i]
         feedback = dock.icon_feedback[i]
+        reflection = item.get('_reflection_ratio', 0.) if reflect else 0.
+        key = 'icon', i
+        old = previous.get(key)
+        layout = (cx, w, h, anchor, down)
+        style = (feedback.hover, feedback.press, feedback.release,
+                 dock.selected_item == ('entry', item['path']), reflection, dock.icon_size)
+        # Icons in adjacent groups often stay still throughout a sweep.
+        if old and old[2] == layout and old[3] == style:
+            parts[key] = old
+            continue
         rect = feedback.rect(cx, w, h, anchor, down)
-        reflection = item.get('_reflection_ratio', 0.) if dock.cfg.get('dock_reflections', True) else 0.
         dot_bottom = anchor + (dock.icon_size+12 if down else dock.icon_size*.10+9)
         bounds = _box(rect.left(), min(rect.top(), anchor-9), rect.right(),
                       max(rect.top()+rect.height()*(1+reflection), dot_bottom), 6)
         # QRectF uses Qt's fuzzy coordinate comparison. Accumulating a row of
         # fractional widths can otherwise dirty a stationary icon at 1e-12 px.
-        parts['icon', i] = (bounds, rect, feedback.hover, feedback.press, feedback.release,
-                            dock.selected_item == ('entry', item['path']))
+        parts[key] = old if old and old[0]==bounds and old[1]==rect and old[3]==style else (bounds,rect,layout,style)
     for key, rect in dock.extras.rects().items():
         bounds = rect.adjusted(-6,-10,6,10).toAlignedRect()
         feedback = dock.icon_feedback.get(key)
@@ -88,11 +98,17 @@ def update_motion(dock):
     damage = QRegion()
     for key, part in current.items():
         old = previous.get(key)
-        if old != part:
+        if old is not part and old != part:
             damage += part[0]
             if old and old[0] != part[0]:
                 damage += old[0]
     for key in previous.keys() - current.keys():
         damage += previous[key][0]
     if not damage.isEmpty():
-        dock.update(damage)
+        # Only the display timer calls update_motion. Delaying this paint to a
+        # low-priority UpdateRequest can merge several different icon poses.
+        # Input handlers still only queue movement, never paint synchronously.
+        if dock.timer.isActive():
+            dock.repaint(damage)
+        else:
+            dock.update(damage)

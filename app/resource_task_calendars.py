@@ -101,10 +101,17 @@ def nexttodo_time(row):
     return start, start + 60, lead, 'deadline'
 
 
+def task_identity(source, key):
+    return sha256(f'{source}:{key}'.encode('utf-8')).hexdigest()[:32]
+
+
 def task_events(source, rows, window_start, window_end):
     if not isinstance(rows, list):
         raise CalendarError('接口未返回待办列表，已保留上次同步结果。')
-    get_time = dida_time if source == 'dida' else nexttodo_time
+    if source == 'opentodo':
+        from resource_opentodo import task_time as get_time
+    else:
+        get_time = dida_time if source == 'dida' else nexttodo_time
     events = {}
     try:
         for row in rows:
@@ -119,7 +126,7 @@ def task_events(source, rows, window_start, window_end):
                 raise ValueError()
             if end <= window_start or start >= window_end:
                 continue
-            identity = sha256(f'{source}:{key}'.encode('utf-8')).hexdigest()[:32]
+            identity = task_identity(source, key)
             event = dict(id=identity, title=title, start=start, end=end, lead=lead,
                          ack=timing == 'all_day', source=source)
             if timing:

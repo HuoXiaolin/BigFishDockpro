@@ -807,10 +807,16 @@ class DockExtras(QObject):
 
     def rects(self):
         d=self.dock;bar=d.bar_rect_f(expanded=False);side,sizes=self.utility_sizes()
+        layout = (bar.getRect(),d.pad_x,d.pad_y,d.icon_size,side,sizes)
+        if layout == getattr(self,'_rects_key',None):
+            return self._rects
         x=bar.right()-d.pad_x-sum(width+gap for _,width,gap in sizes)
         cy=bar.top()+d.pad_y+d.icon_size/2;out={}
         for key,width,gap in sizes:
             x+=gap;out[key]=QRectF(x,cy-side/2,width,side);x+=width
+        self._rects_key = layout
+        self._rects = out
+        self._bounds = {key:rect.adjusted(-6,-10,6,10).toAlignedRect() for key,rect in out.items()}
         return out
     def hit(self,pos):return next((key for key,rect in self.rects().items() if key!='clock' and rect.contains(QPointF(pos))),None)
     def move(self,pos):
@@ -822,13 +828,15 @@ class DockExtras(QObject):
         return QColor('#101b25' if light_surface(surface) else '#ffffff')
 
     def paint(self,p,colors,damage=None):
-        now=datetime.datetime.now();rects=self.rects()
+        rects=self.rects()
         if not rects:return
+        if damage is not None and not any(damage.intersects(rect) for rect in self._bounds.values()):return
+        now=datetime.datetime.now()
         region=rects.get('clock',next(iter(rects.values())))
         surface,_=dock_text_background(self.dock,colors,region,sample=False,previous=self.utility_background)
         light=light_surface(surface)
         for key,rect in rects.items():
-            if damage is not None and not damage.intersects(rect.adjusted(-6,-10,6,10).toAlignedRect()):
+            if damage is not None and not damage.intersects(self._bounds[key]):
                 continue
             if key=='clock':
                 ink = QColor('#000000' if light else '#ffffff')

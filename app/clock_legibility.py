@@ -32,13 +32,24 @@ def surface_map(key,width,height,backdrop,fallback,paint):
     return image
 
 def background_at(image,box,width,height):
-    points=[]
+    return [image.pixelColor(x,y) for x,y in _samples(image,box,width,height)]
+
+def _samples(image,box,width,height):
+    right,bottom=image.width()-1,image.height()-1
+    width,height=max(1,width),max(1,height)
+    left,top,w,h=box.getRect()
+    xs=[max(0,min(right,round((left+w*x)/width*right))) for x in (.12,.31,.50,.69,.88)]
     for y in (.22,.50,.78):
-        for x in (.12,.31,.50,.69,.88):
-            px=max(0,min(image.width()-1,round((box.x()+box.width()*x)/max(1,width)*(image.width()-1))))
-            py=max(0,min(image.height()-1,round((box.y()+box.height()*y)/max(1,height)*(image.height()-1))))
-            points.append(image.pixelColor(px,py))
-    return points
+        py=max(0,min(bottom,round((top+h*y)/height*bottom)))
+        for px in xs:yield px,py
+
+def needs_shadow(image,box,width,height,color):
+    # Same 15 samples as background_at. A single low-contrast point is enough.
+    ink=luminance(color)+.05
+    for x,y in _samples(image,box,width,height):
+        bg=luminance(image.pixelColor(x,y))+.05
+        if ink/4 < bg < ink*4:return True
+    return False
 
 def monochrome(backgrounds):
     """Pick solid white or black from the composed wallpaper/material surface."""

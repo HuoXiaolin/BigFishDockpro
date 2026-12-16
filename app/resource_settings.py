@@ -194,7 +194,7 @@ class ResourceOptions(QDialog):
         {'resource_clock','resource_clock_format','resource_clock_weekday','resource_clock_lunar','resource_clock_festival',
          'resource_weather_compact','resource_compact_ai','resource_compact_music','resource_compact_readout_mode',
          *('resource_info_'+option+'_'+kind for kind in INFO_REMINDERS for option in ('auto','width'))},
-        {'resource_ai','resource_ai_tray','resource_ai_tray_mode','resource_ai_tray_provider','resource_ai_tray_metric','resource_quota_alert'},
+        {'resource_ai','resource_ai_tray','resource_ai_price_auto','resource_ai_tray_mode','resource_ai_tray_provider','resource_ai_tray_metric','resource_quota_alert'},
         {'resource_halo','resource_halo_speed','resource_halo_color_mode','resource_halo_mono_color','resource_background','resource_backdrop_mode','resource_content_mode','resource_palette','resource_card_transparency','resource_badge_strength'},
         {'resource_'+key for key in METRICS}|{'resource_interval','resource_memory_format','resource_gpu_memory_format','resource_bt_tray','resource_hide_unavailable','resource_fan_channel','resource_app_traffic_auto_start', *MONITOR_DEVICES.values(),
                                               *('resource_'+role+'_sensor' for role in (*HOST_FAN_ROLES,'board_temp'))},
@@ -568,8 +568,12 @@ class ResourceOptions(QDialog):
         def build_3():
             layout=page(3)
             deck=section(layout,'AI 用量')
-            deck.addWidget(button('自定义用量接口…',self.gateway_connections))
+            price_actions=QHBoxLayout()
+            price_actions.addWidget(button('自定义用量接口…',self.gateway_connections))
+            price_actions.addWidget(button('模型计价…',self.model_prices))
+            deck.addLayout(price_actions)
             for key,title in [('resource_ai','桌面 AI 额度与用量'),('resource_ai_tray','独立 AI 用量托盘图标'),
+                              ('resource_ai_price_auto','启用 AI 用量时，每天自动更新模型价格'),
                               ('resource_quota_alert','额度剩余降至 40% / 20% 时提醒')]:
                 self.fields[key]=check(title,cfg[key]);deck.addWidget(self.fields[key])
             provider_grid=QGridLayout();deck.addLayout(provider_grid)
@@ -1126,6 +1130,10 @@ class ResourceOptions(QDialog):
         from resource_gateway_settings import edit_gateways
         edit_gateways(self.service,self)
         self.refresh_ai_tray_choices()
+
+    def model_prices(self):
+        from resource_model_prices import show_prices
+        show_prices(self,self.service)
 
     @staticmethod
     def fill_ai_tray_choices(combo, choices, selected):

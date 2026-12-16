@@ -196,7 +196,7 @@ class ResourceCapsule(QObject):
         was_expanded = self.window and self.window.isVisible() and not self.compact
         saved = self.set_options(resource_enabled=True,resource_collapsed=False)
         if self.window:
-            self.window.sync_window()
+            if not self.window.isVisible():self.window.sync_window()
             self.window.raise_if_top()
             if saved and not was_expanded and self.window.isVisible() and not self.compact:
                 from usage_stats import record
@@ -671,7 +671,9 @@ class ResourceCapsule(QObject):
             if self.window is None:
                 from resource_panel import ResourceWindow
                 self.window=ResourceWindow(self)
-            self.window.sync_window()
+            # display() below refreshes the selected page once all services
+            # are configured. Do not render the previous data first.
+            self.window.sync_window(defer_refresh=True)
         elif self.window is not None:
             window,self.window=self.window,None;window.dispose()
         from resource_options import DEVICE_ALERTS

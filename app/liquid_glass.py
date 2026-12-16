@@ -312,12 +312,15 @@ def _material_wash(painter, rect, material, colors):
     painter.fillRect(rect,gradient)
 
 
+SWEEP_MATERIALS = ('crystal','flowing','paper_glass')
+
+
 def _interaction_light(painter, rect, material, colors):
     # One finite animation is attached to the actual widget. Analysis images and
     # previews have no controller, and never create animation work while painting.
     controller=getattr(painter.device(),'_interaction_motion',None)
     progress=getattr(controller,'progress',None)
-    if progress is None or material not in ('crystal','flowing','paper_glass'):
+    if progress is None or material not in SWEEP_MATERIALS:
         return
     import math
     amount=math.sin(math.pi*progress)
@@ -440,7 +443,10 @@ def paint_liquid_glass(surface, p, path, path_rect, bar, c, tint_a, stops, *, ba
     if material in ('acrylic', 'mica', 'obsidian'):
         p.fillRect(path_rect, QBrush(grain_tile(material)))
 
-    _material_wash(p, path_rect, material, c)
+    # The card's interior is stationary while its rim compresses. Anchor
+    # the color gradient to that interior even when only the rims repaint.
+    wash_rect = bar if hasattr(getattr(feedback, 'widget', None), 'update_glass_press') else path_rect
+    _material_wash(p, wash_rect, material, c)
     if material != 'crystal' or c.get('spec', 0) > 0:
         _interaction_light(p, path_rect, material, c)
 

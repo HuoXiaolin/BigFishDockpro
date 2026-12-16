@@ -4,7 +4,7 @@ from math import ceil
 
 from PyQt5.QtCore import QDateTime, Qt, QTimer, QUrl
 from PyQt5.QtGui import QDesktopServices, QPixmap, QTextDocument, QTextOption
-from PyQt5.QtWidgets import (QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox,
+from PyQt5.QtWidgets import (QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMessageBox,
                              QPlainTextEdit, QProgressBar, QSizePolicy, QVBoxLayout, QWidget)
 
 from resource_agenda import SOURCES
@@ -36,6 +36,10 @@ GUIDE = {
         'https://juniexd.github.io/NextTodo/guide/agent',
         '在 NextTodo「设置 → 令牌」生成只读令牌。连接本机版时填 local，并保持 NextTodo 运行。连接自建版时填写服务器地址。',
     ),
+    'opentodo': (
+        'https://github.com/kadaliao/opentodo',
+        '仅读取有日期的未完成待办。提醒设置仅在 Dock 生效，不回写 OpenTodo。',
+    ),
 }
 SCAN_PROMPTS = {
     'dingtalk': '请用钉钉扫码，在手机上选择组织并确认授权。',
@@ -66,6 +70,8 @@ def connection_status(sync, source):
     else:
         label = '已连接' if state['updated'] else '已授权，等待首次同步'
     if state and state['updated']:
+        if source == 'opentodo':
+            label += '  ·  本机读取' if state['account']['mode'] == 'local' else '  ·  账号同步'
         stamp = QDateTime.fromSecsSinceEpoch(state['updated']).toString('MM-dd HH:mm')
         label += f"  ·  上次同步 {stamp}  ·  {len(state['events'])} 项"
         if state['truncated']:
@@ -248,6 +254,82 @@ def qr_image(url):
     return pixmap
 
 
+class OpenTodoFields(QWidget):
+    def __init__(self):
+        super().__init__()
+        form = QVBoxLayout(self)
+        form.setContentsMargins(0, 2, 0, 2)
+        form.setSpacing(6)
+        form.setSizeConstraint(QLayout.SetMinimumSize)
+        self.mode = ModernComboBox()
+        self.mode.addItem('本机读取', 'local')
+        self.mode.addItem('账号同步', 'account')
+        self.file_row = QWidget()
+        line = QHBoxLayout(self.file_row)
+        line.setContentsMargins(0, 0, 0, 0)
+        self.path = QLineEdit()
+        self.path.setAccessibleName('OpenTodo 数据库')
+        self.path.setPlaceholderText('自动使用本机 OpenTodo 数据库')
+        line.addWidget(self.path, 1)
+        line.addWidget(button('浏览…', self.browse))
+        self.server, self.email, self.password = QLineEdit(), QLineEdit(), QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.server.setMaxLength(2048)
+        self.email.setMaxLength(320)
+        self.password.setMaxLength(1024)
+        self.server.setPlaceholderText('https://')
+        self.password.setPlaceholderText('仅用于本次登录')
+        self.rows = {}
+        for label, field in [('接入方式',self.mode), ('数据库',self.file_row), ('服务器地址',self.server),
+                             ('登录邮箱',self.email), ('密码',self.password)]:
+            row = self.rows[field] = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            caption = QLabel(label)
+            caption.setMinimumWidth(caption.fontMetrics().horizontalAdvance('服务器地址') + 12)
+            caption.setBuddy(field)
+            line.addWidget(caption)
+            line.addWidget(field, 1)
+            form.addWidget(row)
+        self.hint = QLabel()
+        self.hint.setProperty('role','muted')
+        form.addWidget(self.hint)
+        self.mode.currentIndexChanged.connect(self.switch)
+
+    def browse(self):
+        value, _ = QFileDialog.getOpenFileName(self, '选择 OpenTodo 数据库', self.path.text(),
+                                               'SQLite 数据库 (*.sqlite *.db *.sqlite3);;所有文件 (*)')
+        if value:
+            self.path.setText(value)
+
+    def load(self, account):
+        from resource_opentodo import DEFAULT_SERVER, default_database
+        local = account.get('mode', 'local') == 'local'
+        self.path.setText(account.get('endpoint') if account and local else default_database())
+        self.server.setText(DEFAULT_SERVER if local else account['endpoint'])
+        self.email.setText(account.get('email', ''))
+        self.password.clear()
+        self.mode.setCurrentIndex(0 if local else 1)
+        self.switch()
+
+    def switch(self):
+        local = self.mode.currentData() == 'local'
+        self.password.clear()
+        for field in (self.file_row, self.server, self.email, self.password):
+            visible = local == (field is self.file_row)
+            self.rows[field].setVisible(visible)
+        self.hint.setText('直接读取 Windows 客户端保存的数据，无需登录。' if local else
+                          '支持自建服务。加密保存会话，不保存密码。')
+        self.layout().invalidate()
+        self.layout().activate()
+
+    def values(self):
+        mode = self.mode.currentData()
+        if mode == 'local':
+            return dict(mode=mode, endpoint=self.path.text())
+        return dict(mode=mode, endpoint=self.server.text(), email=self.email.text(), password=self.password.text())
+
+
 class CalendarConnections(QDialog):
     def __init__(self, owner, service, selected_source=None):
         super().__init__(owner, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint)
@@ -322,6 +404,9 @@ class CalendarConnections(QDialog):
         form.addWidget(self.token_label)
         form.addWidget(self.token)
         layout.addWidget(self.token_fields)
+        self.opentodo = OpenTodoFields()
+        layout.addWidget(self.opentodo)
+        self.opentodo.mode.currentIndexChanged.connect(self.fit_opentodo)
         self.qr = QLabel()
         self.qr.setAlignment(Qt.AlignCenter)
         self.qr.setAccessibleName('官方扫码授权二维码')
@@ -330,9 +415,9 @@ class CalendarConnections(QDialog):
         self.browser = button('在浏览器打开授权页', self.open_scan)
         self.browser.hide()
         layout.addWidget(self.browser, 0, Qt.AlignHCenter)
-        hint = QLabel('连接后每 10 分钟同步。日程改期、取消、完成或删除后，本机会更新提醒。')
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
+        self.sync_hint = QLabel('连接后每 10 分钟同步。日程改期、取消、完成或删除后，本机会更新提醒。')
+        self.sync_hint.setWordWrap(True)
+        layout.addWidget(self.sync_hint)
         layout.addStretch(1)
 
         actions = QHBoxLayout()
@@ -353,6 +438,11 @@ class CalendarConnections(QDialog):
         self.fit_content()
         if selected_source in TOKEN_SOURCES:
             self.token.setFocus()
+
+    def fit_opentodo(self):
+        # Grow the sheet before showing the password row at fractional DPI.
+        self.fit_content(True)
+        self.fit_timer.start(0)
 
     def fit_content(self, shrink=False):
         if not self.property('densityApplied'):
@@ -388,6 +478,10 @@ class CalendarConnections(QDialog):
         source = self.source.currentData()
         state = self.sync.states.get(source, {})
         self.token.clear()
+        self.opentodo.password.clear()
+        self.opentodo.setVisible(source == 'opentodo')
+        if source == 'opentodo':
+            self.opentodo.load(state.get('account', {}))
         self.endpoint.setText(state.get('account', {}).get('endpoint', 'local'))
         self.token_fields.setVisible(source in TOKEN_SOURCES)
         self.endpoint_label.setVisible(source == 'nexttodo')
@@ -399,7 +493,7 @@ class CalendarConnections(QDialog):
 
     def update_status(self):
         source = self.source.currentData()
-        token_source = source in TOKEN_SOURCES
+        token_source = source in TOKEN_SOURCES or source == 'opentodo'
         state = self.sync.states.get(source)
         self.steps.setText(GUIDE[source][1])
         job = self.sync.job
@@ -450,8 +544,11 @@ class CalendarConnections(QDialog):
         self.refresh.setEnabled(not job)
         self.connect_account.setEnabled(not job or waiting and not job.cancelled.is_set())
         self.token_fields.setEnabled(not job)
+        self.opentodo.setEnabled(not job)
         if waiting:
             caption = '取消连接' if token_source else '取消下载' if transfer else '取消授权'
+        elif source == 'opentodo':
+            caption = '更换连接' if state else '连接并同步'
         elif token_source:
             caption = '更新令牌并同步' if state else '连接并同步'
         elif ((source == 'dingtalk' and not any(path.is_file() for path in tool_candidates(self.sync.directory)))
@@ -475,6 +572,9 @@ class CalendarConnections(QDialog):
         source = self.source.currentData()
         if self.sync.job:
             self.sync.cancel_authorization()
+        elif source == 'opentodo':
+            if self.sync.connect_account(source, **self.opentodo.values()):
+                self.opentodo.password.clear()
         elif source in TOKEN_SOURCES:
             if self.sync.connect_account(source, token=self.token.text(), endpoint=self.endpoint.text()):
                 self.token.clear()

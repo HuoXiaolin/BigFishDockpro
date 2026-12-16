@@ -4,10 +4,11 @@ from typing import NamedTuple
 import sys
 
 from PyQt5 import sip
-from PyQt5.QtCore import QEvent, QEasingCurve, QPoint, QPointF, QRect, QRectF, QSizeF, Qt, QVariantAnimation
+from PyQt5.QtCore import QEvent, QEasingCurve, QPoint, QPointF, QRect, QRectF, QSizeF, Qt
 from PyQt5.QtGui import QBackingStore, QPainter, QPixmap, QRegion
 from PyQt5.QtWidgets import QWidget
 from desktop_idle_fade import visible_opacity
+from display_animation import DisplayAnimation
 from resource_liquid_shape import body_path
 
 
@@ -76,7 +77,8 @@ class FoldSurface(QWidget):
         self.content_shift = QPointF()
         self.preparing = True
         self.grabbing = 0
-        self.animation = QVariantAnimation(self)
+        self.owner_suspended = False
+        self.animation = DisplayAnimation(self, self)
         self.animation.setDuration(200)
         self.animation.setStartValue(0.)
         self.animation.setEndValue(1.)
@@ -154,6 +156,7 @@ class FoldSurface(QWidget):
 
     def freeze(self):
         self.animation.stop()
+        self.resume_owner()
         current = self.first
         if self.progress:
             image = self.grab()
@@ -188,8 +191,21 @@ class FoldSurface(QWidget):
                                      shift(end.top()-start.top(), end.bottom()-start.bottom()))
         self.preparing = False
         self.owner.repaint()
+        if self.owner._fold_surface is not self:
+            # A synchronous layout/visibility change can finish the transition.
+            return
+        # The real window keeps the hit-test silhouette. Its child views
+        # are covered by snapshots and need no intervening layout repaints.
+        if self.owner.updatesEnabled():
+            self.owner.setUpdatesEnabled(False)
+            self.owner_suspended = True
         self.advance(0.)
         self.animation.start()
+
+    def resume_owner(self):
+        if self.owner_suspended:
+            self.owner_suspended = False
+            self.owner.setUpdatesEnabled(True)
 
     def advance(self, value):
         self.progress = float(value)
@@ -197,7 +213,11 @@ class FoldSurface(QWidget):
         self.viewport = QRectF(start.topLeft() + (end.topLeft()-start.topLeft())*value,
                                start.size() + (end.size()-start.size())*value)
         self.corners = tuple(a+(b-a)*value for a,b in zip(self.first.corners, self.last.corners))
-        self.update()
+        if value == 1.:
+            # Present the complete last frame before restoring the real view.
+            self.repaint()
+        else:
+            self.update()
 
     def paintEvent(self, event):
         if self.first is None:
@@ -246,6 +266,7 @@ class FoldSurface(QWidget):
         self.animation.stop()
         self.owner._fold_surface = None
         self.owner.removeEventFilter(self)
+        self.resume_owner()
         effect = getattr(self.owner, '_idle_opacity_effect', None)
         if effect is not None:
             effect.setEnabled(effect.opacity() < 1.)

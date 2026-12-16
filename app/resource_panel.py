@@ -569,7 +569,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.view_release_timer = QTimer(self)
         self.view_release_timer.setSingleShot(True)
         self.view_release_timer.setInterval(1250)
-        self.view_release_timer.timeout.connect(self.release_inactive_views)
+        self.view_release_timer.timeout.connect(self.release_when_idle)
         self.nav=QScrollArea(self);self.nav.setFrameShape(QFrame.NoFrame)
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.nav_content=QWidget();self.nav.setWidget(self.nav_content)
@@ -629,7 +629,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
             elif self.page_key=='ai':scroll=self.ai_view.statistics.scroll
             else:scroll=self.view(self.page_key)
             scroll.verticalScrollBar().setValue(0)
-            self.view_release_timer.start()
+            self.view_release_timer.start(1250)
         if self.page_key:self.nav.ensureWidgetVisible(self.page_buttons[self.page_key],0,0)
         if before!=self.service.needs():self.service.sync()
         else:
@@ -773,6 +773,15 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 view.selected = state
         return view
 
+    def release_when_idle(self):
+        # Reparenting a scaled view repolishes its widget tree. Let input
+        # on other desktop components finish before tearing it down.
+        from glass_feedback import pointer_busy
+        if self.isVisible() and pointer_busy():
+            self.view_release_timer.start(500)
+            return
+        self.release_inactive_views()
+
     def release_inactive_views(self):
         if self.service.compact and self.scaled_detail is not None:
             self.scaled_detail.release(self)
@@ -864,7 +873,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
     def animate(self):
         cfg=self.service.cfg;now=time.monotonic()
         finishing_scroll=bool(self.compact_scroll and now-self.compact_scroll[1]>=COMPACT_SCROLL_SECONDS)
-        if cfg['resource_halo']:
+        halo_changed=cfg['resource_halo']
+        if halo_changed:
             _, period = HALO_SPEEDS[cfg['resource_halo_speed']]
             if self.halo_updated_at is not None:
                 self.halo_phase = (self.halo_phase + (now - self.halo_updated_at) / period) % 1
@@ -873,6 +883,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
             if edge and edge.visible_ball is not None:
                 edge.visible_ball.update()
                 if edge.fraction==0.:return
+            if self.service.compact and getattr(self,'_halo_mask',None) and cfg.get('resource_halo_color_mode')!='mono':
+                halo_changed=round(self.halo_phase*256)%256!=getattr(self,'_halo_painted_offset',None)
         if self.compact_scroll and now - self.compact_scroll[1] >= COMPACT_SCROLL_SECONDS:
             pending = self.compact_scroll_pending
             self.compact_scroll = None
@@ -888,7 +900,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
             self.update()
             return
         from resource_compact import halo_damage
-        damage=halo_damage(self) if cfg['resource_halo'] else QRegion()
+        damage=halo_damage(self) if halo_changed else QRegion()
         surface=getattr(self,'_compact_surface',None)
         if self.service.compact and surface:
             if surface[3].page_turn:
@@ -1128,7 +1140,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
                 edge.light.update()
             self.update()
 
-    def sync_window(self):
+    def sync_window(self, *, defer_refresh=False):
         self.liquid.prepare()
         self._compact_cache=None
         cfg=self.service.cfg
@@ -1142,20 +1154,33 @@ class ResourceWindow(Foldable,ResourceContentHost):
             self._compact_surface=None
         opening = not compact and self._displayed_compact is not False
         if compact and self._displayed_compact is False:
-            self.view_release_timer.start()
+            # Reuse the scaled view on quick reopen. Hidden windows and tab
+            # changes still release promptly, and idle reclamation can run sooner.
+            self.view_release_timer.start(8000)
+        elif opening and self.view_release_timer.interval()!=1250:
+            self.view_release_timer.start(1250)
         self._displayed_compact = compact
         preferred = cfg['resource_open_page']
         if opening and preferred != 'last':
             self.page_key = preferred if self.page_enabled(preferred) else self.first_page()
+        # A scaled page embeds the whole widget tree. Size the visible host
+        # before laying that tree out, so it never opens at the folded height.
+        position_first = opening and self.isVisible()
+        if position_first:
+            self.sync_taskbar()
+            self.reposition()
         self.layout_content()
-        self.detail.setVisible(not compact)
-        if self.scaled_detail:self.scaled_detail.setVisible(not compact)
-        self.settings_button.setVisible(not compact);self.fold_button.setVisible(not compact)
+        for child in (self.detail, self.scaled_detail, self.settings_button, self.fold_button):
+            if child is not None and child.isHidden()!=compact:child.setVisible(not compact)
         if compact or not cfg['resource_rank']:
             self.rank_icons.clear();self.rank_frame=self.rank_style=None
             for mark,*_ in self.rank_labels:mark.clear()
         if cfg['resource_expand_mode']!='hover' or self.testAttribute(Qt.WA_TransparentForMouseEvents):self.enter_timer.stop()
-        self.sync_taskbar();self.reposition();self.refresh();self.sync_animation()
+        if not position_first:
+            self.sync_taskbar()
+            self.reposition()
+        if not defer_refresh:self.refresh()
+        self.sync_animation()
         if (palette_changed or previous!=self.background) and not compact and self.page_key in DESKTOP_COMPONENTS:
             self.service.runtime.sync_hosted_component(self.page_key)
         self.sync_auto_fold()
@@ -1188,7 +1213,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
         if rect.isEmpty():
             self.hide();return
         if self.geometry()!=rect:self.setGeometry(rect)
-        self.show();self.layer()
+        if not self.isVisible():self.show()
+        self.layer()
         if hasattr(self.service.runtime,'idle_fade'):self.service.runtime.idle_fade.sync_window(self)
         self.service.runtime.click_policy.apply(self)
 
@@ -1393,7 +1419,9 @@ class ResourceWindow(Foldable,ResourceContentHost):
         if self.scaled_detail and not self.service.compact:self.layout_content()
         for key,btn in self.page_buttons.items():
             enabled=self.page_enabled(key)
-            btn.setVisible(not self.service.compact and enabled);btn.setChecked(key==self.page_key)
+            visible=not self.service.compact and enabled
+            if btn.isHidden()==visible:btn.setVisible(visible)
+            btn.setChecked(key==self.page_key)
         self.layout_page_buttons()
         if self.service.compact:
             self.reposition();self.sync_animation()
@@ -1846,7 +1874,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         event.ignore();self.service.set_options(resource_enabled=False)
     def hideEvent(self,event):
         self.cancel_pointer_gesture()
-        self.view_release_timer.start()
+        self.view_release_timer.start(1250)
         self.clear_notice()
         self._compact_surface=None
         self.marquees={}

@@ -212,9 +212,9 @@ def check_tray_frames(checks):
             for i in range(1,33):
                 assert worker.post(tray_frame('bird',i%8))
                 handles.append(worker.pending)
-            assert len(delivered)==1 and destroy.call_count==31
+            assert len(delivered)==1 and len(worker.icons)==8 and not destroy.called
             release.set()
-            wait_until(lambda:len(delivered)==2 and destroy.call_count==33)
+            wait_until(lambda:len(delivered)==2)
             assert all(row[:3]==(1,123,2) and row[4]!=caller for row in delivered)
             assert delivered[-1][3]==handles[-1]
         finally:
@@ -222,8 +222,80 @@ def check_tray_frames(checks):
             worker.close()
             worker.thread.join(2)
         assert not worker.thread.is_alive() and not worker.post(tray_frame('bird',0))
-        assert destroy.call_count==33
-    checks.append('Slow tray simulation: pending frames coalesced to the last image, all 33 native icons released.')
+        assert destroy.call_count==8 and not worker.icons
+        assert {call.args[0] for call in destroy.call_args_list}==set(handles)
+    checks.append('Slow tray simulation: 33 frames reuse 8 native icons, release each once and deliver the latest frame.')
+
+
+def check_network_name(checks):
+    from types import SimpleNamespace
+    from device_status import DeviceStatus
+    import ctypes
+    reader=DeviceStatus(ctypes.windll.kernel32)
+    key=bytes(range(16))
+    wifi=SimpleNamespace(guid=key,alias='Wi-Fi',type=71)
+    with patch('device_status.sys.getwindowsversion',return_value=SimpleNamespace(build=26100)), \
+            patch('device_status.wlan_api',side_effect=AssertionError('Unexpected location access')), \
+            patch.object(reader,'network_profile',side_effect=['无线网络','另一网络']) as profile:
+        assert reader.connection_name(key,'Wi-Fi',1,True)==('Wi-Fi','无线网络')
+        assert reader.active_links([wifi],2)==((key.hex(),'无线网络'),)
+        assert reader.active_links([wifi],7)==((key.hex(),'另一网络'),)
+        assert reader.connection_name(key,'Wi-Fi',8,True)==('Wi-Fi','另一网络')
+        assert profile.call_count==2
+    checks.append('Windows 11 network names refresh without requesting a BSSID or location access.')
+
+
+def check_card_icons(checks):
+    from PyQt5.QtGui import QImage
+    from PyQt5.QtWidgets import QListWidget, QListWidgetItem
+    from card_file_ui import FileNameDelegate
+    from dock import IconProvider
+    view=QListWidget()
+    provider=IconProvider()
+    delegate=FileNameDelegate(view,provider)
+    view.setItemDelegate(delegate)
+    item=QListWidgetItem('example',view)
+    item.setData(Qt.UserRole+1,(__file__,24,False,None))
+    index=view.model().index(0,0)
+    ui=threading.get_ident()
+    calls=[]
+    entered,release=threading.Event(),threading.Event()
+    def image(*args):
+        calls.append(threading.get_ident())
+        if len(calls)>1:
+            entered.set()
+            release.wait(2)
+        result=QImage(24,24,QImage.Format_ARGB32_Premultiplied)
+        result.fill(Qt.red if len(calls)==1 else Qt.blue)
+        return result
+    def color():
+        return delegate.visible_icon(index).pixmap(24,24).toImage().pixelColor(0,0).name()
+    try:
+        with patch.object(provider,'shell_image',side_effect=image):
+            assert color()=='#ff0000' and calls==[ui]
+            key=next(iter(provider.shell_until))
+            cost=provider.cache_bytes
+            for cancel in (True,False):
+                delegate.clear_cache()
+                provider.shell_until[key]=0
+                entered.clear()
+                release.clear()
+                assert color()=='#ff0000'
+                wait_until(entered.is_set)
+                assert calls[-1]!=ui and color()=='#ff0000'
+                if cancel:delegate.clear_cache()
+                release.set()
+                wait_until(lambda:delegate.worker is None)
+                if cancel:assert not delegate.icons
+            assert color()=='#0000ff' and len(calls)==3
+            assert provider.cache_bytes==cost and len(provider.cache)==len(provider.shell_until)==1
+            provider.clear()
+            assert not provider.cache_bytes and not provider.shell_until
+    finally:
+        release.set()
+        delegate.clear_cache()
+        view.deleteLater()
+    checks.append('An expired card icon stays visible during a background Shell read. Folding cancels stale results.')
 
 
 def run(runtime,app,output,checks):
@@ -231,3 +303,5 @@ def run(runtime,app,output,checks):
     check_components(runtime,app,output,checks)
     check_links(runtime,checks)
     check_tray_frames(checks)
+    check_network_name(checks)
+    check_card_icons(checks)

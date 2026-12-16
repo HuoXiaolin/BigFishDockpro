@@ -1,12 +1,31 @@
 """Event-driven glass interaction and coalesced desktop wallpaper positioning."""
-from PyQt5.QtCore import QEvent, QObject, QPoint, QPointF, QTimer, Qt, QVariantAnimation, QEasingCurve
-from PyQt5.QtGui import QCursor, QTransform
+import time
+from PyQt5.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QTimer, Qt, QVariantAnimation, QEasingCurve
+from PyQt5.QtGui import QCursor, QRegion, QTransform
 from PyQt5.QtWidgets import QApplication, QWidget
 
 
 SAMPLE_INTERVAL_MS = 32
 _POINTER_EVENTS = (QEvent.Enter, QEvent.HoverMove, QEvent.MouseMove, QEvent.Leave,
                    QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.UngrabMouse)
+
+
+def pointer_busy():
+    """Use existing Qt events so deferred cleanup never polls global input."""
+    router = getattr(QApplication.instance(), '_glass_router', None)
+    return (time.monotonic()-getattr(router, 'last_input', 0.) < .4
+            or QApplication.mouseButtons()!=Qt.NoButton)
+
+
+def update_press_rims(widget, radius):
+    # The vertical transform moves the corners and the upper/lower lips.
+    # Leave stationary content (including the file list) outside the damage.
+    band = round(radius) + 10
+    center = widget.rect().adjusted(0, band, 0, -band)
+    if center.isValid():
+        widget.update(QRegion(widget.rect()) - QRegion(center))
+    else:
+        widget.update()
 
 
 class _Router(QObject):
@@ -16,6 +35,8 @@ class _Router(QObject):
         if kind in _POINTER_EVENTS and isinstance(target, QWidget):
             owner = target.window()
             state = getattr(owner, '_glass_feedback', None)
+            if kind in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+                self.last_input = time.monotonic()
             if state is not None:
                 if kind == QEvent.Leave and target is not owner:
                     return False
@@ -34,6 +55,7 @@ class GlassFeedback(QObject):
         super().__init__(widget)
         self.widget, self.cfg = widget, cfg
         self.request_frame = getattr(widget, 'request_glass_frame', widget.update)
+        self.local_glint = not hasattr(widget, 'request_glass_frame')
         self.pointer = QPointF()
         self.contact = QPointF()
         self.hover = self.press = 0.
@@ -49,12 +71,37 @@ class GlassFeedback(QObject):
         widget.setAttribute(Qt.WA_Hover)
 
     def animation(self, name):
-        animation = QVariantAnimation(self)
+        from display_animation import DisplayAnimation
+        # Dock icon feedback already runs on its own screen clock.
+        animation = DisplayAnimation(self,self.widget) if self.local_glint else QVariantAnimation(self)
         def advance(value):
             setattr(self, name, float(value))
-            self.request_frame()
+            if name == 'hover':
+                self.glint_frame(self.pointer)
+            elif hasattr(self.widget, 'update_glass_press'):
+                self.widget.update_glass_press()
+            else:
+                self.request_frame()
         animation.valueChanged.connect(advance)
         return animation
+
+    def glint_frame(self, previous):
+        # The light is clipped to an 84px radius in liquid_lens. Invalidate
+        # both footprints even when Qt coalesces several mouse moves.
+        if self.local_glint and abs(self.press)<.002:
+            def footprint(pos):
+                return QRegion(QRectF(pos.x()-86,pos.y()-86,172,172).toAlignedRect())
+            damage=footprint(previous) | footprint(self.pointer)
+            # The panel's middle is outside every rim, even at rounded
+            # corners. Avoid repainting its file grid for a passing light.
+            radius=getattr(self.widget,'surface_radius',None)
+            if callable(radius):
+                inset=round(radius())+6
+                middle=self.widget.rect().adjusted(inset,inset,-inset,-inset)
+                if middle.isValid():damage-=QRegion(middle)
+            if not damage.isEmpty():self.widget.update(damage)
+        else:
+            self.request_frame()
 
     def transition(self, animation, current, target, milliseconds, easing):
         animation.stop()
@@ -69,8 +116,9 @@ class GlassFeedback(QObject):
             return
         inside = kind != QEvent.Leave and self.widget.rect().contains(position)
         if inside and self.pointer != position:
+            previous=self.pointer
             self.pointer = QPointF(position)
-            self.request_frame()
+            self.glint_frame(previous)
         if inside != self.hovering:
             self.hovering = inside
             self.transition(self.hover_animation, self.hover, float(inside), 115, QEasingCurve.OutCubic)

@@ -8,6 +8,7 @@ class ResourceExtras(QObject):
     def __init__(self,service):
         super().__init__(service);self.service=service;self.closed=False;self.weather=[];self.weather_job=None
         self.weather_key=();self.location_status='disabled';self.location_name=None
+        self.system_location=None;self.correction=None
         self.area_cache={};self.announced_warnings={}
         self.weather_timer=QTimer(self);self.weather_timer.setInterval(15*60*1000);self.weather_timer.timeout.connect(self.refresh_weather)
         self.location_retry=QTimer(self);self.location_retry.setSingleShot(True);self.location_retry.setTimerType(Qt.PreciseTimer)
@@ -26,9 +27,12 @@ class ResourceExtras(QObject):
             key=(cities,source,credentials,location)
             if key!=self.weather_key:
                 from weather_location import load_location
+                from weather_correction import load_correction
                 self.cancel();self.weather_key=key;self.weather=[]
                 cached=load_location(location) if location else None
-                self.location_name=cached['name'] if cached else None
+                self.system_location=cached['name'] if cached else None
+                self.correction=load_correction(location) if location else None
+                self.location_name=self.effective_location()
                 self.location_status='cached' if cached else ('unavailable' if location else 'disabled')
                 self.refresh_weather()
             elif not self.weather_timer.isActive():self.refresh_weather()
@@ -36,7 +40,26 @@ class ResourceExtras(QObject):
             self.schedule_expiry()
         else:
             self.pause();self.weather_key=();self.weather=[];self.location_status='disabled';self.location_name=None
+            self.system_location=self.correction=None
             self.forecast_reminders.clear()
+    @property
+    def location_corrected(self):
+        return bool(self.correction and self.correction['source']==self.system_location)
+
+    def effective_location(self):
+        return self.correction['name'] if self.location_corrected else self.system_location
+
+    def set_correction(self,record):
+        from weather_correction import save_correction
+        save_correction(self.weather_key[3],record)
+        self.cancel()
+        self.correction=record
+        self.location_name=self.effective_location()
+        self.weather=[row for row in self.weather if not row.get('located')]
+        self.schedule_expiry()
+        self.refresh_weather()
+        self.service.display()
+
     def located_city(self):
         return self.location_name or next((row['name'] for row in self.weather if row.get('located')),None)
 
@@ -108,14 +131,21 @@ class ResourceExtras(QObject):
         if not self.weather_key:return
         self.location_retry.stop()
         self.weather_job=WeatherJob(*self.weather_key,location_session=self.service.weather_location,
+                                    correction=self.correction,
                                     refresh_location=refresh_location,previous_weather=self.weather,
                                     area_cache=self.area_cache,warning_hours=self.service.cfg['resource_weather_warning_hours']);job=self.weather_job
-        if self.weather_key[3]:self.location_status='locating'
+        if self.weather_key[3] and (refresh_location or not self.system_location):self.location_status='locating'
         job.location_ready.connect(self.receive_location,Qt.QueuedConnection)
         job.ready.connect(self.receive_weather,Qt.QueuedConnection);job.finished.connect(self.finished,Qt.QueuedConnection);job.start()
     def receive_location(self,name,status):
         if self.closed or self.sender() is not self.weather_job:return
-        self.location_name=name;self.location_status=status
+        self.system_location=name
+        current=self.effective_location()
+        if self.location_name!=current:
+            self.location_name=current
+            self.weather=[row for row in self.weather if not row.get('located')]
+            self.schedule_expiry()
+        self.location_status=status
         self.service.display()
     def receive_weather(self,rows):
         if self.closed or self.sender() is not self.weather_job:return

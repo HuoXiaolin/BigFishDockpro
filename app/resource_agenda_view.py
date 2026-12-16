@@ -22,6 +22,7 @@ SOURCE_TONES = {
     'tencent': ('peach', '#f8e7cd', '#523c2a'),
     'dida': ('ice', '#e1e5ff', '#333a65'),
     'nexttodo': ('rose', '#f8deed', '#4b3046'),
+    'opentodo': ('mint', '#d2f1f2', '#1e464c'),
     'countdown': ('lavender', '#efe6f7', '#3b2e4b'),
 }
 DISPLAY_SOURCES={**SOURCES,'countdown':'倒数日'}

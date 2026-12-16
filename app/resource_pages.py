@@ -456,11 +456,21 @@ class AiView(QWidget):
         self._models.horizontalHeader().setMinimumSectionSize(90)
         for index in range(4):self._models.horizontalHeaderItem(index).setTextAlignment(Qt.AlignVCenter|(Qt.AlignRight if index in (1,2) else Qt.AlignLeft))
         for index in (1,2,3):self._models.horizontalHeader().setSectionResizeMode(index,QHeaderView.ResizeToContents)
-        self.detail_note=QLabel();self.detail_note.setProperty('role','muted');self.detail_note.setWordWrap(True);detail_lay.addWidget(self.detail_note)
+        from ui_style import button
+        footer=QHBoxLayout()
+        self.detail_note=QLabel();self.detail_note.setProperty('role','muted');self.detail_note.setWordWrap(True)
+        footer.addWidget(self.detail_note,1)
+        footer.addWidget(button('模型计价…',self.edit_prices))
+        detail_lay.addLayout(footer)
         from popup_style import prepare_popup
         prepare_popup(self._detail_dialog)
         self._provider.currentIndexChanged.connect(self.details)
         self.refresh()
+    def edit_prices(self):
+        from resource_model_prices import show_prices
+        row=self.models.currentRow()
+        model=self.models.item(row,0).text().partition(' / ')[2] if row>=0 else ''
+        show_prices(self.detail_dialog,self.owner.service,model)
     def show_details(self,provider='',period=None):
         self.ensure_details();self.refresh()
         self.provider.setCurrentIndex(max(0,self.provider.findData(provider if isinstance(provider,str) else '')))

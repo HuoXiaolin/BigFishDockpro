@@ -216,7 +216,7 @@ DEFAULTS.update(resource_traffic=True,resource_app_traffic_auto_start=False,reso
                 resource_compact_density='dense',
                 resource_expanded_width=500,resource_expanded_height=280,
                 resource_compact_rings=True,resource_clock=True,resource_clock_format='time',
-                resource_ai=False,resource_ai_tray=False,resource_ai_providers=['Claude','Codex','Cursor','Antigravity'],
+    resource_ai=False,resource_ai_tray=False,resource_ai_price_auto=True,resource_ai_providers=['Claude','Codex','Cursor','Antigravity'],
                 resource_ai_tray_mode='auto',resource_ai_tray_provider='',resource_ai_tray_metric='',
                 resource_music=False,resource_music_text='wave',resource_lyrics=True,resource_equalizer='flow',
                 resource_quota_alert=True)
@@ -520,7 +520,7 @@ def normalize(cfg,strict=False):
                 'resource_face_auto_switch','resource_runner_enabled','resource_tray_runner_enabled',
                 'resource_mail','resource_mail_notifications','resource_mail_icon','resource_weather_location',
                 'resource_weather_alert_sound','resource_weather_tomorrow_alert','resource_clock_weekday','resource_clock_lunar','resource_clock_festival',
-                'resource_auto_calibrate',*('resource_info_auto_'+k for k in INFO_REMINDERS),
+                'resource_auto_calibrate','resource_ai_price_auto',*('resource_info_auto_'+k for k in INFO_REMINDERS),
                 *('resource_almanac_'+k for k in ALMANAC_CATEGORIES),*ZONE_ROTATION_KEYS.values(),*REMINDER_OPTIONS):
         if type(cfg.get(key,DEFAULTS[key])) is not bool:
             if strict:raise ValueError('灵动胶囊设置无效：'+key)

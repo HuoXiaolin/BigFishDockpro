@@ -4,9 +4,10 @@ import os
 from collections import OrderedDict
 from stat import S_ISDIR
 from ctypes import wintypes
-from PyQt5.QtCore import Qt, QRect, QSize
+from PyQt5.QtCore import Qt, QRect, QSize, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPalette, QPixmapCache, QTextLayout, QTextOption, QFontMetrics
 from PyQt5.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QStyle, QApplication, QListView
+from background_worker import BackgroundWorker
 
 
 def card_display_name(row,hide_extension=False,state=None):
@@ -75,20 +76,100 @@ def file_name_lines(text,font,width,max_lines=3):
     layout.endLayout();return lines
 
 
+class ShellRefresh(BackgroundWorker):
+    """Refresh unchanged files' aging Shell overlays in one bounded batch."""
+    ready = pyqtSignal(object)
+
+    def __init__(self, read_image, requests):
+        super().__init__()
+        self.read_image, self.requests = read_image, requests
+
+    def run(self):
+        ole = ctypes.windll.ole32
+        if ole.CoInitializeEx(None, 2) < 0:return
+        try:
+            results = []
+            for key, (cache_key, previous) in self.requests.items():
+                if self.isInterruptionRequested():return
+                path, pixels, hide_shortcut, _ = key
+                try:
+                    image = self.read_image(path, pixels, hide_shortcut)
+                except (OSError, ValueError, ctypes.ArgumentError):
+                    continue
+                if image is not None and not image.isNull():
+                    results.append((key,cache_key,previous,image))
+            if results and not self.isInterruptionRequested():self.ready.emit(results)
+        finally:
+            ole.CoUninitialize()
+
+
 class FileNameDelegate(QStyledItemDelegate):
     def __init__(self, view, provider):
         super().__init__(view)
         self.provider = provider
         self.icons = OrderedDict()
+        self.line_cache = OrderedDict()
+        self.pending = {}
+        self.worker = None
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setSingleShot(True)
+        self.refresh_timer.timeout.connect(self.refresh_overlays)
+
+    def clear_cache(self):
+        self.icons.clear()
+        self.line_cache.clear()
+        self.pending.clear()
+        self.refresh_timer.stop()
+        if self.worker:self.worker.requestInterruption()
+
+    def refresh_overlays(self):
+        if not self.pending or self.worker:return
+        pending, self.pending = self.pending, {}
+        self.worker = ShellRefresh(self.provider.shell_image, pending)
+        self.worker.ready.connect(self.receive_overlays, Qt.QueuedConnection)
+        self.worker.finished.connect(self.overlay_finished, Qt.QueuedConnection)
+        self.worker.start()
+
+    def receive_overlays(self, results):
+        if not self.worker or self.worker.isInterruptionRequested():return
+        changed = False
+        for key, cache_key, previous, image in results:
+            if key not in self.icons:continue
+            pm = self.provider.replace_shell(cache_key,previous,image)
+            if pm is not None:
+                self.icons[key] = QIcon(pm)
+                changed = True
+        if changed:self.parent().viewport().update()
+
+    def overlay_finished(self):
+        self.worker.deleteLater()
+        self.worker = None
+        self.refresh_overlays()
+
+    def lines(self, text, font, width):
+        # sizeHint and paint use the same layout on each hover/press.
+        key = text, font.key(), width, self.parent().logicalDpiY()
+        if key not in self.line_cache:
+            self.line_cache[key] = file_name_lines(text, font, width)
+            if len(self.line_cache)>128:
+                self.line_cache.popitem(last=False)
+        self.line_cache.move_to_end(key)
+        return self.line_cache[key]
 
     def visible_icon(self, index):
         path, pixels, icon_view, state = index.data(Qt.UserRole+1)
         key = (path, pixels, icon_view, tuple(state) if state is not None else None)
         if key not in self.icons:
-            self.icons[key] = QIcon(file_item_pixmap(self.provider, path, pixels,
-                                                   state=state, hide_shortcut=icon_view))
+            def stale(cache_key, previous):
+                self.pending[key] = cache_key, previous
+                if not self.worker and not self.refresh_timer.isActive():self.refresh_timer.start(0)
+            pm = picture_thumbnail(path, pixels, state)
+            if pm is None:
+                pm = self.provider.get(path, pixels, shell_state=True, hide_shortcut=icon_view, on_stale=stale)
+            self.icons[key] = QIcon(pm)
             if len(self.icons) > 48:
-                self.icons.popitem(last=False)
+                old,_ = self.icons.popitem(last=False)
+                self.pending.pop(old,None)
         self.icons.move_to_end(key)
         return self.icons[key]
 
@@ -114,7 +195,7 @@ class FileNameDelegate(QStyledItemDelegate):
             text_rect=area.adjusted(0,size.height()+margin,0,0)
         icon.paint(painter,icon_rect,Qt.AlignCenter,QIcon.Normal,QIcon.On if opt.state&QStyle.State_Selected else QIcon.Off)
         painter.setFont(opt.font);painter.setPen(opt.palette.color(QPalette.Text))
-        lines=file_name_lines(text,opt.font,text_rect.width());line_height=opt.fontMetrics.height()
+        lines=self.lines(text,opt.font,text_rect.width());line_height=opt.fontMetrics.height()
         y=text_rect.top()+max(0,(text_rect.height()-len(lines)*line_height)//2) if is_list else text_rect.top()
         local_ink=getattr(view.window(),'text_ink_at',None)
         if local_ink and lines:
@@ -132,7 +213,7 @@ class FileNameDelegate(QStyledItemDelegate):
             opt=QStyleOptionViewItem(option);self.initStyleOption(opt,index)
             margin=max(2,round(opt.fontMetrics.height()*.2));width=max(1,view.viewport().width()-view.iconSize().width()-margin*4)
             from dpi_support import metric
-            return QSize(80,max(metric(34,view.window().ui_factor,18),view.iconSize().height()+margin*2,len(file_name_lines(opt.text,opt.font,width))*opt.fontMetrics.height()+margin*2))
+            return QSize(80,max(metric(34,view.window().ui_factor,18),view.iconSize().height()+margin*2,len(self.lines(opt.text,opt.font,width))*opt.fontMetrics.height()+margin*2))
         if view and view.gridSize().isValid():return view.gridSize()
         return super().sizeHint(option,index)
 

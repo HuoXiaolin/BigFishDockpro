@@ -7,7 +7,7 @@ from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 from resource_options import component_location, resource_page_active
 
 MAX_EVENTS=128
-SOURCES={'local':'本地','dingtalk':'钉钉','feishu':'飞书','tencent':'腾讯会议','dida':'滴答清单','nexttodo':'NextTodo'}
+SOURCES={'local':'本地','dingtalk':'钉钉','feishu':'飞书','tencent':'腾讯会议','dida':'滴答清单','nexttodo':'NextTodo','opentodo':'OpenTodo'}
 SYNC_SOURCES=tuple(source for source in SOURCES if source!='local')
 
 

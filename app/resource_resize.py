@@ -79,6 +79,15 @@ class ResizeEdges:
                't':(corner,0,width-2*corner,edge),'b':(corner,height-edge,width-2*corner,edge),
                'lt':(0,0,corner,corner),'rt':(width-corner,0,corner,corner),
                'lb':(0,height-corner,corner,corner),'rb':(width-corner,height-corner,corner,corner)}
+        if show:
+            # Qt lists child widgets in stacking order. A resize by itself
+            # doesn't require eight more native stacking operations.
+            front=[]
+            for child in reversed(w.children()):
+                if isinstance(child,QWidget) and not child.isWindow() and not child.isHidden():
+                    if not isinstance(child,ResizeEdge):break
+                    front.append(child)
         for key,handle in self.handles.items():
-            handle.setGeometry(*boxes[key]);handle.setVisible(show)
-            if show:handle.raise_()
+            handle.setGeometry(*boxes[key])
+            if handle.isHidden()==show:handle.setVisible(show)
+            if show and handle not in front:handle.raise_()

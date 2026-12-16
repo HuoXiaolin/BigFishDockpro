@@ -11,6 +11,7 @@ MARKER_TONES={
     'local':('#56677a','#b4c1d2'), 'dingtalk':('#1763ba','#85baff'),
     'feishu':('#12745d','#67dcb3'), 'tencent':('#a6570c','#ffc17a'),
     'dida':('#4246ad','#adb5ff'), 'nexttodo':('#a3366d','#ffa7d4'),
+    'opentodo':('#076c78','#61e3e4'),
     'countdown':('#8548a3','#e4afff'),
 }
 

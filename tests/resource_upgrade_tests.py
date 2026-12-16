@@ -381,6 +381,8 @@ def run(api,runtime,root,app,output,checks):
         from panel_face_tests import run as panel_faces
         panel_faces(api,runtime,app,output,checks)
         pipe_check(app,output,checks)
+        from model_price_tests import run as check_model_prices
+        check_model_prices(app,output,checks)
     finally:
         if dialog:dialog.deleteLater()
         cfg.clear();cfg.update(before);service.sync();api.save_config(cfg)

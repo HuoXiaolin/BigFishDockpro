@@ -1,5 +1,6 @@
 """Read Windows power and the default render endpoint on the resource sampler."""
 import ctypes as C
+import sys
 from ctypes import wintypes as W
 from contextlib import contextmanager
 from functools import lru_cache
@@ -132,8 +133,10 @@ class DeviceStatus:
             return ''
         cache=self.connection_cache
         if cache is None or cache[0]!=adapter or now>=cache[1]:
-            ssid=self.connected_ssid(adapter) if wireless else ''
-            cache=self.connection_cache=(adapter,now+5,ssid or self.network_profile(adapter))
+            link=getattr(self,'link_profiles',{}).get(adapter)
+            if link is None or now>=link[0]:
+                link=(now+5,self.connected_ssid(adapter) if wireless else self.network_profile(adapter))
+            cache=self.connection_cache=(adapter,*link)
         return alias,cache[2]
 
     def active_links(self,rows,now):
@@ -142,15 +145,24 @@ class DeviceStatus:
             key=bytes(row.guid);name=row.alias or row.description
             cached=self.link_profiles.get(key)
             if cached is None or now>=cached[0]:
-                ssid=self.connected_ssid(key) if row.type==71 else ''
-                cached=(now+5,ssid or self.network_profile(key))
+                primary=self.connection_cache
+                if primary and primary[0]==key and now<primary[1]:
+                    cached=primary[1:]
+                else:
+                    cached=(now+5,self.connected_ssid(key) if row.type==71 else self.network_profile(key))
             profiles[key]=cached
             names.append((key.hex(),cached[1] or name))
         self.link_profiles=profiles
         return tuple(sorted(names))
 
     def connected_ssid(self,adapter):
-        """Read the association on this interface, including when its network profile was renamed."""
+        # Current-connection queries include the BSSID and count as location
+        # access on Windows 11 24H2+. Only the display name is needed here.
+        if sys.getwindowsversion().build>=26100:
+            return self.network_profile(adapter)
+        return self._legacy_ssid(adapter) or self.network_profile(adapter)
+
+    def _legacy_ssid(self,adapter):
         wlan=wlan_api()
         if wlan is None:
             return ''
