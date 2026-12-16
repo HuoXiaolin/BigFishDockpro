@@ -376,7 +376,8 @@ class DesktopSpectrum(QWidget):
             self.cancel_drag()
         if self.drag is None:
             if not self.cfg['spectrum_locked']:
-                self.setCursor(resize_cursor(self.resize_target(event.pos())))
+                shape=resize_cursor(self.resize_target(event.pos()))
+                if self.cursor().shape()!=shape:self.setCursor(shape)
             return
         self.apply_drag(self.drag, event.globalPos())
         event.accept()

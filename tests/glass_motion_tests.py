@@ -72,9 +72,19 @@ def check_bump_settings(api, dock, checks):
 
 
 def check_dock_motion(api, checks):
+    from PyQt5.QtGui import QEnterEvent
     dock = sample_dock(api)
     dock.show()
     try:
+        with patch.dict(dock.cfg, blur_mode='smart'),patch.object(dock,'refresh_backdrop') as capture:
+            pos = dock.bar_rect_f().center()
+            dock.enterEvent(QEnterEvent(pos,pos,QPointF(dock.mapToGlobal(pos.toPoint()))))
+            dock._refresh_when_still()
+            assert dock._backdrop_pending and not capture.called
+            dock.timer.stop()
+            dock._refresh_when_still()
+            assert not dock._backdrop_pending and capture.call_count==1
+            dock.leaveEvent(QEvent(QEvent.Leave))
         check_bump_settings(api, dock, checks)
         for at_top in (False, True):
             dock.label_below = at_top
@@ -205,6 +215,36 @@ def check_glass_feedback(checks):
         assert state.press_animation.duration() == 200 and clicks == [True]
         wait_ms(245)
         assert state.press == 0 and (widget.geometry(), child.geometry()) == bounds
+        # Resolve a burst to the last position, not one paint per mouse packet.
+        state.glint_period=.030
+        state.last_glint=time.monotonic()
+        with patch.object(widget,'update') as redraw:
+            for x in range(30,200):
+                move_pointer(widget,QPoint(x,3))
+            assert state.glint_timer.isActive() and state.latest==QPointF(199,3)
+            wait_ms(60)
+            assert state.pointer==state.latest and not state.glint_timer.isActive()
+            assert 0 < redraw.call_count < 6, redraw.call_count
+            widget.resize(380,300)
+            widget._glint_rim=(16,1)
+            redraw.reset_mock()
+            state.pointer=QPointF(180,150)
+            state.glint_frame(QPointF(160,140))
+            assert not redraw.called
+            state.glint_frame(QPointF(20,3))
+            damage,=redraw.call_args.args
+            assert damage.contains(QPoint(20,3)) and not damage.contains(QPoint(80,50))
+            state.latest=state.pointer
+            state.last_glint=time.monotonic()
+            move_pointer(widget,QPoint(170,4))
+            assert state.glint_timer.isActive()
+            widget.hide()
+            assert not state.glint_timer.isActive()
+            del widget._glint_rim
+            widget.setGeometry(bounds[0])
+            widget.show()
+            wait_ms(40)
+        checks.append('Mouse bursts coalesced, old rim cleaned, card interior untouched, pending glow stopped on hide')
         for x, y, opposite in ((105,1,(105,78)), (1,40,(228,40))):
             frame = QImage(widget.size(),QImage.Format_ARGB32_Premultiplied); frame.fill(Qt.transparent)
             p = QPainter(frame)

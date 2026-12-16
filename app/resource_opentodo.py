@@ -8,9 +8,11 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import urlsplit
 
+from app_version import VERSION
 from resource_calendar_api import CalendarError, request_json
 
 DEFAULT_SERVER = 'https://todo.liaoxingyi.com'
+USER_AGENT = 'BigFishDockpro/' + VERSION
 PAGE_SIZE = 250
 MAX_PAGES = 100
 BAD_DATA = 'OpenTodo 数据格式异常，已保留上次同步结果。'
@@ -69,6 +71,7 @@ def _login(account):
     # Only the session is needed after login. Never put a password in the cache.
     password = account.pop('password')
     data = request_json(account['endpoint'] + '/v1/auth/login',
+                        headers={'User-Agent': USER_AGENT},
                         body=dict(email=account['email'], password=password, device='BigFishDockpro'))
     user = data.get('user')
     uid = user.get('id') if isinstance(user, dict) else None
@@ -138,7 +141,7 @@ def _pull(account, now, cancelled):
     # zero so unchanged future tasks entering that window aren't skipped.
     cursor = 0
     events = {}
-    headers = {'Authorization': 'Bearer ' + account['token']}
+    headers = {'User-Agent': USER_AGENT, 'Authorization': 'Bearer ' + account['token']}
     for _ in range(MAX_PAGES):
         if cancelled.is_set():
             return None

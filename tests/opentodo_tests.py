@@ -15,6 +15,7 @@ from PyQt5.QtCore import QObject
 
 
 def run(app, output, checks):
+    from app_version import VERSION
     import resource_calendar_api as api
     import resource_calendar_sync as sync_api
     from resource_agenda import Agenda
@@ -122,8 +123,12 @@ def run(app, output, checks):
             def request(req, timeout):
                 body = json.loads(req.data)
                 assert req.get_method()=='POST' and timeout==8
+                assert req.get_header('User-agent') == 'BigFishDockpro/' + VERSION
                 if req.full_url=='https://todo.example.invalid/team/v1/auth/login':
+                    assert not req.has_header('Authorization')
                     assert body['email']=='demo@example.invalid' and body['password']=='synthetic-password'
+                    if failure=='edge':
+                        raise HTTPError(req.full_url,403,'Forbidden',{},BytesIO(b'{"cloudflare_error":true,"error_code":1010}'))
                     if failure=='login':
                         raise HTTPError(req.full_url,401,'Unauthorized',{},BytesIO(b'{}'))
                     return BytesIO(b'{"user":{"id":"sample"},"token":"synthetic-session"}')
@@ -144,7 +149,13 @@ def run(app, output, checks):
                 return BytesIO(json.dumps(page).encode())
             with patch.object(api,'build_opener') as opener:
                 opener.return_value.open.side_effect=request
+                failure='edge'
+                dialog.connect_account.click()
+                finish()
+                assert sync.states['opentodo']==old and not sync.reauthorize
+                assert '1010' in str(sync.errors['opentodo']) and not requests
                 failure='login'
+                fields.password.setText('synthetic-password')
                 dialog.connect_account.click()
                 finish()
                 assert sync.states['opentodo']==old and not sync.reauthorize

@@ -12,7 +12,63 @@ def click_at(widget, point):
         QApplication.sendEvent(widget,QMouseEvent(event,QPointF(point),screen,Qt.LeftButton,held,Qt.NoModifier))
 
 
+def check_live_detail(app, checks):
+    from PyQt5.QtGui import QColor, QPainter
+    from PyQt5.QtWidgets import QGraphicsProxyWidget, QWidget
+    from capsule_scale import ScaledDetailView, _DetailProxy
+
+    class Tile(QWidget):
+        paints = 0
+        ink = QColor('#1269b4')
+
+        def paintEvent(self, event):
+            self.paints += 1
+            p = QPainter(self)
+            p.fillRect(self.rect(), self.ink)
+            p.setPen(Qt.white)
+            p.drawText(self.rect(), Qt.AlignCenter, '资源 123')
+
+    def settle():
+        for _ in range(5):
+            app.processEvents()
+
+    owner = QWidget()
+    owner.resize(250,160)
+    owner.detail = QWidget(owner)
+    tile = Tile(owner.detail)
+    tile.setGeometry(12,6,120,60)
+    view = ScaledDetailView(owner)
+    owner.show()
+    try:
+        for scale in (.9, 1., 1.45):
+            view.fit_content(QRect(0,31,240,120), scale)
+            settle()
+            frame = owner.grab().toImage()
+            count = tile.paints
+            for _ in range(4):
+                assert owner.grab().toImage() == frame
+            assert tile.paints == count
+            with patch.object(_DetailProxy, 'paint', lambda self,*args: QGraphicsProxyWidget.paint(self,*args)):
+                native = owner.grab().toImage()
+            assert native == frame, scale
+            tile.ink = QColor('#ef5678') if tile.ink.name()=='#1269b4' else QColor('#1269b4')
+            tile.update()
+            settle()
+            assert owner.grab().toImage() != frame
+            tile.hide()
+            settle()
+            assert owner.grab().toImage() != frame
+            tile.show()
+        owner.hide()
+        assert view.proxy.frame is None
+        checks.append('Scaled live controls: unchanged parent paints reused at 90/100/145%, original pixels, updates and disposal.')
+    finally:
+        owner.close()
+        owner.deleteLater()
+
+
 def run(api, runtime, app, output, checks):
+    check_live_detail(app, checks)
     from capsule_order import PageTurns
     from resource_compact import plan
     from resource_options import CAPSULE_CONTENT_SCALE_RANGE, page_columns

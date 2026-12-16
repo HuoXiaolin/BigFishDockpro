@@ -31,6 +31,14 @@ def render(window, phase, background=Qt.transparent):
 
 def check_paint():
     from resource_compact import halo_brushes
+    from resource_render_cache_tests import check_halo_cache
+    expanded = halo_surface(480,325,'expanded',True,'#ffffff')
+    expanded.width = lambda: 480
+    expanded.height = lambda: 325
+    expanded.halo_phase = 0.
+    check_halo_cache(expanded, [])
+    tiles = expanded._halo_mask[2]
+    assert len(tiles)==4 and sum(mask.byteCount()+angles.byteCount() for _,mask,angles in tiles)<1024*1024
     for mode, (_, colors) in SPECTRUM_PALETTES.items():
         stops = halo_brushes(mode)[-1][1].gradient().stops()
         assert [color.name() for _, color in stops] == [*colors, colors[0]]

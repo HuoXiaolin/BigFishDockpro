@@ -62,8 +62,10 @@ def monochrome(backgrounds):
 
 def neutral_text(backgrounds):
     """Use white on dark glass and cool slate on light glass."""
+    levels=[luminance(bg)+.05 for bg in backgrounds]
     def score(color):
-        values=sorted(contrast(color,bg) for bg in backgrounds)
+        ink=luminance(color)+.05
+        values=sorted(ink/bg if ink>bg else bg/ink for bg in levels)
         return values[len(values)//5] if values else 4.5
     dark,light=QColor(LIGHT_GLASS_INK),QColor('#ffffff')
     primary=max((dark,light),key=score)

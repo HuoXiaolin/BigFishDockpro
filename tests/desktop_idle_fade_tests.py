@@ -120,6 +120,12 @@ def check_fold_handoff(checks):
         proxy.animation.setCurrentTime(proxy.animation.duration())
         assert window._fold_surface is None and abs(window.windowOpacity()-.8)<.01
         assert 62 <= alpha() <= 64 and abs(visible_opacity(window)-.2)<.01
+        for _ in range(2):
+            state.paint_opacity(1.)
+            assert window.graphicsEffect() is None and not hasattr(window,'_idle_opacity_effect')
+            assert alpha()==255 and abs(visible_opacity(window)-.8)<.01
+            state.paint_opacity(.5)
+            assert 126 <= alpha() <= 128
     finally:
         state.release()
         assert window.graphicsEffect() is None and abs(visible_opacity(window)-.8)<.01

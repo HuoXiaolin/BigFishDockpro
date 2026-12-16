@@ -1,4 +1,6 @@
 """Independent inactivity fading for floating desktop components."""
+import math
+import time
 from weakref import WeakKeyDictionary
 
 from PyQt5 import sip
@@ -90,11 +92,11 @@ class WindowFade(QObject):
         self.delay.setSingleShot(True)
         self.delay.setTimerType(Qt.PreciseTimer)
         self.delay.setInterval(IDLE_MS)
-        self.delay.timeout.connect(self.dim)
+        self.delay.timeout.connect(self.check_deadline)
         self.animation = QVariantAnimation(self)
         self.animation.setEasingCurve(QEasingCurve.InOutSine)
         self.animation.valueChanged.connect(self.paint_opacity)
-        self.delay.start()
+        self.interact()
 
     def paint_opacity(self, factor):
         self.factor = float(factor)
@@ -109,9 +111,14 @@ class WindowFade(QObject):
                 effect = window._idle_opacity_effect = _WindowOpacityEffect(window)
                 effect.setEnabled(False)
                 window.setGraphicsEffect(effect)
-            if effect is not None:
+            if effect is not None and self.factor >= 1.:
+                # Even a disabled graphics effect makes Qt 5 promote small
+                # hover and halo updates to its entire bounding rectangle.
+                del window._idle_opacity_effect
+                window.setGraphicsEffect(None)
+            elif effect is not None:
                 effect.setOpacity(self.factor)
-                effect.setEnabled(surface is None and self.factor < 1.)
+                effect.setEnabled(surface is None)
         if surface is not None:
             # The folding animation temporarily owns the visible pixels and
             # restores its recorded opacity when it hands the window back.
@@ -140,16 +147,28 @@ class WindowFade(QObject):
         grabber = QWidget.mouseGrabber()
         window = self.parent()
         if grabber is not None and grabber.window() is window and not window.testAttribute(Qt.WA_TransparentForMouseEvents):
-            self.delay.start()
+            self.interact()
             return
         self.idle = True
         # Window overlap and backdrop updates do not change the idle opacity.
         self.fade_to(1. - self.cfg['desktop_idle_fade_amount'] / 100., 240)
 
+    def check_deadline(self):
+        remaining = math.ceil((self.deadline-time.monotonic())*1000)
+        if remaining > 0:
+            self.delay.start(remaining)
+        else:
+            self.dim()
+
     def interact(self):
-        self.idle = False
-        self.fade_to(1., 110)
-        self.delay.start()
+        # High-rate mice generate both MouseMove and HoverMove. Extend the
+        # deadline without cancelling and registering a Win32 timer per event.
+        self.deadline = time.monotonic() + IDLE_MS / 1000
+        if self.idle:
+            self.idle = False
+            self.fade_to(1., 110)
+        if not self.delay.isActive():
+            self.delay.start(IDLE_MS)
 
     def release(self):
         self.delay.stop()
@@ -228,7 +247,14 @@ class DesktopIdleFade(QObject):
         elif kind in INPUT_EVENTS and self.states and isinstance(widget, QWidget):
             window = widget.window()
             state = self.states.get(window)
-            if state is not None and self.runtime.click_policy.accepts_input(window):
+            if state is not None:
+                # The existing click policy already polls covered windows.
+                # Check synchronously on entry, waking, clicks and keys only.
+                if kind in (QEvent.MouseMove, QEvent.HoverMove) and not state.idle:
+                    if window.testAttribute(Qt.WA_TransparentForMouseEvents):
+                        return False
+                elif not self.runtime.click_policy.accepts_input(window):
+                    return False
                 edge = getattr(window, 'edge_reveal', None)
                 # A masked capsule still has its full native rectangle. A synthetic
                 # enter over the clipped-away area must not restart its idle timer.

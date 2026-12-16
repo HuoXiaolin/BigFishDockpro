@@ -259,7 +259,8 @@ class DailyPictureCard(QWidget):
             event.accept()
         elif not self.embedded and not self.cfg['daily_picture_locked']:
             edges=edges_at(self.rect(),event.pos())
-            self.setCursor(resize_cursor(edges) if edges else Qt.ArrowCursor)
+            shape=resize_cursor(edges) if edges else Qt.ArrowCursor
+            if self.cursor().shape()!=shape:self.setCursor(shape)
 
     def mouseReleaseEvent(self,event):
         if event.button()!=Qt.LeftButton or not self.drag:

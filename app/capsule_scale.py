@@ -1,8 +1,8 @@
 """Map capsule content coordinates to the native window, independently of screen DPI."""
 from weakref import ref
 from PyQt5.QtCore import QPoint, QRectF, QSize, Qt
-from PyQt5.QtGui import QPainter, QTransform
-from PyQt5.QtWidgets import QFrame, QGraphicsScene, QGraphicsView
+from PyQt5.QtGui import QPainter, QPixmap, QTransform
+from PyQt5.QtWidgets import QFrame, QGraphicsProxyWidget, QGraphicsScene, QGraphicsView, QStyleOptionGraphicsItem
 
 
 def content_scale(window):
@@ -37,6 +37,51 @@ def widget_rect(owner, child, rect):
     return area
 
 
+class _DetailProxy(QGraphicsProxyWidget):
+    """Keep one native-resolution frame while only the parent glass changes."""
+    frame = None
+
+    def invalidate_frame(self):
+        self.frame = None
+
+    def paint(self, painter, option, widget=None):
+        # Opposite strips of halo damage expose the whole proxy. Qt 5's item
+        # cache resamples text at fractional DPI. Rasterize directly at the
+        # target pixel scale and keep the subpixel origin of the original draw.
+        transform = painter.deviceTransform()
+        rect = self.boundingRect()
+        pixels = transform.mapRect(rect).toAlignedRect()
+        if (pixels.isEmpty() or pixels.width()*pixels.height() > 1024*1024
+                or transform.type() > QTransform.TxScale or not transform.isInvertible() or self.childItems()):
+            self.frame = None
+            super().paint(painter, option, widget)
+            return
+        key = (rect, transform)
+        if self.frame is None or self.frame[0] != key:
+            image = QPixmap(pixels.size())
+            if image.isNull():
+                self.frame = None
+                super().paint(painter, option, widget)
+                return
+            image.fill(Qt.transparent)
+            layer = QPainter(image)
+            try:
+                layer.setRenderHints(painter.renderHints())
+                layer.setWorldTransform(transform * QTransform.fromTranslate(-pixels.x(),-pixels.y()))
+                whole = QStyleOptionGraphicsItem(option)
+                whole.exposedRect = rect
+                super().paint(layer, whole, widget)
+            finally:
+                layer.end()
+            self.frame = key, image
+        painter.save()
+        try:
+            painter.setWorldTransform(transform.inverted()[0], True)
+            painter.drawPixmap(pixels.topLeft(), self.frame[1])
+        finally:
+            painter.restore()
+
+
 class ScaledDetailView(QGraphicsView):
     """Use Qt's native event mapping for the live controls and custom-painted pages."""
 
@@ -58,8 +103,15 @@ class ScaledDetailView(QGraphicsView):
         detail.setParent(None)
         detail.setStyleSheet(owner.styleSheet())
         detail.setPalette(owner.palette())
-        self.proxy = scene.addWidget(detail)
+        self.proxy = _DetailProxy()
+        scene.addItem(self.proxy)
+        self.proxy.setWidget(detail)
         self.proxy.setPos(0, 0)
+        scene.changed.connect(self.proxy.invalidate_frame)
+
+    def hideEvent(self, event):
+        self.proxy.invalidate_frame()
+        super().hideEvent(event)
 
     def fit_content(self, bounds, scale):
         if self.geometry() != bounds:

@@ -1,6 +1,6 @@
 """Event-driven glass interaction and coalesced desktop wallpaper positioning."""
 import time
-from PyQt5.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QTimer, Qt, QVariantAnimation, QEasingCurve
+from PyQt5.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QTimer, Qt, QVariantAnimation, QEasingCurve
 from PyQt5.QtGui import QCursor, QRegion, QTransform
 from PyQt5.QtWidgets import QApplication, QWidget
 
@@ -40,10 +40,8 @@ class _Router(QObject):
             if state is not None:
                 if kind == QEvent.Leave and target is not owner:
                     return False
-                if kind in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
-                    position = owner.mapFromGlobal(event.globalPos())
-                elif kind == QEvent.HoverMove:
-                    position = owner.mapFromGlobal(target.mapToGlobal(event.pos())) if target is not owner else event.pos()
+                if kind in (QEvent.MouseMove, QEvent.HoverMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+                    position = target.mapTo(owner, event.pos()) if target is not owner else event.pos()
                 else:
                     position = owner.mapFromGlobal(QCursor.pos())
                 state.observe(kind, position, event)
@@ -57,6 +55,13 @@ class GlassFeedback(QObject):
         self.request_frame = getattr(widget, 'request_glass_frame', widget.update)
         self.local_glint = not hasattr(widget, 'request_glass_frame')
         self.pointer = QPointF()
+        self.latest = QPointF()
+        self.last_glint = 0.
+        self.glint_period = 0.
+        self.rim_key = None
+        self.glint_timer = QTimer(self, singleShot=True)
+        self.glint_timer.setTimerType(Qt.PreciseTimer)
+        self.glint_timer.timeout.connect(self.present_pointer)
         self.contact = QPointF()
         self.hover = self.press = 0.
         self.hovering = self.held = False
@@ -77,13 +82,51 @@ class GlassFeedback(QObject):
         def advance(value):
             setattr(self, name, float(value))
             if name == 'hover':
-                self.glint_frame(self.pointer)
+                self.present_pointer()
             elif hasattr(self.widget, 'update_glass_press'):
                 self.widget.update_glass_press()
             else:
                 self.request_frame()
         animation.valueChanged.connect(advance)
         return animation
+
+    def present_pointer(self):
+        # Publish one position per display frame. Unrelated paints (clock,
+        # progress, face) must not draw a newer position before the old one
+        # has also been marked dirty.
+        self.glint_timer.stop()
+        self.last_glint = time.monotonic()
+        previous, self.pointer = self.pointer, self.latest
+        self.glint_frame(previous)
+
+    def move_pointer(self, point, immediate):
+        self.latest = QPointF(point)
+        if not self.local_glint:
+            self.pointer = self.latest
+            self.request_frame()
+        elif immediate:
+            self.present_pointer()
+        elif not self.glint_timer.isActive() and self.hover_animation.state() == self.hover_animation.Stopped:
+            remaining = self.glint_period - (time.monotonic() - self.last_glint)
+            if remaining <= .0005:
+                self.present_pointer()
+            else:
+                self.glint_timer.start(max(1, round(remaining * 1000)))
+
+    def rim(self, radius, inset):
+        # Straight edges reflect within 1.4 px. Allow for smoothing, rounded
+        # corners and a small offset between the paint and window origins.
+        width, height = self.widget.width(), self.widget.height()
+        band = round(inset) + 5
+        corner = band + round(radius)
+        key = width, height, band, corner
+        if self.rim_key != key:
+            region = QRegion(self.widget.rect())
+            for x,y in ((corner,band),(band,corner)):
+                if width > 2*x and height > 2*y:
+                    region -= QRegion(QRect(x,y,width-2*x,height-2*y))
+            self.rim_key, self.rim_region = key, region
+        return self.rim_region
 
     def glint_frame(self, previous):
         # The light is clipped to an 84px radius in liquid_lens. Invalidate
@@ -92,13 +135,10 @@ class GlassFeedback(QObject):
             def footprint(pos):
                 return QRegion(QRectF(pos.x()-86,pos.y()-86,172,172).toAlignedRect())
             damage=footprint(previous) | footprint(self.pointer)
-            # The panel's middle is outside every rim, even at rounded
-            # corners. Avoid repainting its file grid for a passing light.
             radius=getattr(self.widget,'surface_radius',None)
-            if callable(radius):
-                inset=round(radius())+6
-                middle=self.widget.rect().adjusted(inset,inset,-inset,-inset)
-                if middle.isValid():damage-=QRegion(middle)
+            shape = (radius(), 1) if callable(radius) else getattr(self.widget, '_glint_rim', None)
+            if shape is not None:
+                damage &= self.rim(*shape)
             if not damage.isEmpty():self.widget.update(damage)
         else:
             self.request_frame()
@@ -115,10 +155,12 @@ class GlassFeedback(QObject):
         if not self.cfg.get('motion_enabled', True) or not self.widget.isVisible():
             return
         inside = kind != QEvent.Leave and self.widget.rect().contains(position)
-        if inside and self.pointer != position:
-            previous=self.pointer
-            self.pointer = QPointF(position)
-            self.glint_frame(previous)
+        if inside and not self.hovering and self.local_glint:
+            screen = self.widget.screen()
+            hz = screen.refreshRate() if screen else 0.
+            self.glint_period = 1. / (min(hz, 240.) if hz >= 24. else 60.)
+        if inside and self.latest != position:
+            self.move_pointer(position, not self.hovering or kind not in (QEvent.MouseMove, QEvent.HoverMove))
         if inside != self.hovering:
             self.hovering = inside
             self.transition(self.hover_animation, self.hover, float(inside), 115, QEasingCurve.OutCubic)
@@ -144,8 +186,10 @@ class GlassFeedback(QObject):
             if not self.sample_timer.isActive():
                 self.sample_timer.start(SAMPLE_INTERVAL_MS)
         elif kind in (QEvent.Hide, QEvent.WindowDeactivate):
+            self.glint_timer.stop()
             self.hover_animation.stop()
             self.press_animation.stop()
+            self.latest = self.pointer
             self.hover = self.press = 0.
             self.hovering = self.held = False
             if kind == QEvent.Hide:

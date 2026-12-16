@@ -114,53 +114,80 @@ def _halo_palette(mode):
     return [strip.pixel(x,0) for x in range(256)]
 
 
-def _compact_halo(target, painter, mode, transform):
-    # The three strokes share the same colour field. Cache their alpha and
-    # angular position at native DPI. Rotate only the 256-entry palette.
-    dpr = painter.device().devicePixelRatioF()
-    width, height = ceil(target.width()*dpr), ceil(target.height()*dpr)
-    if width * height > 128 * 1024:
-        return False
-    cached = getattr(target, '_halo_mask', None)
-    if cached is None or cached[0] != dpr:
+def _halo_tiles(target, dpr, transform):
+    bounds = target.rect()
+    compact = target.service.compact
+    w, h = ceil(bounds.width()*dpr), ceil(bounds.height()*dpr)
+    tiles = [(0, 0, w, h)]
+    # Expanded windows have a large, fully transparent middle. Split on
+    # physical pixel boundaries so adjacent strips never overlap at 125% DPI.
+    if not compact:
+        band = ceil(24*dpr)
+        middle = bounds.adjusted(23,23,-23,-23)
+        if min(w,h)>2*band and not target.halo_region.intersects(middle):
+            tiles = [(0,0,w,band), (0,h-band,w,band),
+                     (0,band,band,h-2*band), (w-band,band,band,h-2*band)]
+    if sum(width*height for _,_,width,height in tiles)> (128 if compact else 192)*1024:
+        return None
+    gradient = QConicalGradient(QPointF(),0)
+    gradient.setColorAt(0,Qt.black)
+    gradient.setColorAt(1,Qt.white)
+    brush = QBrush(gradient)
+    brush.setTransform(transform)
+    result = []
+    for x, y, width, height in tiles:
+        origin = QPointF(x/dpr, y/dpr)
         mask = QImage(width, height, QImage.Format_ARGB32_Premultiplied)
-        if mask.isNull():return False
+        angles = QImage(width, height, QImage.Format_Grayscale8)
+        if mask.isNull() or angles.isNull():return None
         mask.setDevicePixelRatio(dpr)
         mask.fill(Qt.transparent)
         stroke = QPainter(mask)
         try:
+            stroke.translate(-origin)
             stroke.setRenderHint(QPainter.Antialiasing)
+            if not compact:
+                stroke.setOpacity(.55)
             for size, alpha in HALO_STROKES:
                 stroke.setPen(QPen(QColor(255,255,255,alpha),size,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
                 stroke.drawPath(target.halo_path)
         finally:
             stroke.end()
-        angles = QImage(width,height,QImage.Format_Grayscale8)
-        if angles.isNull():return False
         angles.setDevicePixelRatio(dpr)
         angles.fill(0)
-        gradient = QConicalGradient(QPointF(),0)
-        gradient.setColorAt(0,Qt.black)
-        gradient.setColorAt(1,Qt.white)
-        brush = QBrush(gradient)
-        brush.setTransform(transform)
         field = QPainter(angles)
-        field.fillRect(target.rect(),brush)
+        field.translate(-origin)
+        field.fillRect(bounds,brush)
         field.end()
-        if not angles.reinterpretAsFormat(QImage.Format_Indexed8):return False
-        target._halo_mask = cached = (dpr, mask, angles)
+        if not angles.reinterpretAsFormat(QImage.Format_Indexed8):return None
+        result.append((origin,mask,angles))
+    return result
+
+
+def _compact_halo(target, painter, mode, transform):
+    # The three strokes share the same colour field. Cache their alpha and
+    # angular position at native DPI. Rotate only the 256-entry palette.
+    dpr = painter.device().devicePixelRatioF()
+    compact = target.service.compact
+    cached = getattr(target, '_halo_mask', None)
+    if cached is None or cached[:2] != (dpr,compact):
+        tiles = _halo_tiles(target,dpr,transform)
+        target._halo_mask = cached = (dpr,compact,tiles) if tiles else None
+        if cached is None:return False
     palette = _halo_palette(mode)
     offset = round(target.halo_phase * 256) % 256
-    cached[2].setColorTable(palette[-offset:] + palette[:-offset])
-    frame = cached[2].convertToFormat(QImage.Format_ARGB32_Premultiplied)
-    if frame.isNull():return False
-    field = QPainter(frame)
-    try:
-        field.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        field.drawImage(QPointF(),cached[1])
-    finally:
-        field.end()
-    painter.drawImage(QPointF(), frame)
+    table = palette[-offset:] + palette[:-offset]
+    for origin, mask, angles in cached[2]:
+        angles.setColorTable(table)
+        frame = angles.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        if frame.isNull():return False
+        field = QPainter(frame)
+        try:
+            field.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            field.drawImage(QPointF(),mask)
+        finally:
+            field.end()
+        painter.drawImage(origin, frame)
     target._halo_painted_offset=offset
     return True
 
@@ -245,7 +272,7 @@ def paint_halo(window,p,damage=None,fold=None,*,ball_widget=None):
         color = cfg.get('resource_halo_mono_color') or halo_default_color(cfg, light)
         paint_mono_halo(target.halo_path,target.halo_length,window.halo_phase,p,r,transform,color,light)
         return
-    if window.service.compact and target is window and _compact_halo(target,p,mode,transform):
+    if target is window and _compact_halo(target,p,mode,transform):
         return
     transform.rotate(-window.halo_phase * 360)
     p.save()

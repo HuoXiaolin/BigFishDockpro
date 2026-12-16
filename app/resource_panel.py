@@ -1431,10 +1431,15 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.update()
 
     def layout_content(self):
+        from idle_fade_options import enabled as idle_fade_enabled
         scale=content_scale(self)
         h=min(round(34*scale),self.height())
         bounds=QRect(0,h,self.width(),max(1,self.height()-h))
-        if scale==1.:
+        # While faded, Qt renders the complete translucent window for even a
+        # narrow rim update. Keep the live page independent at 100% as well.
+        cfg=self.service.cfg
+        isolate=cfg.get('desktop_idle_fade_amount') and idle_fade_enabled(cfg,'resource')
+        if scale==1. and not isolate:
             if self.scaled_detail:
                 self.scaled_detail.release(self)
                 self.scaled_detail=None
@@ -1876,6 +1881,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.cancel_pointer_gesture()
         self.view_release_timer.start(1250)
         self.clear_notice()
+        self._halo_mask=None
         self._compact_surface=None
         self.marquees={}
         self.clear_tab_drop()

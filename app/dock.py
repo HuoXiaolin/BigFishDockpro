@@ -924,7 +924,8 @@ class Dock(QWidget):
         # 只在显示、鼠标靠近、改设置时抓一次。
         self.blur_timer = QTimer(self)
         self.blur_timer.setInterval(BLUR_INTERVAL["smart"])
-        self.blur_timer.timeout.connect(self.refresh_backdrop)
+        self.blur_timer.timeout.connect(self._refresh_when_still)
+        self._backdrop_pending = False
 
         from dock_extras import DockExtras
         self.extras=DockExtras(self)
@@ -1098,8 +1099,11 @@ class Dock(QWidget):
         return 2.0
 
     def label_height(self):
-        fm = QFontMetrics(QFont("Microsoft YaHei UI", self.font_pt))
-        return float(fm.height() + 10)
+        key = self.font_pt, self.logicalDpiY()
+        if key != getattr(self, '_label_size_key', None):
+            self._label_height = float(QFontMetrics(QFont("Microsoft YaHei UI", self.font_pt)).height() + 10)
+            self._label_size_key = key
+        return self._label_height
 
     def side_room(self):
         """左右两侧预留的透明空间：拉伸时玻璃条会往这两边撑出去。
@@ -1604,6 +1608,19 @@ class Dock(QWidget):
             self.timer.stop()
         from dock_damage import update_motion
         update_motion(self)
+        if not moving and self._backdrop_pending:
+            QTimer.singleShot(0, self._refresh_when_still)
+
+    def _refresh_when_still(self):
+        # Wallpaper metadata may involve Explorer and disk access. Keep it
+        # outside pointer handling and coalesce polls during magnification.
+        self._backdrop_pending = False
+        if not self.isVisible() or self.cfg.get('blur_mode') == 'off':
+            return
+        if self.timer.isActive():
+            self._backdrop_pending = True
+        else:
+            self.refresh_backdrop()
 
     def _kick(self):
         if self.isVisible() and not self.timer.isActive():
@@ -1625,7 +1642,7 @@ class Dock(QWidget):
         if self.mouse_x > -9000:
             self.mouse_smooth = self.mouse_x
         if str(self.cfg.get("blur_mode", "smart")) != "off":
-            self.refresh_backdrop()      # 鼠标靠近时补抓一次，保证玻璃里画面是新的
+            self._backdrop_pending = True
         self._kick()
         super(Dock, self).enterEvent(e)
 
@@ -2299,6 +2316,7 @@ class Dock(QWidget):
         QTimer.singleShot(1000,self.apply_layer)
 
     def hideEvent(self, e):
+        self._backdrop_pending = False
         self._motion_parts = None
         self._shelf_cache = None
         self.proc_timer.stop()

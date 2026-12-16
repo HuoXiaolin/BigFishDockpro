@@ -37,6 +37,9 @@ class CapsuleGlass:
             self.clear()
             return
         feedback = attach(widget, dock.cfg) if connector is None and (material in GLASS_MATERIALS or self.uses_wallpaper) else None
+        if feedback is not None:
+            # A liquid outline can reach into the interior during a drag.
+            widget._glint_rim = (max(shape) if shape else radius, inset + 1) if outline is None else None
         origin = feedback.sample_origin if feedback is not None and feedback.sample_timer.isActive() else widget.mapToGlobal(QPoint())
         rect = QRect(origin, widget.size()) if self.uses_wallpaper else widget.rect()
         if rect.isEmpty():

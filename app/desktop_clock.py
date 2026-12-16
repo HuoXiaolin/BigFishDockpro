@@ -231,7 +231,9 @@ class DesktopClock(QWidget):
         else:super().mousePressEvent(event)
     def mouseMoveEvent(self,event):
         if self.drag is None:
-            if self.can_drag():self.setCursor(resize_cursor(edges_at(self.rect(),event.pos())))
+            if self.can_drag():
+                shape=resize_cursor(edges_at(self.rect(),event.pos()))
+                if self.cursor().shape()!=shape:self.setCursor(shape)
             return
         original,pointer,edges=self.drag
         delta=event.globalPos()-pointer
@@ -365,6 +367,9 @@ class DesktopClock(QWidget):
         from window_backdrop import desktop_backdrop
         live=self.isWindow() and desktop_backdrop(self,self.dock.cfg)=='dynamic'
         appearance=effective_appearance(options,self.dock.cfg)
+        self._glint_rim=None
+        if self.isWindow() and style!='almanac' and getattr(self,'flip_progress',None) is None:
+            self._glint_rim=(min(appearance['corner_radius'],rect.height()*.24), 1)
         if (self.isWindow() and style=='calendar_card' and appearance['material'] in GLASS_MATERIALS
                 and (live or self.backdrop is None) and getattr(self,'flip_progress',None) is None):
             self._press_radius=min(appearance['corner_radius'],rect.height()*.24)
