@@ -100,6 +100,11 @@ class DesktopClock(QWidget):
             return
         del self.runtime.time_windows[self.kind]
         self.dispose()
+        if not self.runtime.time_windows:
+            # The calendar and the reverse of the clock share the same large pixmaps.
+            import sys
+            almanac = sys.modules.get('calendar_almanac_face')
+            if almanac is not None:almanac.illustration.cache_clear()
 
     def set_style(self, style):
         if self.save(clock_style=style,clock_flipped=False):

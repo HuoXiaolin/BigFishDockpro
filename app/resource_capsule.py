@@ -174,6 +174,12 @@ class ResourceCapsule(QObject):
 
     def _save_options(self,changes):
         from settings_effects import save_changes
+        if 'resource_component_locations' in changes and self.cfg.get('resource_hidden_cards'):
+            # A hidden detached card becomes visible again when moved back to
+            # the capsule. A later drag to the desktop must create its window.
+            locations=changes['resource_component_locations']
+            changes['resource_hidden_cards']=[key for key in self.cfg['resource_hidden_cards']
+                                              if locations.get(key)=='desktop']
         if 'resource_component_order' in changes:
             changes['resource_component_order']=list(dict.fromkeys([*changes['resource_component_order'],*CAPSULE_PAGES]))
         old=self.auto_compact
@@ -682,7 +688,11 @@ class ResourceCapsule(QObject):
         if (selected or watch_touchpad) and self.indicators is None:
             from capsule_indicators import Indicators
             self.indicators=Indicators(self)
-        if self.indicators:self.indicators.configure(selected,watch_touchpad)
+        if self.indicators:
+            self.indicators.configure(selected,watch_touchpad)
+            if not self.cfg['resource_enabled']:
+                self.indicators.deleteLater()
+                self.indicators=None
         self.sync_desktop_cards()
         if not self.runtime.game_active and resource_page_active(self.cfg,'weather'):
             if self.extras is None:

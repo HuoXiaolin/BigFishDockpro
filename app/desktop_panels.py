@@ -64,7 +64,7 @@ class DesktopPanels(QObject):
         for window in self.windows.values(): window.notice.setText(message or window.notice.drop_text)
         if message: self.runtime.api.log(message)
 
-    def apply_settings(self):
+    def apply_settings(self, *, refresh_shared=True):
         if self.closed: return
         self.shown=bool(self.cfg['panels_visible'])
         if self.cfg['panel_enabled'] and not self.cfg['desktop_panels'] and not self.cfg.get('disabled_categories'):
@@ -77,7 +77,7 @@ class DesktopPanels(QObject):
             if identity in existing:window.apply_options()
             window.collapse_timer.stop()
             if window.isVisible() and window.option('auto_hide'):window.collapse_timer.start()
-        self.shared_settings_changed.emit()
+        if refresh_shared:self.shared_settings_changed.emit()
         self.update_watchers()
         if self.cfg['panel_enabled'] and self.cfg['desktop_auto_sort']:
             self.schedule_scan()
@@ -93,7 +93,16 @@ class DesktopPanels(QObject):
         if current-paths:self.watcher.removePaths(sorted(current-paths))
         if paths-current:self.watcher.addPaths(sorted(paths-current))
         if enabled and not self.reconcile_timer.isActive():self.reconcile_timer.start()
-        elif not enabled:self.reconcile_timer.stop()
+        elif not enabled:
+            self.reconcile_timer.stop()
+            self.scan_timer.stop()
+            self.scan_again=False
+            if self.worker:
+                self.worker.close(wait_ms=0)
+                self.worker=None
+            if not self.cfg['panel_enabled']:
+                self.scanned_rows.clear()
+                self.file_metadata.clear()
 
     def schedule_scan(self, *args):
         if not self.closed and self.cfg['panel_enabled'] and self.cfg['desktop_auto_sort']:
@@ -111,29 +120,31 @@ class DesktopPanels(QObject):
         self.worker.start()
 
     def scanned(self, rows, errors):
+        # A scan can already have queued its result when the component is switched off.
+        source=self.sender()
+        if self.closed or (source is not None and source is not self.worker):return
+        if not self.cfg['panel_enabled'] or not self.cfg['desktop_auto_sort']:return
         metadata=getattr(self.worker,'metadata',self.file_metadata)
         metadata_changed=metadata!=self.file_metadata
         self.file_metadata=metadata
         self.worker = None
-        if self.closed: return
-        if self.cfg['panel_enabled'] and self.cfg['desktop_auto_sort']:
-            self.scanned_rows = list(rows)
-            if errors:
-                # An unavailable redirected desktop must not erase its references.
-                keys = {path_key(row['path']) for row in rows}
-                rows = list(rows) + [dict(row) for row in self.cfg['desktop_entries']
-                                     if row.get('source') == 'desktop' and path_key(row['path']) not in keys]
-            entries = reconcile(self.cfg['desktop_entries'], rows, self.cfg['desktop_excluded'])
-            panels = copy.deepcopy(self.cfg['desktop_panels'])
-            known = {panel['id'] for panel in panels}
-            for identity, name in CATEGORIES:
-                if identity not in known and identity not in self.cfg['disabled_categories'] and any(row['panel'] == identity for row in entries):
-                    panels.append({'id': identity, 'name': name})
-            entries_changed=entries != self.cfg['desktop_entries'] or panels != self.cfg['desktop_panels']
-            if entries_changed:
-                if self.commit(desktop_entries=entries, desktop_panels=panels):self.sync_windows()
-            elif metadata_changed:self.sync_windows()
-            self.status('部分桌面目录不可读取，已保留原收纳记录；可稍后重新整理。' if errors else '')
+        self.scanned_rows = list(rows)
+        if errors:
+            # An unavailable redirected desktop must not erase its references.
+            keys = {path_key(row['path']) for row in rows}
+            rows = list(rows) + [dict(row) for row in self.cfg['desktop_entries']
+                                 if row.get('source') == 'desktop' and path_key(row['path']) not in keys]
+        entries = reconcile(self.cfg['desktop_entries'], rows, self.cfg['desktop_excluded'])
+        panels = copy.deepcopy(self.cfg['desktop_panels'])
+        known = {panel['id'] for panel in panels}
+        for identity, name in CATEGORIES:
+            if identity not in known and identity not in self.cfg['disabled_categories'] and any(row['panel'] == identity for row in entries):
+                panels.append({'id': identity, 'name': name})
+        entries_changed=entries != self.cfg['desktop_entries'] or panels != self.cfg['desktop_panels']
+        if entries_changed:
+            if self.commit(desktop_entries=entries, desktop_panels=panels):self.sync_windows()
+        elif metadata_changed:self.sync_windows()
+        self.status('部分桌面目录不可读取，已保留原收纳记录；可稍后重新整理。' if errors else '')
         if self.scan_again:
             self.scan_again = False
             self.schedule_scan()

@@ -34,9 +34,14 @@ def run(api,runtime,root,output,checks):
         store=ConfigStore(Path(folder)/'config.json',lambda message:None)
         fresh=store.load(api.DEFAULT_CONFIG,upgrade_defaults(preset),first_run=lambda:starting)
         assert fresh['display_layout']==starting['display_layout'] and fresh['adaptive_text_material']
-        saved=dict(fresh,spectrum_enabled=False,resource_layout=record,adaptive_text_material=False)
+        assert not fresh['watermark_enabled'] and not fresh['shell_start_enabled']
+        assert fresh['taskbar_mode'] == fresh['taskbar_text_mode'] == 'system' and fresh['resource_taskbar']
+        saved=dict(fresh,spectrum_enabled=False,resource_layout=record,adaptive_text_material=False,
+                   watermark_enabled=True,shell_start_enabled=True,taskbar_mode='glass',resource_taskbar=False)
         assert store.save(saved)
         existing=store.load(api.DEFAULT_CONFIG,upgrade_defaults(preset),first_run=lambda:starting)
+        assert existing['watermark_enabled'] and existing['shell_start_enabled']
+        assert existing['taskbar_mode']=='glass' and not existing['resource_taskbar']
         assert not existing['spectrum_enabled'] and not existing['adaptive_text_material'] and existing['resource_layout']==record
     records=[starting[key] for key in ('resource_layout','clock_layout','daily_picture_layout','spectrum_layout')]
     records+=list(starting['display_layout']['panels'].values())

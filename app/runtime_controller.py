@@ -187,6 +187,18 @@ class RuntimeController:
     def show_settings(self):
         self.tray.show_settings()
 
+    def show_component_switches(self):
+        from component_switches import ComponentSwitches
+        from ui_style import exec_dialog
+        active = QApplication.activeModalWidget()
+        if isinstance(active, ComponentSwitches):
+            active.showNormal()
+            active.raise_()
+            active.activateWindow()
+            return
+        owner = getattr(self.tray, 'settings_dialog', None)
+        exec_dialog(ComponentSwitches(self, owner if owner and owner.isVisible() else None))
+
     def settings_closed(self):
         self.settings_open = False
         self.check_fullscreen()
@@ -404,7 +416,7 @@ class RuntimeController:
             panel_keys={key for key in changed if key.startswith(('panel_','desktop_','merged_','merge_')) and key not in {'desktop_middle_toggle','desktop_layer_mode'}}
             cfg=self.dock.cfg
             if panel_keys or text_basis_changed or changed&{'card_scale','card_sizing','display_layout','card_design'} or (dock_appearance_changed and (cfg['panel_appearance_source']=='app' or cfg['panel_content_mode']=='app')):
-                self.panels.apply_settings()
+                self.panels.apply_settings(refresh_shared=bool(changed-{'panel_enabled','panels_visible'}))
             if placement_changed or text_basis_changed or changed&{'note_content_mode','note_style','note_appearance_source','note_appearance','notes_enabled','notes_visible','sticky_notes','card_scale','card_sizing','card_design'} or (dock_appearance_changed and (cfg['note_content_mode']=='app' or any(row.get('appearance_source')=='app' for row in cfg['sticky_notes']))):
                 self.notes.sync()
             if placement_changed or text_basis_changed or any(key.startswith('clock_') for key in changed) or changed&{'card_scale','card_design'} or (dock_appearance_changed and ('app' in (cfg['clock_appearance'].get('source'),cfg['clock_appearance'].get('content_mode')))):
@@ -421,7 +433,7 @@ class RuntimeController:
                 self._card_density=self.dock.cfg['card_scale']
             if changed&{'screen_corners','corner_radius'}:self.refresh_corners()
             if 'fullscreen_detection' in changed:self.configure_fullscreen_timer()
-            elif 'game_mode' in changed:self.apply_visibility()
+            elif changed & {'game_mode','dock_visible'}:self.apply_visibility()
             if 'startup_priority' in changed:set_priority(self.dock.cfg['startup_priority'])
             if policy_changed or changed&{'card_edge_hide','resource_edge_hide','resource_app_fold','passthrough_alt_unlock'} or 'apps' in cfg['component_passthrough'].values():self.click_policy.refresh()
             return

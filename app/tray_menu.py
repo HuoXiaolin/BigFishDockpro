@@ -128,6 +128,9 @@ def common_actions(menu,tray,dock_context=False,insert_at=None):
     dock_actions=menu
     if not dock_context:
         from settings_design import navigation_icon
+        if runtime:
+            switches=menu.addAction('组件开关…',runtime.show_component_switches)
+            switches.setIcon(navigation_icon('grid',menu.palette()))
         primary=menu.addAction('设置…',open_settings)
         primary.setIcon(navigation_icon('settings',menu.palette()))
         action=menu.addAction('显示 / 隐藏 Dock');action.setCheckable(True);action.setChecked(tray.dock.isVisible())

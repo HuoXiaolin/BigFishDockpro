@@ -272,7 +272,8 @@ def run(api, dock, tray, root, output, checks):
     from startup_tests import run as check_startup
     check_startup(api, tray, root, checks)
     tray.rebuild()
-    assert len([action for action in tray.menu.actions() if not action.isSeparator()]) <= 8
+    entries = [action.text() for action in tray.menu.actions() if not action.isSeparator()]
+    assert entries[:2] == ['组件开关…','设置…'] and len(entries) <= 9
     for theme in ('light','dark'):
         apply_theme(app, theme == 'light')
         settings = tray.settings_dialog if hasattr(tray,'settings_dialog') else None

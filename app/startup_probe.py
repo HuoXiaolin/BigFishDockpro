@@ -93,6 +93,11 @@ class StartupProbe:
                             'panel_face','panel_face_interactive'):
                     assert dock.cfg[key] == preset[key], key
                 assert dock.cfg['adaptive_text_material']
+                assert not dock.cfg['watermark_enabled'] and not runtime.watermarks.windows
+                assert not dock.cfg['shell_start_enabled']
+                assert dock.cfg['taskbar_mode'] == dock.cfg['taskbar_text_mode'] == 'system'
+                assert dock.cfg['resource_taskbar'] and runtime.resources.strip is not None
+                assert dock.cfg['shell_notifications_enabled'] == preset['shell_notifications_enabled']
                 from quick_actions import DEFAULT_ORDER
                 assert dock.cfg['dock_quick_order'] == DEFAULT_ORDER
                 assert dock.cfg['dock_quick_order'][:3] == ['settings','global_layer','global_passthrough']
@@ -150,7 +155,7 @@ class StartupProbe:
             dialog.reject()
             assert not runtime.settings_open and runtime.memory_budget.timer.isActive()
             result = {'passed':True, 'checks':['actual application initialization on '+self.desktop,
-                      'fresh profile: bundled feature switches and layouts load; personal lists start empty, shortcut help appears on Dock, and empty AI and Bluetooth tray icons stay hidden' if self.fresh else 'login start restores visible Dock, hidden tray and merged panel geometry/page/collapse after delay' if self.autostart else 'manual start restores hidden Dock and panels without delay',
+                      'fresh profile: no watermark, native Start and taskbar with monitoring, notification preference and layouts load, personal lists are empty, Dock help appears and empty AI and Bluetooth tray icons stay hidden' if self.fresh else 'login start restores visible Dock, hidden tray and merged panel geometry/page/collapse after delay' if self.autostart else 'manual start restores hidden Dock and panels without delay',
                       animation_check,
                       'legacy lite settings are ignored; normal idle cleanup remains scheduled across opening and closing settings'],
                       'elapsed_seconds':round(elapsed,2)}

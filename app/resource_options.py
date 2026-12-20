@@ -220,7 +220,7 @@ DEFAULTS.update(resource_traffic=True,resource_app_traffic_auto_start=False,reso
                 resource_ai_tray_mode='auto',resource_ai_tray_provider='',resource_ai_tray_metric='',
                 resource_music=False,resource_music_text='wave',resource_lyrics=True,resource_equalizer='flow',
                 resource_quota_alert=True)
-DEFAULTS.update(resource_component_locations={},resource_component_order=list(CAPSULE_PAGES),resource_card_layouts={},
+DEFAULTS.update(resource_component_locations={},resource_component_order=list(CAPSULE_PAGES),resource_card_layouts={},resource_hidden_cards=[],
                 resource_card_transparency=20,resource_badge_strength=DEFAULT_BADGE_STRENGTH)
 DEFAULTS.update(resource_mail=False, resource_mail_accounts=[], resource_mail_notifications=True,
                 resource_alert_mail_code=True, resource_mail_icon=False, resource_mail_interval=30)
@@ -261,6 +261,11 @@ def component_location(cfg,key):
 
 
 def component_available(cfg,key):
+    if key in cfg.get('resource_hidden_cards', ()) and component_location(cfg,key)=='desktop':return False
+    return component_enabled(cfg,key)
+
+
+def component_enabled(cfg,key):
     if key=='resources':return True
     if key=='notes':
         return cfg['notes_enabled'] and cfg['notes_visible'] and any(row['visible'] for row in cfg['sticky_notes'])
@@ -385,6 +390,11 @@ def normalize(cfg,strict=False):
         if strict:raise ValueError('组件位置设置无效。')
         locations={}
     cfg['resource_component_locations']=dict(locations)
+    hidden=cfg.get('resource_hidden_cards',[])
+    if not isinstance(hidden,list) or any(not isinstance(key,str) or key not in RESOURCE_PAGES for key in hidden):
+        if strict:raise ValueError('独立卡片开关设置无效。')
+        hidden=[]
+    cfg['resource_hidden_cards']=[key for key in RESOURCE_PAGES if key in hidden and locations.get(key)=='desktop']
     order=cfg.get('resource_component_order',[])
     if not isinstance(order,list) or any(not isinstance(key,str) or key not in CAPSULE_PAGES for key in order):
         if strict:raise ValueError('组件排序设置无效。')

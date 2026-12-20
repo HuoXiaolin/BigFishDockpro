@@ -36,6 +36,10 @@ class MemoryBudget:
     def __init__(self,runtime):
         self.runtime=runtime;self.cursor=QCursor.pos();self.last_release=time.monotonic()
         self.timer=QTimer(runtime.dock);self.timer.setInterval(5000);self.timer.timeout.connect(self.check);self.timer.start()
+        # Coalesce rapid switches. Let deferred deletes and the clock's release timer
+        # finish, without evicting caches used by the other components.
+        self.after_disable=QTimer(runtime.dock,singleShot=True,interval=1000)
+        self.after_disable.timeout.connect(self.finish)
 
     def check(self):
         runtime=self.runtime;cursor=QCursor.pos();moved=cursor!=self.cursor;self.cursor=cursor
@@ -93,3 +97,4 @@ class MemoryBudget:
 
     def close(self):
         self.timer.stop()
+        self.after_disable.stop()

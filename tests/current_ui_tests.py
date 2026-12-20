@@ -391,7 +391,7 @@ def run(output):
         assert all(sip.isdeleted(menu) for menu in original_menus)
         from menu_paths import action_at
         titles=[action.text() for action in tray.menu.actions() if not action.isSeparator()]
-        assert titles==['设置…','显示 / 隐藏 Dock','Dock 与应用','桌面组件','胶囊与监控','系统外观','帮助与更新','退出']
+        assert titles==['组件开关…','设置…','显示 / 隐藏 Dock','Dock 与应用','桌面组件','胶囊与监控','系统外观','帮助与更新','退出']
         for group,entries in [('Dock 与应用',('应用批量管理…','Dock 布局')),('桌面组件',('桌面卡片','便签','每日图片')),('胶囊与监控',('灵动胶囊','闪念胶囊'))]:
             for entry in entries:assert action_at(tray.menu,group,entry).isEnabled()
         pause_menu = action_at(tray.menu,'桌面组件','组件暂停').menu()

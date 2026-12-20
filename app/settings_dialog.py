@@ -154,6 +154,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         search_row.addWidget(self.setting_query,1);search_row.addWidget(button('搜索',self.search_settings))
         if getattr(tray,'runtime',None):
             from settings_shortcuts import shortcut_menu
+            self.component_switches=button('组件开关',tray.runtime.show_component_switches)
+            search_row.addWidget(self.component_switches)
             self.shortcuts=QPushButton('组件设置')
             self.shortcuts.setAutoDefault(False)
             self.shortcuts.setMenu(shortcut_menu(self))

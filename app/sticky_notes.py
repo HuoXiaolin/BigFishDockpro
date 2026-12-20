@@ -877,6 +877,9 @@ class NotesManager(QObject):
             if window.isWindow():self.runtime.click_policy.apply(window)
         if window:
             window.sync_tabs(rows.values());window.apply_style();window.setVisible(visible)
+            if not cfg['notes_enabled']:
+                # Keep an unsent to-do, open editor or failed save in memory for recovery.
+                window.release_idle_resources()
         self.status()
     def reload(self):
         for window in self.windows.values():window.dispose()

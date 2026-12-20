@@ -21,7 +21,7 @@ DEFAULTS = {
     'flash_enabled':False, 'flash_appearance_source':'custom', 'flash_backdrop_mode':'dynamic',
     'flash_palette':'theme', 'flash_side':'right', 'flash_color':'blue',
     'flash_auto_hide':True, 'flash_edge_hide':True, 'flash_delay':2, 'flash_drop':True, 'flash_layout':{}, 'flash_entries':[], 'flash_draft':{},
-    'taskbar_text_mode':'system', 'taskbar_text_auto':False, 'layout_profiles':[], 'motion_enabled':True,
+    'taskbar_text_mode':'system', 'taskbar_text_auto':False, 'taskbar_resume':{}, 'layout_profiles':[], 'motion_enabled':True,
     'card_design':'aurora', 'cursor_size_percent':100,
     'card_snap': True, 'card_snap_distance': 12, 'card_edge_hide': False,
     'desktop_layer_mode':'custom','desktop_idle_fade_mode':'custom','component_idle_fade':{},'desktop_idle_fade_amount':50,
