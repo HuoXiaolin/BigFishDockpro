@@ -48,6 +48,14 @@ INF_LIMIT = 128 * 1024
 PACK_ERRORS = (OSError, ValueError, csv.Error, lzma.LZMAError, tarfile.TarError)
 
 
+def pack_id(hashes):
+    """The on-disk revision of a scheme, including its manifest and notices."""
+    digest = hashlib.sha256()
+    for name, checksum in sorted(hashes.items()):
+        digest.update(name.encode('utf-8') + b'\0' + checksum)
+    return digest.hexdigest()[:24]
+
+
 @dataclass(frozen=True)
 class CursorStyle:
     name: str
@@ -298,12 +306,9 @@ class CursorStyles(QObject):
     def _store(self, mapping, files, section):
         # Content-based locations keep the selected pointer valid after an update,
         # a portable executable move or the original download being removed.
-        digest = hashlib.sha256()
-        for name, data in sorted(files.items()):
-            digest.update(name.encode('utf-8') + b'\0' + hashlib.sha256(data).digest())
         parent = self.library / section
         parent.mkdir(parents=True, exist_ok=True)
-        target = parent / digest.hexdigest()[:24]
+        target = parent / pack_id({name: hashlib.sha256(data).digest() for name, data in files.items()})
         if not target.exists():
             with TemporaryDirectory(dir=parent, prefix='.import-') as workspace:
                 stage = Path(workspace) / 'scheme'

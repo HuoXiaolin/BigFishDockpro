@@ -166,11 +166,25 @@ class RuntimeController:
         self.memory_budget=MemoryBudget(self)
         from window_layers import ForegroundLayers
         self.foreground_layers=None if dock.preview else ForegroundLayers(dock,self.refresh_layers,self.top_windows)
+        self.cleanup_cancelled = None
         if not dock.preview and not os.environ.get('FISHDOCK_TEST_DESKTOP'):
             QTimer.singleShot(0, self.migrate_cursor_styles)
+            QTimer.singleShot(60000, self.cleanup_component_versions)
             status=api.config_status()
             if status.get('message'):
                 QTimer.singleShot(0,lambda:self.tray.showMessage('配置恢复',status['message'],self.tray.icon(),6000) if not self.closed else None)
+
+    def cleanup_component_versions(self):
+        if self.closed or self.session_ending or self.cleanup_cancelled is not None:
+            return
+        if self.startup or self.ui_busy():
+            QTimer.singleShot(15000, self.cleanup_component_versions)
+            return
+        from threading import Event, Thread
+        from component_cleanup import cleanup
+        self.cleanup_cancelled = Event()
+        Thread(target=cleanup, args=(self.api.CONFIG_DIR, self.cleanup_cancelled, self.api.log),
+               name='DockComponentCleanup', daemon=True).start()
 
     def screens_changed(self, *args):
         self.layout.changed(*args)
@@ -644,6 +658,8 @@ class RuntimeController:
 
     def close(self):
         if self.closed: return
+        if self.cleanup_cancelled is not None:
+            self.cleanup_cancelled.set()
         if self.startup:self.startup.close()
         if hasattr(self, 'operation_cursors'):
             self.operation_cursors.close()
