@@ -222,7 +222,8 @@ class QuotaOverview(QWidget):
         title_left=mark.right()+7
         plan_font=QFont(p.font());plan_font.setPixelSize(10)
         plan_width=min(width*.44,QFontMetrics(plan_font).horizontalAdvance(plan)+14) if plan else 0
-        text(p, QRectF(title_left, rect.top()+5, max(0,right-title_left-plan_width-4), 23), row['name'], colors['ink'], 13, True)
+        title = row['name'] + (' · 账号额度' if row['id'] == 'Codex' else '')
+        text(p, QRectF(title_left, rect.top()+5, max(0,right-title_left-plan_width-4), 23), title, colors['ink'], 13, True)
         if plan:
             tag=QRectF(right-plan_width,rect.top()+8,plan_width,18)
             tone=QColor(colors['muted']);tone.setAlpha(25 if colors['light'] else 47)
@@ -342,9 +343,10 @@ class UsageSummary(QWidget):
         if not c:return
         p.setFont(QFont('Microsoft YaHei UI'))
         surface(p,QRectF(self.rect()),self.view.owner,'sky');data=self.view.data;total=data['total'];w=self.width()/self.columns
-        fields=[('Token',number(total['tokens']),f"输入 {number(total['input'])} · 输出 {number(total['output'])}"),
-                ('调用记录',number(total['records']),'按来源计量记录'),
-                (cost_label(total),cost_text(total),cost_note(total)),
+        local = len(data['groups']) == 1 and data['groups'][0]['id'] == 'Codex'
+        fields=[('本机 Token' if local else 'Token',number(total['tokens']),f"输入 {number(total['input'])} · 输出 {number(total['output'])}"),
+                ('调用记录',number(total['records']),'仅本机 Codex 会话' if local else '按来源计量记录'),
+                (('本机' if local else '')+cost_label(total),cost_text(total),cost_note(total)),
                 ('缓存命中',f"{total['cacheRate']:.0f}%" if total['cacheRate'] is not None else '—','占输入 Token')]
         values=(('#104bad','#5436a3','#006353','#12556d') if c['light']
                 else ('#80d9ff','#e0c2ff','#64f2cc','#88eafa'))
@@ -443,7 +445,8 @@ class UsageProviders(QWidget):
         for i,g in enumerate(groups):
             y=i*42;s=g['summary'];p.setPen(Qt.NoPen);p.setBrush(QColor(COLORS[i%len(COLORS)]));p.drawRoundedRect(QRectF(8,y+8,6,6),2,2)
             cost_x=max(90,self.width()*.52)
-            text(p,QRectF(22,y,cost_x-27,22),g['name'],c['ink'],11,True)
+            name = g['name'] + (' · 本机' if g['id']=='Codex' else '')
+            text(p,QRectF(22,y,cost_x-27,22),name,c['ink'],11,True)
             text(p,QRectF(cost_x,y,self.width()-cost_x-10,22),cost_text(s) if g['available'] else '—',c['ink'],11,True,Qt.AlignRight)
             meta=f"{number(s['records'])} 条记录 · {number(s['tokens'])} Token" if g['available'] else '来源未提供用量记录'
             if g['available'] and (note:=cost_note(s)):meta+=' · '+note
@@ -673,10 +676,10 @@ class StatisticsView(QWidget):
     def showEvent(self,event):
         super().showEvent(event)
         self.request_usage()
-    def request_usage(self, *, force=False):
+    def request_usage(self):
         request=getattr(self.owner.service.deck,'request_usage',None)
         if request:
-            request(self.period=='all',force=force)
+            request(self.period=='all')
     def set_period(self,key):
         self.period=key
         if key=='all' and self.owner.service.deck:self.owner.service.deck.request_history()
@@ -685,7 +688,7 @@ class StatisticsView(QWidget):
     def set_metric(self,key):self.metric=key;self.recalculate()
     def refresh_request(self):
         if self.owner.service.deck:self.owner.service.deck.refresh()
-        self.request_usage(force=True)
+        self.request_usage()
     def show_details(self,provider=None):
         self.owner.ai_view.show_details(provider if isinstance(provider,str) else self.provider.currentData() or '',self.period)
     def focus_quota(self, focus):
@@ -729,7 +732,8 @@ class StatisticsView(QWidget):
         self.summary.update();self.charts.update();self.providers.refresh()
         self.heatmap.refresh(rows, selected, today)
         note='按时间和工具查看 Token、调用与参考费用。费用采用来源记录或模型单价估算，模型明细列出各模型的计价情况。'
-        if self.data['magpie']:note+='已同步 Magpie 本地会话与生效价格。'
+        if any(g['id']=='Codex' for g in self.data['groups']):
+            note='Codex 额度来自当前账号。Token、调用和参考费用只统计本机会话，估算金额不代表订阅扣费。'
         if self.period=='all':note+='「全部」汇总各来源当前可读取的历史。'
         sync_note_controls(self.notes_button, self.note, self.owner.colors)
         self.note.setText(note)

@@ -580,7 +580,7 @@ class ResourceOptions(QDialog):
             for i,key in enumerate(AI_PROVIDERS):
                 field=check(AI_PROVIDER_NAMES.get(key,key),key in cfg['resource_ai_providers'])
                 self.ai_fields[key]=field;provider_grid.addWidget(field,i//3,i%3)
-            info=QLabel('最多选择 7 个工具。读取本机已登录账号和用量记录；未连接时显示实际状态。');info.setWordWrap(True);deck.addWidget(info)
+            info=QLabel('最多选择 7 个工具。Codex 按本机会话统计用量和参考费用，官方额度按账号显示。');info.setWordWrap(True);deck.addWidget(info)
             from deck_runtime import installed_runtime,private_runtime,RUNTIME_URL
             bundled=private_runtime()
             runtime_label=('正在使用便携包自带的 .NET 10 桌面运行库' if bundled else

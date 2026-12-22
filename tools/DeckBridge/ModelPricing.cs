@@ -23,14 +23,19 @@ internal static partial class Program
     {
         if (!PriceEditor) return;
         var prices = Prices;
-        var models = includeModels && prices != null ? prices.Models.Select(m => new
+        bool codex = Providers.Contains(nameof(ProviderId.Codex));
+        object Describe(ModelPrice m, bool builtIn) => new
         {
-            model = m.Model, manual = prices.IsManual(m.Model), tiered = m.Tiers.Count != 0,
+            model = m.Model, manual = !builtIn && prices!.IsManual(m.Model), builtIn, tiered = m.Tiers.Count != 0,
             input = m.Prices.Input * Million, output = m.Prices.Output * Million,
             cacheRead = m.Prices.CacheRead * Million, cacheWrite = m.Prices.CacheWrite * Million,
             cacheWriteHour = m.Prices.CacheWriteHour * Million
-        }).ToArray() : null;
-        Emit(new { type = "prices", busy = UpdatingPrices != null, message,
+        };
+        var models = includeModels && prices != null
+            ? prices.Models.Select(m => Describe(m, false)).Concat(codex
+                ? CodexPricing.MissingFrom(prices).Select(m => Describe(m, true)) : []).ToArray()
+            : null;
+        Emit(new { type = "prices", busy = UpdatingPrices != null, message, codex,
                    updated = prices?.UpdatedAt?.ToUnixTimeSeconds(), error = prices?.LastError,
                    warning = prices?.ManualLoadWarning, models });
     }
@@ -53,8 +58,13 @@ internal static partial class Program
         {
             await prices.RefreshAsync(force: true, cancellation: source.Token);
             result = prices.LastError ?? (prices.UpdatedAt != previous ? "价格目录已更新。" : "未取得新的价格目录。");
+            if (prices.LastError != null && prices.UpdatedAt == null)
+                result = "未能下载在线目录，保留现有单价。";
         }
         catch (OperationCanceledException) { result = "价格更新已中止，保留可用单价。"; }
+        catch (OutOfMemoryException) { result = "价格目录超过组件内存预算，保留可用单价。"; }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException)
+        { result = "在线价格数据格式异常，保留可用单价。"; }
         catch (Exception) { result = "暂时无法更新价格，保留可用单价。"; }
         finally { if (UpdatingPrices == source) UpdatingPrices = null; }
         if (Prices != prices) return;

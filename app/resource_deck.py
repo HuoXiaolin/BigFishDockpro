@@ -36,7 +36,7 @@ class DeckBridge(QObject):
     def __init__(self,owner):
         super().__init__(owner);self.owner=owner;self.signature=None;self.closed=False;self.buffer=bytearray()
         self.providers=[];self.media={};self.cover=QPixmap();self.levels=[0.]*8;self.status='正在连接…'
-        self.local_providers=[];self.gateway=None;self.magpie=None;self.idling=False
+        self.local_providers=[];self.gateway=None;self.idling=False
         self.ai_revision=0;self.ball_quota=None
         from resource_quota_day import QuotaDayHistory
         self.quota_history=QuotaDayHistory(Path(owner.runtime.api.CONFIG_DIR)/'deck-data')
@@ -77,9 +77,6 @@ class DeckBridge(QObject):
 
     def publish_ai(self, *, check_alerts=False):
         local = self.local_providers
-        if self.magpie and self.magpie.rows:
-            from resource_magpie_usage import apply_session_history
-            local = [apply_session_history(row, self.magpie.rows.get(row['id'])) for row in local]
         now=time.time()
         self.providers = [self.quota_history.decorate(row,now) for row in (*local, *(self.gateway.rows if self.gateway else ()))]
         from subscription_period import account_key, store
@@ -202,7 +199,7 @@ class DeckBridge(QObject):
         if not self.history_requested:
             self.history_requested=True;self.send(op='history',range='all')
 
-    def request_usage(self, include_history=False, *, force=False):
+    def request_usage(self, include_history=False):
         if self.closed or self.owner.runtime.dock.preview or os.environ.get('FISHDOCK_TEST_DESKTOP'):
             return
         if include_history:
@@ -214,11 +211,6 @@ class DeckBridge(QObject):
             if self.heatmap_since != since:
                 self.heatmap_since = since
                 self.send(op='history',range='heatmap',since=since)
-        if any(row['id'] in ('Codex', 'Dsh') for row in self.local_providers):
-            if self.magpie is None:
-                from resource_magpie_usage import MagpieUsage
-                self.magpie = MagpieUsage(self)
-            self.magpie.refresh(include_history, force=force)
 
     def refresh(self, *, prices=False):
         if self.closed:return
@@ -324,7 +316,6 @@ class DeckBridge(QObject):
     def close(self):
         self.closed=True;self.restart.stop();self.launch_watch.stop();self.quota_midnight.stop();p=self.process
         if self.gateway:self.gateway.cancel()
-        if self.magpie:self.magpie.close()
         if p.state()!=QProcess.NotRunning:
             p.write(b'{"op":"quit"}\n');p.setParent(QApplication.instance())
             timer=QTimer(p);timer.setSingleShot(True);timer.timeout.connect(p.kill);timer.start(1500)

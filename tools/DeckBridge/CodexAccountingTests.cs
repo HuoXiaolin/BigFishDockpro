@@ -43,6 +43,18 @@ static class CodexAccountingTests
             s = Read();
             Check(s.UsageComplete && s.Entries.Count == 3 && s.Entries.Sum(e => e.Total) == 231, "legacy delta, reset, duplicate checkpoint, zero-usage fork snapshot");
 
+            File.WriteAllText(file, Line(0, "session_meta", new { id = "old", model = "gpt-5.4" }) + Count(1, u, u) +
+                Line(2, "event_msg", new { type = "token_count", info = new { model = "gpt-5.5", last_token_usage = u } }) +
+                Record(3, "next", Usage(55, 0, 3)));
+            Check(Read().Entries.Select(e => e.Model).SequenceEqual(new[] { "gpt-5.4", "gpt-5.5", "gpt-5.4" }),
+                "use recorded model metadata without carrying a one-off legacy override to other calls");
+            string TaggedCount(int second) => Line(second, "event_msg", new
+            { type = "token_count", model = "gpt-5.4-mini", info = new { last_token_usage = u } });
+            File.WriteAllText(file, Context(0, "") + TaggedCount(1) + Record(2, "r1", u) + Record(3, "r2", u) + TaggedCount(4));
+            s = Read();
+            Check(s.Entries.Count == 2 && s.Entries.All(e => e.Model == "gpt-5.4-mini"),
+                "paired counters fill a missing response model in either order without double charging");
+
             using (var writer = new StreamWriter(file))
             {
                 writer.Write(Context(0, "large"));
@@ -90,7 +102,38 @@ static class CodexAccountingTests
                 "earliest local-day quota across files, with a separate latest reading");
             Check(!reader.Read(ProviderId.Codex, root, at.AddDays(1), at.LocalDateTime.Date).Details.ContainsKey("quotaDayStart"),
                 "cached quota baseline expires at local midnight");
+            CheckPricing(root, at);
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    static void CheckPricing(string root, DateTimeOffset at)
+    {
+        var entry = new TokenEntry("codex:response:test", at, "openai/gpt-6.3-astra-2026-12-01", 100, 1000, 20, 0, 50);
+        var review = entry with { Model = "codex-auto-review" };
+        using var empty = new Pricing(root);
+        var local = new CodexPricing(empty, true);
+        var mixed = local.Summarize([entry, review, entry with { Model = "unknown" },
+            entry with { Model = "gpt-5.4-preview" }, entry with { ReportedCostUsd = .1m }],
+            out int builtIn, out int free);
+        if (mixed != new CostSummary(.1034m, 1, 1, 2) || free != 1 || builtIn != 1 ||
+            new CodexPricing(empty, false).Summarize([review], out _, out _).Unpriced != 1)
+            throw new Exception("local Codex prices, reported costs, account review and unknown variants");
+        var boundary = entry with { Model = "gpt-5.4", Input = 271000, CacheWrite = 0 };
+        if (local.Summarize([boundary], out _, out _).Amount != .6785m ||
+            local.Summarize([boundary with { Input = 271001 }], out _, out _).Amount != 1.35663m)
+            throw new Exception("Codex long context includes cache, strictly above 272k");
+        if (empty.ModelCount != 0 || empty.UpdatedAt != null || !empty.IsStale)
+            throw new Exception("built-in prices must not delay the first online update");
+        var remote = new ModelPrice("openai/gpt-6.3-astra", new(.000001m, .000003m, .0000001m, null, null), []);
+        File.WriteAllText(Path.Combine(root, "model-prices.json"),
+            JsonSerializer.Serialize(new { updatedAt = DateTimeOffset.UtcNow, models = new[] { remote } }));
+        using var online = new Pricing(root);
+        if (new CodexPricing(online, true).Summarize([entry], out builtIn, out _).Amount != .00055m ||
+            builtIn != 1 || CodexPricing.MissingFrom(online).Any(m => m.Model == remote.Model))
+            throw new Exception("online rates win, missing cache writes fall back without duplicate model rows");
+        if (!online.TrySetManual(remote.Model, new TokenPrices(.000002m, .000004m, null, null, null), true, out _) ||
+            new CodexPricing(online, true).Summarize([entry], out builtIn, out _).Amount != .00044m || builtIn != 0)
+            throw new Exception("manual rate overrides online and offline prices, including cache defaults");
     }
 }

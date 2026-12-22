@@ -1,4 +1,5 @@
 """Edit the same per-model price catalog used by the AI usage bridge."""
+from datetime import datetime
 from decimal import Decimal
 
 from PyQt5.QtCore import QDateTime, Qt, QTimer
@@ -10,6 +11,30 @@ from ui_style import SettingsHeader, button, compact_dialog, exec_dialog
 
 FIELDS = (('input','输入'), ('output','输出'), ('cacheRead','缓存读取'),
           ('cacheWrite','缓存写入'), ('cacheWriteHour','缓存写入 · 1 小时'))
+
+
+def catalog_name(name, models, codex):
+    key = name.casefold()
+    if key in models:
+        return models[key]['model']
+    if codex:
+        bare = key.removeprefix('openai/')
+        for size, fmt in ((11, '-%Y-%m-%d'), (9, '-%Y%m%d')):
+            if len(bare) <= size or bare[-size] != '-':
+                continue
+            try:
+                datetime.strptime(bare[-size:], fmt)
+            except ValueError:
+                continue
+            bare = bare[:-size]
+            break
+        if bare.startswith('gpt-'):
+            for candidate in (bare, 'openai/' + bare):
+                if candidate in models:
+                    return models[candidate]['model']
+            return name
+    matches = [m['model'] for k,m in models.items() if k.rsplit('/',1)[-1] == key]
+    return matches[0] if len(matches) == 1 else name
 
 
 class PriceDialog(QDialog):
@@ -63,7 +88,7 @@ class PriceDialog(QDialog):
             field.textEdited.connect(self.edited)
             form.addRow(label, field)
             self.fields[key] = field
-        note = QLabel('单位为美元 / 百万 Token。已出账费用沿用账单原值。\n手动单价按固定价格估算，在线更新时保留。')
+        note = QLabel('单位为美元 / 百万 Token。已出账费用沿用账单原值。\n手动单价优先，联网更新时保留。Codex 缺少在线价格时使用内置参考价。')
         note.setWordWrap(True)
         note.setProperty('role','muted')
         layout.addWidget(note)
@@ -101,10 +126,12 @@ class PriceDialog(QDialog):
     def select(self):
         price = self.current()
         self.kind.setText('手动定价' if price.get('manual') else
+                          '内置参考价 · 输入超过 272,000 Token 时分段计价' if price.get('builtIn') and price.get('tiered') else
+                          '内置参考价' if price.get('builtIn') else
                           '在线目录 · 分段计价，以下为基础单价' if price.get('tiered') else
                           '在线目录' if price else '新模型')
-        self.restore.setEnabled(bool(price.get('manual')))
-        self.save.setEnabled(bool(self.model.currentText().strip()))
+        self.restore.setEnabled(self.download.isEnabled() and bool(price.get('manual')))
+        self.save.setEnabled(self.download.isEnabled() and bool(self.model.currentText().strip()))
         for key, field in self.fields.items():
             value = price.get(key)
             field.setText('' if value is None else format(Decimal(str(value)), 'f'))
@@ -121,21 +148,15 @@ class PriceDialog(QDialog):
             self.controls(False)
             self.message(data['message'])
             return
-        if data.get('busy'):
-            self.deadline.start(65000)
-            self.message('正在从 OpenRouter 更新价格…')
-            self.controls(False)
-            return
-        self.deadline.stop()
         rows = data.get('models')
         if isinstance(rows, list):
             name = self.model.currentText().strip()
             self.models = {row['model'].casefold():row for row in rows}
             names = [row['model'] for row in rows]
-            if name and name.casefold() not in self.models and not self.dirty:
-                aliases = [x for x in names if x.rsplit('/',1)[-1].casefold() == name.casefold()]
-                if len(aliases) == 1:
-                    name = aliases[0]
+            if data.get('codex'):
+                names.sort(key=lambda n: not n.casefold().removeprefix('openai/').startswith('gpt-'))
+            if name and not self.dirty:
+                name = catalog_name(name, self.models, data.get('codex'))
             self.model.blockSignals(True)
             self.model.clear()
             self.model.addItems(names)
@@ -146,10 +167,19 @@ class PriceDialog(QDialog):
             self.model.blockSignals(False)
             if not self.dirty or self.pending in ('save','restore'):
                 self.select()
-        self.pending = ''
         stamp = data.get('updated')
         updated = QDateTime.fromSecsSinceEpoch(stamp).toString('yyyy-MM-dd HH:mm') if stamp else '尚未更新'
-        self.catalog.setText(f'共 {len(self.models)} 个模型  ·  在线目录 {updated}')
+        count = sum(bool(row.get('builtIn')) for row in self.models.values())
+        included = f'（含 {count} 个内置）' if count else ''
+        self.catalog.setText(f'共 {len(self.models)} 个模型{included}  ·  在线目录 {updated}')
+        if data.get('busy'):
+            self.deadline.start(65000)
+            self.message('正在从 OpenRouter 更新价格…')
+            self.controls(False)
+            self.model.setEnabled(bool(self.models))
+            return
+        self.deadline.stop()
+        self.pending = ''
         self.message(data.get('warning') or data.get('message') or data.get('error'))
         self.controls(True)
         if data.get('warning'):
@@ -166,11 +196,13 @@ class PriceDialog(QDialog):
 
     def save_price(self):
         values = {key:field.text().strip() for key,field in self.fields.items()}
-        self.request('save', model=self.model.currentText().strip(), replace=bool(self.current()), **values)
+        current = self.current()
+        self.request('save', model=self.model.currentText().strip(),
+                     replace=bool(current and not current.get('builtIn')), **values)
 
     def restore_price(self):
         name = self.model.currentText().strip()
-        if QMessageBox.question(self, '取消手动定价', f'移除 {name} 的手动价格？没有在线价格时将显示为未定价。',
+        if QMessageBox.question(self, '取消手动定价', f'移除 {name} 的手动价格？将恢复在线或内置参考价，缺少单价时显示未定价。',
                                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) == QMessageBox.Yes:
             self.request('restore', model=name)
 

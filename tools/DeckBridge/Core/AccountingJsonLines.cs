@@ -27,7 +27,7 @@ internal sealed class AccountingJsonLines(Stream stream, int limit)
         "payload" => name is "type" or "model" or "info" or "rate_limits" or "id" or "session_id" or "thread_id" or "turn_id" or "response_id" or "usage" or "thread_token_usage" or "thread_settings",
         "thread_settings" => name == "model",
         "message" => name is "role" or "stopReason" or "timestamp" or "usage" or "model" or "provider" or "id",
-        "info" => name is "total_token_usage" or "last_token_usage",
+        "info" => name is "total_token_usage" or "last_token_usage" or "model",
         "rate_limits" => name is "limit_id" or "plan_type" or "primary" or "secondary",
         _ => true
     };

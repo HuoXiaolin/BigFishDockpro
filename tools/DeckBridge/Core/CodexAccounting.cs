@@ -88,7 +88,7 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
             index = entries.FindLastIndex(x => x.Key == paired.Key);
             if (index >= 0)
             {
-                entries[index] = entry;
+                entries[index] = entry.Model == "unknown" ? entry with { Model = entries[index].Model } : entry;
                 responses[key] = index;
                 return;
             }
@@ -107,13 +107,14 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
         {
             session = p.Get("session_id").Text();
             if (session.Length == 0) session = p.Get("id").Text();
+            SetModel(p.Get("model").Text());
             return true;
         }
         if (type == "turn_context" || type == "event_msg" && kind == "task_started")
         {
             var id = p.Get("turn_id").Text();
             if (id.Length > 0) turn = id;
-            if (type == "turn_context") SetModel(p.Get("model").Text());
+            SetModel(p.Get("model").Text());
             return true;
         }
         if (type == "event_msg" && kind == "thread_settings_applied")
@@ -134,6 +135,7 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
             Counts? total = Counts.Parse(p.Get("thread_token_usage"));
             var paired = Pair(activeTurn, usage, total, true);
             string usedModel = p.Get("model").Text();
+            if (usedModel.Length == 0) usedModel = p.Get("usage").Get("model").Text();
             if (usedModel.Length == 0) usedModel = models.GetValueOrDefault(activeTurn, model);
             Store(key, time, usedModel, usage, cutoff, paired);
             if (paired is not null) { paired.Paired = true; paired.Response = true; paired.Key = key; }
@@ -153,10 +155,18 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
         var match = Pair(turn, amount.Value, cumulative, false);
         bool repeated = cumulative is not null && cumulative == checkpoint;
         checkpoint = cumulative ?? checkpoint;
-        if (match is not null) { match.Paired = true; return true; }
+        string legacyModel = p.Get("model").Text();
+        if (legacyModel.Length == 0) legacyModel = info.Get("model").Text();
+        if (match is not null)
+        {
+            match.Paired = true;
+            if (legacyModel.Length > 0 && responses.TryGetValue(match.Key, out int index) && entries[index].Model == "unknown")
+                entries[index] = entries[index] with { Model = legacyModel };
+            return true;
+        }
         if (repeated || amount.Value.Total == 0) return true;
         string legacyKey = "codex:legacy:" + Digest($"{time:O}:{cumulative}:{amount}");
-        Store(legacyKey, time, model, amount.Value, cutoff, null);
+        Store(legacyKey, time, legacyModel.Length == 0 ? model : legacyModel, amount.Value, cutoff, null);
         Remember(new(legacyKey, turn, amount.Value, cumulative, false));
         return true;
     }

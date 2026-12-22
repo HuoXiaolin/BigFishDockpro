@@ -412,7 +412,13 @@ def cost_text(summary,currency=True):
 
 
 def cost_note(summary):
-    notes=['含估算'] if summary.get('estimated') else []
+    notes=[]
+    if summary.get('builtIn'):
+        notes.append('内置价估算' if summary['builtIn']+summary.get('freeReviews',0)==summary.get('records') else '含内置估算')
+    elif summary.get('estimated'):
+        notes.append('含估算')
+    elif summary.get('freeReviews') and summary.get('freeReviews')==summary.get('records'):
+        notes.append('自动审核免费')
     if count:=summary.get('unpriced',0):
         notes.append(f'{count} 条未定价')
     return ' · '.join(notes)
@@ -420,7 +426,7 @@ def cost_note(summary):
 
 def cost_label(summary):
     if summary.get('unpriced'):
-        return '已计价费用'
+        return '已计价费用' if summary.get('cost') is not None else '参考费用'
     return '参考费用' if summary.get('estimated') else '费用'
 
 
@@ -460,17 +466,23 @@ class AiView(QWidget):
         footer=QHBoxLayout()
         self.detail_note=QLabel();self.detail_note.setProperty('role','muted');self.detail_note.setWordWrap(True)
         footer.addWidget(self.detail_note,1)
-        footer.addWidget(button('模型计价…',self.edit_prices))
+        self.price_button=button('模型计价…',self.edit_prices)
+        footer.addWidget(self.price_button)
+        self._models.itemSelectionChanged.connect(self.price_selection)
         detail_lay.addLayout(footer)
         from popup_style import prepare_popup
         prepare_popup(self._detail_dialog)
         self._provider.currentIndexChanged.connect(self.details)
         self.refresh()
+    def price_selection(self):
+        item=self._models.item(self._models.currentRow(),0)
+        self.price_button.setEnabled(item is None or not item.text().endswith(' / unknown'))
     def edit_prices(self):
         from resource_model_prices import show_prices
         row=self.models.currentRow()
         model=self.models.item(row,0).text().partition(' / ')[2] if row>=0 else ''
-        show_prices(self.detail_dialog,self.owner.service,model)
+        if model!='unknown':
+            show_prices(self.detail_dialog,self.owner.service,model)
     def show_details(self,provider='',period=None):
         self.ensure_details();self.refresh()
         self.provider.setCurrentIndex(max(0,self.provider.findData(provider if isinstance(provider,str) else '')))
@@ -503,10 +515,19 @@ class AiView(QWidget):
                 row.append(day['summary'])
         from resource_usage import combine
         summaries={name:combine(rows) for name,rows in group.items()}
+        def price_status(name,row):
+            if row.get('unpriced') and name.endswith(' / unknown'):
+                return '记录缺少模型 ID'
+            return cost_note(row) or '—'
         set_rows(self.models,[(name,f"{row['tokens']:,}" if row['tokens'] is not None else '—',
-                              cost_text(row,currency=False),cost_note(row) or '—')
+                              cost_text(row,currency=False),price_status(name,row))
                              for name,row in sorted(summaries.items(),key=lambda item:item[1]['tokens'] or 0,reverse=True)])
+        self.price_selection()
+        missing=[name for name,row in summaries.items() if row.get('unpriced')]
         self.detail_note.setText('开始日期不能晚于结束日期。' if start>end else
+            '选中未定价的模型，点击「模型计价」可补充单价。' if any(not n.endswith(' / unknown') for n in missing) else
+            '部分记录缺少模型 ID，仅统计 Token 和调用次数。' if missing else
+            'Codex 仅统计本机会话，参考费用与账号订阅账单分开。' if any(n.startswith('Codex / ') for n in summaries) else
             '估算和未定价记录在「计价情况」中标注。' if summaries else '当前日期范围内没有用量记录。')
         for row in range(self.models.rowCount()):self.models.item(row,3).setTextAlignment(Qt.AlignLeft|Qt.AlignVCenter)
         if summaries and not getattr(self,'_details_sized',False):

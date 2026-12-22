@@ -84,7 +84,7 @@ Dock 和收起胶囊的时钟均为双行居中，上行日期、下行时间。
 ![灵动胶囊天气页，海岸区演示数据展示海上大风及道路结冰预警、七日预报和空气质量](docs/screenshots/readme-weather-detail.png)
 
 - **监控与流量**显示 CPU、GPU、内存、网速、FPS 和硬件传感器读数。流量可按应用查看实时排行与历史。蓝牙及支持的 2.4G 外设共用电量显示，支持别名和诊断导出。
-- **AI 用量**显示套餐、额度周期、恢复时间、Token 和费用。自定义用量接口支持 DeepSeek、Kimi、OpenRouter 和兼容网关的账户余额。Codex 重置卡下方显示本期订阅到期时间。账号未提供时，可点击填写本机时区的日期，后续读到官方日期后优先显示官方值。已开启的 AI 额度和蓝牙电量托盘图标会随可用数据出现或隐藏。
+- **AI 用量**显示套餐、额度周期、恢复时间、Token 和费用。自定义用量接口支持 DeepSeek、Kimi、OpenRouter 和兼容网关的账户余额。Codex 的 Token、调用和参考费用只统计本机会话，账号卡显示官方额度。「全部」汇总本机可读历史。模型计价保留手动单价，在线目录缺失时可用内置的常用 Codex 模型参考价。订阅实际扣费以官方账单为准。Codex 重置卡下方显示本期订阅到期时间。账号未提供时，可点击填写本机时区的日期，后续读到官方日期后优先显示官方值。已开启的 AI 额度和蓝牙电量托盘图标会随可用数据出现或隐藏。
 - **日程与专注**支持同步日程、倒数日、番茄钟和喝水提醒。提醒中的日程置顶，收起时优先显示提醒，日历同步标记日程与倒数日。
 - **媒体与资讯**提供播放控制、歌词、频谱、天气和 RSS。每个订阅源都可独立开启或关闭。
 
@@ -173,7 +173,7 @@ Windows 11 的玻璃网格左侧按字母列出全部应用，底栏头像和账
 | [FullWidget](https://github.com/hmgvibe/FullWidget) | 天气、媒体与可编辑组件的设计参考。 |
 | [BrimDeck](https://github.com/MoFeng2223/BrimDeck) | 复用 AI 与音乐数据连接代码；界面采用本应用的 Qt 实现。源码固定版本见 [PIN](references/BrimDeck-PIN.json)，保留 [Apache-2.0 许可](licenses/BrimDeck-Apache-2.0.txt)与[第三方声明](licenses/BrimDeck-ThirdPartyNotices.txt)。 |
 | [OpenQuota](https://github.com/deviffyy/OpenQuota) | 用量统计与额度托盘的设计参考，[固定版本](references/OpenQuota-PIN.json)及 [MIT 声明](licenses/OpenQuota-MIT.txt)。 |
-| [Magpie](https://github.com/yetone/magpie) | 用量热力图的设计参考，可选调用本机的只读用量导出。 |
+| [Magpie](https://github.com/yetone/magpie) | 用量热力图的设计参考。 |
 | [LobeHub Icons](https://github.com/lobehub/lobe-icons) | AI 供应商图标，[MIT 与素材来源](licenses/LobeHub-Icons-MIT.txt)。 |
 | [Wisland](https://github.com/AsamiAkito/wisland) | 液态形状、弹簧与表情代码适配，[固定版本](references/Wisland-PIN.json)及 [MIT 声明](licenses/Wisland-MIT.txt)。 |
 | [Uiverse · SelfMadeSystem](https://uiverse.io/SelfMadeSystem/pretty-treefrog-77) | 启动动画的流动描边参考。 |

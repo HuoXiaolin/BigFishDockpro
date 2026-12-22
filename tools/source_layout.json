@@ -96,6 +96,7 @@
     "4-调试启动.bat"
   ],
   "retired_source_files": [
+    "app/resource_magpie_usage.py",
     "app/resource_notifications.py", "tests/lite_visual_tests.py", "assets/ai-providers/codex-color.svg",
     "app/resource_live_glass.py", "app/resource_glass_capture.py", "tools/ShellAppearance/classic_rail.h",
     "app/component_worker.py", "app/taskbar_component.py", "tools/PresentMonComponent.cpp", "tools/presentmon_sdk.h"

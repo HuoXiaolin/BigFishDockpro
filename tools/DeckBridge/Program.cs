@@ -257,15 +257,18 @@ internal static partial class Program
 
     static object Provider(DashboardColumn c, DateTime today, ResetCreditReading? resetCredits = null, string codexPlan = "", DateTimeOffset? subscriptionEndsAt = null, string accountKey = "")
     {
+        var isCodex = c.Entry.Id == ProviderId.Codex;
+        var localRates = isCodex && Prices != null ? new CodexPricing(Prices, accountKey.Length > 0) : null;
         object Summary(IEnumerable<TokenEntry> entries)
         {
             var list = entries.ToList();
-            var cost = Prices?.Summarize(list);
+            int builtIn = 0, freeReviews = 0;
+            var cost = localRates?.Summarize(list, out builtIn, out freeReviews) ?? Prices?.Summarize(list);
             return new { tokens = list.Sum(t => t.Total), input = list.Sum(t => t.Input), output = list.Sum(t => t.Output), cacheRead = list.Sum(t => t.CacheRead), cacheWrite = list.Sum(t => t.CacheWrite + t.CacheWriteHour), records = list.Count,
-                cost = list.Count == 0 ? 0m : cost?.HasValue == true ? cost.Amount : list.Any(t => t.ReportedCostUsd.HasValue) ? list.Sum(t => t.ReportedCostUsd ?? 0) : (decimal?)null,
+                builtIn, freeReviews,
+                cost = list.Count == freeReviews ? 0m : cost?.HasValue == true ? cost.Amount : list.Any(t => t.ReportedCostUsd.HasValue) ? list.Sum(t => t.ReportedCostUsd ?? 0) : (decimal?)null,
                 estimated = cost?.IsEstimate ?? false, unpriced = cost?.Unpriced ?? list.Count(t => !t.ReportedCostUsd.HasValue) };
         }
-        var isCodex = c.Entry.Id == ProviderId.Codex;
         var plan = isCodex && !string.IsNullOrWhiteSpace(codexPlan) ? codexPlan : c.Quota.Plan;
         var stale = c.Quota.IsStale || (isCodex && !c.Quota.LiveQuota && c.Quota.Quotas.Count > 0);
         JsonElement? quotaDayStart = isCodex && c.Usage.Details.TryGetValue("quotaDayStart", out var first) ? JsonSerializer.Deserialize<JsonElement>(first) : null;

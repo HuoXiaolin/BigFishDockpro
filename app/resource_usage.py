@@ -8,7 +8,8 @@ HEATMAP_WEEKS=26
 def combine(rows):
     rows=list(rows);result={key:sum(row.get(key,0) or 0 for row in rows) if all(row.get(key) is not None for row in rows) else None for key in FIELDS}
     result.update(cost=sum(row.get('cost') or 0 for row in rows) if not rows or any(row.get('cost') is not None for row in rows) else None,
-                  unpriced=sum(row.get('unpriced',0) for row in rows),estimated=any(row.get('estimated',False) for row in rows))
+                  unpriced=sum(row.get('unpriced',0) for row in rows),estimated=any(row.get('estimated',False) for row in rows),
+                  builtIn=sum(row.get('builtIn',0) for row in rows),freeReviews=sum(row.get('freeReviews',0) for row in rows))
     prompt=sum(result.get(k) or 0 for k in ('input','cacheRead','cacheWrite'))
     result['cacheRate']=100*result['cacheRead']/prompt if prompt and all(result.get(k) is not None for k in ('input','cacheRead','cacheWrite')) else None
     return result
@@ -53,7 +54,7 @@ def heatmap_days(providers, provider='', today=None):
 
 def aggregate(providers,period='today',provider='',today=None):
     start,end=bounds(period,today);selected=[p for p in providers if not provider or p['id']==provider]
-    groups=[];daily={};models={};hourly=period in ('today','yesterday');magpie=False
+    groups=[];daily={};models={};hourly=period in ('today','yesterday')
     for p in selected:
         summaries=[]
         for row in p.get('days',[]):
@@ -61,7 +62,6 @@ def aggregate(providers,period='today',provider='',today=None):
             except (KeyError,ValueError):continue
             if day>end or start and day<start:continue
             summary=row['summary'];summaries.append(summary)
-            magpie=magpie or row.get('magpie',False)
             if not hourly:daily.setdefault(row['date'],[]).append(summary)
             models.setdefault((p['name'],row['model']),[]).append(summary)
         if not summaries and (reported:=p.get('periods',{}).get(period)) is not None:
@@ -83,4 +83,4 @@ def aggregate(providers,period='today',provider='',today=None):
     if len(series)>45:
         step=(len(series)+44)//45;series=[(series[i][0],combine(v for _,v in series[i:i+step])) for i in range(0,len(series),step)]
     return dict(total=total,groups=groups,series=series,models=[(key,combine(value)) for key,value in models.items()],available=any(g['available'] for g in groups),
-                complete=all(p.get('usageComplete',True) for p in selected),start=start,end=end,magpie=magpie)
+                complete=all(p.get('usageComplete',True) for p in selected),start=start,end=end)

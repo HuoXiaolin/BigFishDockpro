@@ -64,66 +64,6 @@ def aggregation(checks):
     checks.append('AI heatmap: 26 Monday-aligned week columns, full daily aggregates, provider filtering, distinct zero, unknown and unpriced dates, and no future cells.')
 
 
-def magpie_history(checks):
-    import csv
-    from datetime import timezone
-    from io import StringIO
-    from resource_magpie_usage import MagpieJob, apply_session_history, parse_usage
-    from resource_usage import aggregate, heatmap_days, heatmap_start
-
-    today = date.today()
-    yesterday = today - timedelta(days=1)
-    older = today - timedelta(days=4)
-    first = heatmap_start(today)
-    def stamp(day, hour=0):
-        return datetime(day.year, day.month, day.day, hour, 15).astimezone(timezone.utc).isoformat()
-
-    stream = StringIO()
-    writer = csv.writer(stream)
-    writer.writerow(['time', 'agent', 'model', 'served_model', 'swapped', 'input_tokens',
-                     'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens',
-                     'cost_usd', 'source', 'rejected'])
-    writer.writerows([
-        (stamp(today), 'codex', 'asked', 'served', 'true', 20, 10, 60, 10, 4, '.015', 'log', 'false'),
-        (stamp(today), 'codex', 'new-model', '', 'false', 1, 1, 0, 0, 0, '', 'log', 'false'),
-        (stamp(yesterday), 'codex', 'free-model', '', 'false', 10, 2, 8, 0, 1, '0', 'log', 'false'),
-        (stamp(older), 'codex', 'older', '', 'false', 12, 6, 4, 0, 2, '.02', 'log', 'false'),
-        (stamp(first), 'codex', '', '', 'false', 5, 1, 4, 0, 0, '', 'log', 'false'),
-        (stamp(today), 'codex', 'rejected', '', 'false', 50, 20, 0, 0, 0, '1', 'log', 'true'),
-        (stamp(today), 'codex', 'gateway', '', 'false', 50, 20, 0, 0, 0, '1', 'gateway', 'false'),
-        (stamp(today), 'dsh', 'deepseek', '', 'false', 6, 4, 0, 0, 0, '.0005', 'log', 'false'),
-    ])
-    stream.seek(0)
-    job = MagpieJob('heatmap')
-    assert job.start_date == first and job.arguments == ('--days', str((today-first).days+1))
-    job.deleteLater()
-    imported = parse_usage(stream, first, today)
-    recent = dict(tokens=100, input=20, output=10, cacheRead=60, cacheWrite=10,
-                  records=1, cost=.05, estimated=True, unpriced=0)
-    fuller = dict(recent, records=2)
-    local = dict(id='Codex', name='Codex', usageAvailable=True, quotas=[{'percent': 25}],
-                 days=[dict(date=today.isoformat(), model='asked', summary=recent),
-                       dict(date=yesterday.isoformat(), model='local', summary=fuller)],
-                 hours=[dict(date=today.isoformat()+'T01', summary=recent),
-                        dict(date=yesterday.isoformat()+'T05', summary=fuller)])
-    merged = apply_session_history(local, imported['Codex'])
-    assert merged['quotas'] == local['quotas'] and len(local['days']) == 2
-    assert {row['model'] for row in merged['days']} == {'served', 'new-model', 'older', 'local', '未记录模型'}
-    first_day = dict(heatmap_days([merged], today=today))[first]
-    assert first_day['records'] == 1 and first_day['tokens'] == 10 and first_day['cost'] is None
-    result = aggregate([merged], 'today', today=today)
-    assert result['magpie'] and result['total']['tokens'] == 102 and result['total']['records'] == 2
-    assert result['total']['cost'] == .015 and result['total']['unpriced'] == 1
-    assert sum(row['tokens'] for _, row in result['series']) == 102
-    assert result['series'][0][1]['tokens'] == 102 and result['series'][1][1]['tokens'] == 0
-    assert aggregate([merged], 'yesterday', today=today)['total']['records'] == 2
-    assert aggregate([merged], 'month', today=today)['total']['records'] == 5
-    assert imported['Codex']['hours'][0]['summary']['cost'] == 0
-    assert imported['Dsh']['days'][0]['summary']['cost'] == .0005
-    checks.append('Magpie usage: CSV effective prices, local dates, exact token buckets, zero and missing prices, and historical coverage with no duplicate day totals.')
-    checks.append('The default heatmap export covers the first visible week and keeps historical requests without a model name.')
-
-
 def ai_popup_theme(service, app, output, checks):
     from PyQt5.QtGui import QPalette
     from dock_extras import DockQuickSettings
@@ -398,7 +338,6 @@ def run(api,runtime,app,output,checks):
     import resource_compact
     import resource_statistics
     aggregation(checks)
-    magpie_history(checks)
     cfg=runtime.dock.cfg;before=copy.deepcopy(cfg);service=runtime.resources
     try:
         cfg.update(copy.deepcopy(DEFAULTS));cfg.update(resource_enabled=True,resource_collapsed=False,resource_auto_hide=False,resource_ai=True,resource_music=True,
