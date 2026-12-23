@@ -1,15 +1,15 @@
 """Compact, theme-aware cost distribution and usage history from real aggregates."""
 from math import ceil
-from PyQt5.QtCore import QEvent,Qt,QRect,QRectF,QPointF,QSignalBlocker
-from PyQt5.QtGui import QColor,QFont,QFontMetrics,QPainter,QPen
+from PyQt5.QtCore import QEvent,Qt,QRect,QRectF,QPointF,QSignalBlocker,QUrl
+from PyQt5.QtGui import QColor,QFont,QFontMetrics,QPainter,QPen,QDesktopServices
 from PyQt5.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QBoxLayout,QToolButton,QLabel,QSizePolicy,QToolTip
 from ui_style import ModernComboBox
-from capsule_visuals import text, bar_brush
+from capsule_visuals import text, bar_brush, ui_font
 from resource_charts import sync_note_controls
 from resource_options import page_columns
 from resource_pages import CapsuleScrollArea,token_text,cost_text,cost_note,cost_label,reset_text
 from resource_usage import HEATMAP_WEEKS,aggregate,heatmap_days
-from resource_quota import amount_label, amount_text, provider_plan_name, quota_color, quota_window, remaining_percent, subscription_end_text, tray_metric_key, used_percent
+from resource_quota import amount_label, amount_text, provider_plan_name, quota_color, quota_display_rows, quota_window, remaining_percent, subscription_end_text, tray_metric_key, used_percent
 from resource_status import today_ring_ink
 from resource_provider_icons import paint_provider_mark
 import reset_credits
@@ -17,6 +17,18 @@ import subscription_period
 from card_design import blend,paint_capsule_card
 
 COLORS=('#377be4','#08a58f','#e49132','#8864dc','#dc527c','#2a9fc8','#94ae4b')
+
+
+CODEX_USAGE_URL = 'https://chatgpt.com/codex/settings/usage'
+
+
+def codex_percentages(used):
+    """One official account window, independent of the selected local date range."""
+    if used is None or not 0 <= used <= 100:
+        return '—', '—'
+    # Round once so the displayed shares always add up to 100%.
+    tenths = round(used * 10)
+    return f'{tenths / 10:g}%', f'{(1000 - tenths) / 10:g}%'
 
 
 class SubscriptionButton(QToolButton):
@@ -143,6 +155,15 @@ class QuotaOverview(QWidget):
         for button, row in zip(self.reset_buttons, credits):
             button.refresh(row, self.view.owner.colors)
         details=[f"{row['name']} 本期订阅到期 {value}" for row in rows if (value:=subscription_end_text(row))]
+        for row in rows:
+            if row['id'] != 'Codex':
+                continue
+            title = 'Codex 账号总用量' + ('（上次读数）' if row.get('stale') else '')
+            for metric in row.get('quotas', []):
+                if amount_text(metric) is None:
+                    used, left = codex_percentages(used_percent(metric))
+                    label = metric['label'].replace(' · 已用', '')
+                    details.append(f"{title}，{label}已用 {used}，剩余 {left}，{reset_text(metric.get('reset'))}")
         self.setAccessibleName('\n'.join(details))
         self.fit_rows()
         self.update()
@@ -155,15 +176,18 @@ class QuotaOverview(QWidget):
         for row in self.rows:
             quotas = row.get('quotas', [])
             card_columns = min(columns, max(1, len(quotas)))
-            cell_width = (self.width() - 2 * self.inset - self.metric_gap * (card_columns - 1)) / card_columns
-            metric_height = 64 if cell_width < 168 else 48
+            account = row['id'] == 'Codex'
+            usable = self.width() - 2 * self.inset
+            if account and usable < 2 * 168 + self.metric_gap:
+                card_columns = 1
+            cell_width = (usable - self.metric_gap * (card_columns - 1)) / card_columns
+            metric_height = 64 if cell_width < (248 if account else 168) else 48
             if quotas and all(amount_text(q) is not None for q in quotas):
                 font=QFont(self.font());font.setPixelSize(16);font.setWeight(QFont.DemiBold)
                 values=QFontMetrics(font)
                 font.setPixelSize(11);font.setWeight(QFont.Normal)
                 labels=QFontMetrics(font)
                 needed=max(82, max(max(values.horizontalAdvance(amount_text(q)),labels.horizontalAdvance(amount_label(q)))+4 for q in quotas))
-                usable=self.width()-2*self.inset
                 card_columns=max(1,min(3,len(quotas),(usable+self.metric_gap)//(needed+self.metric_gap)))
                 metric_height=31 if card_columns==1 and usable>=164 else 45
                 if any(q.get('reset') for q in quotas):metric_height+=16
@@ -222,7 +246,7 @@ class QuotaOverview(QWidget):
         title_left=mark.right()+7
         plan_font=QFont(p.font());plan_font.setPixelSize(10)
         plan_width=min(width*.44,QFontMetrics(plan_font).horizontalAdvance(plan)+14) if plan else 0
-        title = row['name'] + (' · 账号额度' if row['id'] == 'Codex' else '')
+        title = row['name'] + (' · 账号总用量' if row['id'] == 'Codex' else '')
         text(p, QRectF(title_left, rect.top()+5, max(0,right-title_left-plan_width-4), 23), title, colors['ink'], 13, True)
         if plan:
             tag=QRectF(right-plan_width,rect.top()+8,plan_width,18)
@@ -257,7 +281,8 @@ class QuotaOverview(QWidget):
                 if reset:text(p,QRectF(x,value_box.bottom(),cell_width,16),reset,colors['muted'],10)
             else:
                 daily=row.get('_quota_today',{}).get((tray_metric_key(metric),quota_window(metric)))
-                self.paint_metric(p, colors, metric, x, y, cell_width, metric_height == 64, stale=bool(row.get('stale')),daily=daily)
+                self.paint_metric(p, colors, metric, x, y, cell_width, metric_height == 64,
+                                  account=row['id'] == 'Codex', stale=bool(row.get('stale')), daily=daily)
 
         if footer_y is not None:
             line = QColor(colors['ink'])
@@ -266,7 +291,7 @@ class QuotaOverview(QWidget):
             p.drawLine(QPointF(left, footer_y), QPointF(right, footer_y))
 
     @staticmethod
-    def paint_metric(p, colors, metric, x, y, width, narrow, *, stale=False, daily=None):
+    def paint_metric(p, colors, metric, x, y, width, narrow, *, account=False, stale=False, daily=None):
         money = amount_text(metric)
         value_y = y + 16 if narrow else y
         if money is not None:
@@ -280,19 +305,30 @@ class QuotaOverview(QWidget):
                 text(p, QRectF(x, value_y + 31, width, 16), reset, colors['muted'])
             return
 
-        remaining = remaining_percent(used_percent(metric))
-        ink = colors['muted'] if stale else quota_color(remaining, colors['light'])
         label = metric['label'].replace(' · 已用', '')
-        value = '—' if remaining is None else f'{remaining:.0f}%'
-        value_font = QFont(p.font())
-        value_font.setPixelSize(20)
-        value_font.setWeight(QFont.DemiBold)
-        value_width = QFontMetrics(value_font).horizontalAdvance(value) + 2
+        percent = used_percent(metric)
+        if account:
+            used, value = codex_percentages(percent)
+            remaining = remaining_percent(percent) if percent is not None and 0 <= percent <= 100 else None
+        else:
+            remaining = remaining_percent(percent)
+            value = '—' if remaining is None else f'{remaining:.0f}%'
+        ink = colors['muted'] if stale else quota_color(remaining, colors['light'])
+        size = 16 if account and width < 168 else 20
+        value_width = QFontMetrics(ui_font(size, QFont.DemiBold, True)).horizontalAdvance(value) + 3
         value_x = x + width - value_width
         label_width = width if narrow else max(0, width - value_width - 40)
+        if account:
+            # Keep both shares together when the window label wraps to its own line.
+            used_width = min(80, max(0, value_x - x - 38))
+            used_x = x if narrow else value_x - 46 - used_width
+            if not narrow:
+                label_width = max(0, used_x - x - 4)
+            text(p, QRectF(used_x, value_y, used_width, 23), f'已用 {used}',
+                 colors['muted'] if stale else colors['ink'], 12, False, Qt.AlignLeft if narrow else Qt.AlignRight)
         text(p, QRectF(x, y, label_width, 16 if narrow else 23), label, colors['ink'], 12, True)
         text(p, QRectF(value_x - 32, value_y, 26, 23), '剩余', colors['muted'])
-        text(p, QRectF(value_x, value_y - 2, value_width, 25), value, ink, 20, True, Qt.AlignRight)
+        text(p, QRectF(value_x, value_y - 2, value_width, 25), value, ink, size, True, Qt.AlignRight)
 
         track = QRectF(x, value_y + 25, width, 4)
         track_color = QColor(colors['ink'])
@@ -344,10 +380,14 @@ class UsageSummary(QWidget):
         p.setFont(QFont('Microsoft YaHei UI'))
         surface(p,QRectF(self.rect()),self.view.owner,'sky');data=self.view.data;total=data['total'];w=self.width()/self.columns
         local = len(data['groups']) == 1 and data['groups'][0]['id'] == 'Codex'
-        fields=[('本机 Token' if local else 'Token',number(total['tokens']),f"输入 {number(total['input'])} · 输出 {number(total['output'])}"),
+        fields=[('本机 Token · ' + self.view.period_selector.currentText() if local else 'Token',number(total['tokens']),f"输入 {number(total['input'])} · 输出 {number(total['output'])}"),
                 ('调用记录',number(total['records']),'仅本机 Codex 会话' if local else '按来源计量记录'),
                 (('本机' if local else '')+cost_label(total),cost_text(total),cost_note(total)),
                 ('缓存命中',f"{total['cacheRate']:.0f}%" if total['cacheRate'] is not None else '—','占输入 Token')]
+        if not data['available']:
+            label = '本机 Token' if local else 'Token'
+            note = self.view.local_status or '暂无用量记录'
+            fields = [(label, '—', note), *[(key, '—', '') for key, _, _ in fields[1:]]]
         values=(('#104bad','#5436a3','#006353','#12556d') if c['light']
                 else ('#80d9ff','#e0c2ff','#64f2cc','#88eafa'))
         for i,(label,value,note) in enumerate(fields):
@@ -625,6 +665,12 @@ class StatisticsView(QWidget):
         self.provider.setProperty('glassField',True)
         self.provider.setAccessibleName('额度服务商')
         self.provider.addItem('全部工具','');self.provider.currentIndexChanged.connect(self.recalculate);tools.addWidget(self.provider)
+        self.official = QToolButton()
+        self.official.setAccessibleName('打开 Codex 官方用量页')
+        self.official.setToolTip('在浏览器中查看 Codex 官方用量，请确认登录的是同一账号。')
+        self.official.setCursor(Qt.PointingHandCursor)
+        self.official.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(CODEX_USAGE_URL)))
+        tools.addWidget(self.official)
         refresh=QToolButton();refresh.setText('刷新');refresh.clicked.connect(self.refresh_request);tools.addWidget(refresh)
         scroll=self.scroll=CapsuleScrollArea()
         body=QWidget();scroll.setWidget(body);stack=QVBoxLayout(body);stack.setContentsMargins(0,0,3,0);stack.setSpacing(6);lay.addWidget(scroll,1)
@@ -660,11 +706,13 @@ class StatisticsView(QWidget):
         stack.addStretch(1)
         self.recalculate()
     def layout_controls(self):
-        small = self.width() < 420
+        show_official = not self.official.isHidden()
+        small = self.width() < (500 if show_official and not self.provider.isHidden() else 420)
         narrow = self.width() < 220
         self.range_tabs.setVisible(not small)
         self.period_selector.setVisible(small)
-        stacked_filters = narrow and not self.provider.isHidden()
+        stacked_filters = (narrow and show_official) or (
+            not self.provider.isHidden() and self.width() < (310 if show_official else 220))
         self.filter_box.setDirection(QBoxLayout.TopToBottom if stacked_filters else QBoxLayout.LeftToRight)
         self.mode_box.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
         self.trend_title.setVisible(not small)
@@ -716,14 +764,23 @@ class StatisticsView(QWidget):
             for row in rows:self.provider.addItem(row['name'],row['id'])
             self.provider.setCurrentIndex(max(0,self.provider.findData(old)));self.provider.blockSignals(False);self.signature=signature
         self.provider.setVisible(len(rows)>1)
-        self.layout_controls()
         self.recalculate()
     def recalculate(self):
         from datetime import date
         bridge=self.owner.service.deck;rows=bridge.providers if bridge else []
         selected=self.provider.currentData() or '';today=date.today();key=(id(rows),self.period,selected,today)
         if key!=getattr(self,'data_key',None):self.data=aggregate(rows,self.period,selected,today);self.data_key=key
-        self.quotas.refresh(self.quota_rows(rows, selected))
+        display_rows = quota_display_rows(bridge, getattr(self.owner.service, 'cfg', {}))
+        visible = self.quota_rows(display_rows, selected)
+        codex = any(row['id'] == 'Codex' for row in visible)
+        self.official.setVisible(codex)
+        if codex:
+            self.official.setText('Codex 用量 ↗' if len(visible) > 1 else '官方用量 ↗')
+        self.layout_controls()
+        self.quotas.refresh(visible)
+        self.local_status = ''
+        if len(visible) == 1 and codex and not visible[0].get('usageAvailable'):
+            self.local_status = visible[0].get('usageNote') or '本机统计暂不可用'
         for key,b in self.ranges.items():b.setChecked(key==self.period)
         self.period_selector.blockSignals(True)
         self.period_selector.setCurrentIndex(self.period_selector.findData(self.period))
@@ -732,8 +789,11 @@ class StatisticsView(QWidget):
         self.summary.update();self.charts.update();self.providers.refresh()
         self.heatmap.refresh(rows, selected, today)
         note='按时间和工具查看 Token、调用与参考费用。费用采用来源记录或模型单价估算，模型明细列出各模型的计价情况。'
-        if any(g['id']=='Codex' for g in self.data['groups']):
-            note='Codex 额度来自当前账号。Token、调用和参考费用只统计本机会话，估算金额不代表订阅扣费。'
+        if codex:
+            note=('Codex 账号总用量按官方额度周期显示，涵盖同一账号的各台设备，部分额度与 ChatGPT 共享。'
+                  '时间筛选仅影响本机 Codex 会话的 Token、调用和参考费用。估算金额不代表订阅扣费。')
+        if self.local_status:
+            note += '\n' + self.local_status
         if self.period=='all':note+='「全部」汇总各来源当前可读取的历史。'
         sync_note_controls(self.notes_button, self.note, self.owner.colors)
         self.note.setText(note)

@@ -6,7 +6,7 @@ from ui_style import AlignedMenu
 from flash_view import surface_palette
 from resource_options import AI_PROVIDER_NAMES
 from resource_pages import SCROLL_STYLE, reset_text
-from resource_quota import daily_text, ring_ink, tray_balance_text, tray_label, tray_readings
+from resource_quota import daily_text, quota_display_rows, ring_ink, tray_balance_text, tray_label, tray_readings
 from resource_status import TRAY_RING_SIZES, draw_tray_rings, ring_dimensions, today_ring_ink
 from taskbar_text import foreground_ink, system_mode
 from tray_readout import ReadoutTrayIcon
@@ -114,6 +114,7 @@ class AiTray(QObject):
     def __init__(self,service):
         super().__init__(service);self.service=service;self.popup=None;self.key=None;self.tray=ReadoutTrayIcon(self);self.menu=AlignedMenu()
         self.readings=()
+        self.codex_status=''
         self.balance=None
         self.taskbar_ink=None
         self.data_key=None
@@ -132,13 +133,21 @@ class AiTray(QObject):
         cfg = self.service.cfg
         mode, provider, target = (cfg['resource_ai_tray_' + field] for field in ('mode', 'provider', 'metric'))
         prefs = mode, provider, target
-        data_key = (id(bridge), bridge.ai_revision if bridge else 0, prefs)
+        codex_enabled = 'Codex' in cfg['resource_ai_providers'] and (mode != 'fixed' or provider == 'Codex')
+        data_key = (id(bridge), bridge.ai_revision if bridge else 0, prefs, codex_enabled)
         light = self.service.runtime.dock.is_light()
         if data_key == self.data_key and light == self.dock_light:
             return
         if data_key != self.data_key:
             rows = bridge.providers if bridge else []
             self.readings = tray_readings(rows, *prefs)
+            self.codex_status = ''
+            if codex_enabled and not self.readings:
+                row = next(r for r in quota_display_rows(bridge, cfg) if r['id'] == 'Codex')
+                self.codex_status = ('所选额度暂无读数' if mode == 'fixed' and row.get('quotas')
+                                     else row.get('status') or '正在读取…')
+                if self.codex_status == '已连接':
+                    self.codex_status = '暂无额度数据'
             self.balance = tray_balance_text(self.readings[0].amount) if self.readings else None
         self.data_key, self.dock_light = data_key, light
         self.update_icon()
@@ -164,10 +173,16 @@ class AiTray(QObject):
             portions=tuple(row.daily.in_window if row.daily else None for row in self.readings if row.remaining is not None)
             key = (light, levels, portions)
         if not self.balance and not levels:
-            if self.tray.isVisible():self.tray.hide()
-            return
+            if not self.codex_status:
+                if self.tray.isVisible():self.tray.hide()
+                return
+            key = ('codex-status',)
         if key != self.key:
-            icon = amount_icon(self.balance, self.taskbar_ink) if self.balance else quota_icon(levels, light, portions)
+            if self.codex_status:
+                from resource_provider_icons import ICON_DIR
+                icon = QIcon(str(ICON_DIR / 'codex.png'))
+            else:
+                icon = amount_icon(self.balance, self.taskbar_ink) if self.balance else quota_icon(levels, light, portions)
             self.tray.setIcon(icon)
             self.key = key
         if not self.service.runtime.dock.preview and not self.tray.isVisible():
@@ -176,6 +191,8 @@ class AiTray(QObject):
     def tooltip(self, rows, mode, provider, target):
         if self.readings:
             return '\n\n'.join(tooltip_line(reading, separator='\n') for reading in self.readings)
+        if self.codex_status:
+            return 'Codex · ' + self.codex_status + '\n点击查看用量或刷新'
         if mode == 'fixed' and provider:
             name = next((row['name'] for row in rows if row['id'] == provider), '')
             if not name:

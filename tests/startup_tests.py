@@ -175,7 +175,11 @@ def run(api, tray, root, checks):
         pending_icon_size=dialog.fields['icon_size'].value()+1
         dialog.fields['icon_size'].setValue(pending_icon_size)
         write('"missing.exe" --autostart')
-        dialog.startup_check.click();assert '不存在' in dialog.startup_status.text()
+        from desktop_panel_tests import wait_for
+        from PyQt5.QtWidgets import QApplication
+        dialog.startup_check.click()
+        wait_for(QApplication.instance(), lambda: dialog._startup_job is None)
+        assert '不存在' in dialog.startup_status.text()
         save=api.save_config
         try:
             api.save_config=lambda cfg:False

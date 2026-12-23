@@ -16,6 +16,22 @@ PREVIEW_ROLES = (('Arrow', '普通'), ('Hand', '链接'), ('IBeam', '文本'),
 RAINBOW_PREVIEWS = {'Arrow': '哼唱', 'AppStarting': '加载', 'Wait': '加载'}
 
 
+def read_preview(style):
+    """Drop the decompressed animation as soon as its preview planes are ready."""
+    _, mapping, files = read_pack(style.source)
+    grok = style.name in GROKBOT_CURSORS
+    frames, hints = [], []
+    for role, name in PREVIEW_ROLES:
+        file = mapping.get(role, '')
+        effect = RAINBOW_PREVIEWS.get(role) if grok else None
+        frames.append(preview_frame(files.get(file, b''), 7 if effect else 0))
+        kind = effect or ('动态指针' if file.lower().endswith('.ani') else '')
+        hints.append(f'{name} · {kind}' if kind else name)
+    operations = {role: preview_frame(files[operation_file(role)]) for role in OPERATIONS
+                  if grok and operation_file(role) in files}
+    return bool(mapping), frames, hints, operations
+
+
 class CursorPreviewSurface(QWidget):
     """Wrap whole role previews so even a 150% pointer is shown at its real size."""
     def __init__(self,title,background,foreground):
@@ -93,6 +109,7 @@ class CursorStylePanel(QWidget):
         self.size_field.setFixedWidth(max(136, self.size_field.sizeHint().width()))
         self.size_field.setToolTip('50%–150%。拖动时预览，松开后应用到当前 Windows 指针。')
         self.size_control.slider.setToolTip(self.size_field.toolTip())
+        self._preview_job = None
         self.preview_frames = []
         self.operation_frames = {}
         self.preview_scale = None
@@ -118,7 +135,8 @@ class CursorStylePanel(QWidget):
         size_row.addWidget(size_label)
         size_row.addWidget(self.size_control, 1)
         body.addLayout(size_row)
-        body.addWidget(label('指针预览', 'section'))
+        self.preview_title = label('指针预览', 'section')
+        body.addWidget(self.preview_title)
         self.operation_choices = ModernComboBox()
         self.operation_choices.setAccessibleName('Dock 操作指针')
         body.addWidget(self.operation_choices)
@@ -195,30 +213,44 @@ class CursorStylePanel(QWidget):
         self.report(f'已应用指针整体尺寸 · {percent}%')
 
     def preview_choice(self):
+        from background_worker import ReadJob
         style = self.choices.currentData()
-        mapping, files = {}, {}
         self.status.hide()
-        if style is not None:
-            try:
-                _, mapping, files = read_pack(style.source)
-            except PACK_ERRORS as error:
-                self.report(str(error))
-        self.apply_button.setEnabled(bool(mapping) and self.service.system.enabled)
-        # Keep one CUR per role; each contains its native DPI images. A resize
-        # never reopens the archive or retains the rest of the animation.
+        self.apply_button.setEnabled(False)
+        self.operation_choices.hide()
+        self.preview_title.setText('指针预览 · 正在加载…' if style else '指针预览')
         self.preview_frames = []
+        self.operation_frames = {}
         self.preview_scale = None
-        self.preview_canvas = BASE_SIZE
-        for index, (role, name) in enumerate(PREVIEW_ROLES):
-            file = mapping.get(role, '')
-            effect = RAINBOW_PREVIEWS.get(role) if style and style.name in GROKBOT_CURSORS else None
-            self.preview_frames.append(preview_frame(files.get(file,b''),7 if effect else 0))
-            kind = effect or ('动态指针' if file.lower().endswith('.ani') else '')
-            for icons in self.previews:
-                icons[index].setToolTip(f'{name} · {kind}' if kind else name)
+        for surface in self.surfaces:
+            for icon in surface.icons:
+                icon.clear()
+                icon.setToolTip('')
+            surface.icons[-1].unsetCursor()
+            surface.tiles[-1].hide()
+        # Rapid changes only need the current archive and the final selection.
+        if style is None or self._preview_job is not None:
+            return
+        self._preview_job = ReadJob(read_preview, style)
+        self._preview_job.finished.connect(self.preview_ready)
+        self._preview_job.start()
+
+    def preview_ready(self):
+        job = self._preview_job
+        self._preview_job = None
+        if job.args[0] != self.choices.currentData():
+            self.preview_choice()
+            return
+        self.preview_title.setText('指针预览')
+        if job.error:
+            self.report(job.error)
+            return
+        available, self.preview_frames, hints, self.operation_frames = job.value
+        self.apply_button.setEnabled(available and self.service.system.enabled)
+        for icons in self.previews:
+            for icon, hint in zip(icons, hints):
+                icon.setToolTip(hint)
         selected = self.operation_choices.currentData()
-        self.operation_frames = {role: preview_frame(files[operation_file(role)]) for role in OPERATIONS
-                                 if style and style.name in GROKBOT_CURSORS and operation_file(role) in files}
         with QSignalBlocker(self.operation_choices):
             self.operation_choices.clear()
             for role in self.operation_frames:
@@ -248,7 +280,7 @@ class CursorStylePanel(QWidget):
         self.preview_scale = (pixels,ratio)
         frames = self.preview_frames.copy()
         role = self.operation_choices.currentData()
-        if role:
+        if role in self.operation_frames:
             frames.append(self.operation_frames[role])
         for index, frame in enumerate(frames):
             image, hot = frame_image(frame,pixels)

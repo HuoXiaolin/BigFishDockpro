@@ -9,7 +9,7 @@ from resource_status import connection_labels,metric_ink,metric_number
 from resource_traffic import amount
 from resource_labels import readout_label
 from resource_rate_text import draw_network_pair,network_fields,network_rows
-from resource_quota import capsule_reading, ring_ink
+from resource_quota import capsule_reading, quota_display_rows, ring_ink
 from resource_options import COMPACT_GAP as GAP
 from resource_options import COMPACT_CLOCK_FORMATS,COMPACT_ROUTINES,INFO_REMINDERS,RESOURCE_READINGS,RUNNER_SLOT,SENSOR_UNITS,almanac_categories,compact_text_height,compact_tile_height,component_location
 from capsule_order import clock_turn, has_component_order
@@ -391,7 +391,7 @@ def compact_values(window):
             label=readout_label(cfg,key)
             v=data.get(key);values.append(('traffic',label,amount(sum(v)) if v is not None else '—',''))
     if bridge and cfg['resource_ai'] and cfg['resource_compact_ai'] and component_location(cfg,'ai')=='capsule':
-        for row in bridge.providers:
+        for row in quota_display_rows(bridge, cfg):
             reading=capsule_reading(row)
             value=(reading.amount or f'{reading.remaining:.0f}%') if reading else '—'
             values.append(('ai',row['name'],value,dict(provider=row,reading=reading)))

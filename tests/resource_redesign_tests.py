@@ -64,6 +64,33 @@ def aggregation(checks):
     checks.append('AI heatmap: 26 Monday-aligned week columns, full daily aggregates, provider filtering, distinct zero, unknown and unpriced dates, and no future cells.')
 
 
+def codex_account_usage(stats, app, checks):
+    from resource_statistics import codex_percentages
+    from resource_quota import used_percent
+    assert codex_percentages(19) == ('19%', '81%')
+    assert codex_percentages(0) == ('0%', '100%')
+    assert codex_percentages(100) == ('100%', '0%')
+    assert codex_percentages(8.5) == ('8.5%', '91.5%')
+    for value in (None, float('nan'), True, -1, 101):
+        assert codex_percentages(used_percent({'percent': value})) == ('—', '—')
+    assert not stats.official.isHidden()
+    with patch('resource_statistics.QDesktopServices.openUrl') as opened:
+        for period, tokens in [('today', 5000), ('week', 140000), ('all', 5175000)]:
+            stats.set_period(period)
+            app.processEvents()
+            assert stats.data['total']['tokens'] == tokens
+            assert '已用 39%，剩余 61%' in stats.quotas.accessibleName()
+            assert '本机' in stats.note.text()
+        opened.assert_not_called()
+        stats.official.click()
+        assert opened.call_count == 1
+        assert opened.call_args.args[0].toString() == 'https://chatgpt.com/codex/settings/usage'
+    stats.provider.setCurrentIndex(stats.provider.findData('Claude'))
+    assert stats.official.isHidden() and 'Codex' not in stats.quotas.accessibleName()
+    stats.provider.setCurrentIndex(stats.provider.findData('Codex'))
+    checks.append('Codex 同账号额度周期独立于本机时间筛选，保留未知值，官方链接仅响应点击和对应工具。')
+
+
 def ai_popup_theme(service, app, output, checks):
     from PyQt5.QtGui import QPalette
     from dock_extras import DockQuickSettings
@@ -312,11 +339,15 @@ def ai_tray_modes(service, app, output, checks):
     assert tray.readings[0].remaining == 85
     with patch.object(service.runtime.dock,'preview',False):
         bridge.accept(dict(type='ai',providers=[]))
-        assert not tray.tray.isVisible() and cfg['resource_ai_tray']
+        assert tray.tray.isVisible() and not tray.readings and 'Codex' in tray.tray.toolTip()
         bridge.accept(dict(type='ai',providers=[dict(codex,quotas=[dict(hour,percent=100)])]))
         assert tray.tray.isVisible() and tray.readings[0].remaining==0
         bridge.accept(dict(type='ai',providers=[]))
-        assert not tray.tray.isVisible() and cfg['resource_ai_tray']
+        assert tray.tray.isVisible() and not tray.readings and not tray.tray.icon().isNull()
+        bridge.accept(dict(type='ai',providers=[dict(codex,quotas=[],status='读取失败')]))
+        assert '读取失败' in tray.tray.toolTip()
+        bridge.accept(dict(type='ai_quota',provider=dict(codex,usageAvailable=False)))
+        assert tray.tray.isVisible() and tray.readings[0].remaining==85 and bridge.ball_quota
         bridge.accept(dict(type='ai',providers=rows))
         assert tray.tray.isVisible()
         tray.tray.hide()
@@ -395,6 +426,7 @@ def run(api,runtime,app,output,checks):
             stats.set_period(period);app.processEvents();assert stats.data['available']
         assert bridge.history_requested
         stats.provider.setCurrentIndex(stats.provider.findData('Codex'));assert stats.data['total']['tokens']==5175000
+        codex_account_usage(stats,app,checks)
         for metric in ('tokens','records','cost'):stats.set_metric(metric);app.processEvents()
         painted.clear()
         with patch.object(resource_statistics,'text',record_text):

@@ -195,6 +195,18 @@ def daily_text(daily):
     return text
 
 
+def quota_display_rows(bridge, cfg):
+    """Keep the configured Codex entry reachable even before the first valid reply."""
+    rows = bridge.providers if bridge else []
+    if ('Codex' not in cfg.get('resource_ai_providers', ()) or
+            any(row['id'] == 'Codex' for row in rows)):
+        return rows
+    state = getattr(bridge, 'ai_status', '') or '正在读取…'
+    if state.startswith('更新于'):
+        state = '未收到 Codex 读数，请刷新'
+    return [*rows, dict(id='Codex', name='Codex', status=state, quotas=[], usageAvailable=False)]
+
+
 def quota_reading(row, metric):
     name = ' '.join(filter(None, (row['name'], provider_plan_name(row))))
     key,window=tray_metric_key(metric),quota_window(metric)

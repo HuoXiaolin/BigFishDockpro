@@ -2,11 +2,13 @@
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from weakref import proxy
 
 from PyQt5.QtCore import QRectF, QSize, Qt
-from PyQt5.QtGui import QColor, QFont, QImageReader, QPainter, QPainterPath, QPixmap
+from PyQt5.QtGui import QColor, QFont, QImage, QImageReader, QPainter, QPainterPath, QPixmap
 from PyQt5.QtWidgets import QStyle, QWidget
 
+from background_worker import ReadJob
 from calendar_almanac import ASSETS
 from appearance_presets import MATERIALS
 from dock_icon_shape import circular_icon
@@ -16,13 +18,21 @@ from liquid_glass import dock_theme_colors, material_blur
 from ui_style import widget_px
 
 
+def _read_wallpaper(path, extent):
+    reader = QImageReader(str(path))
+    size = reader.size()
+    if size.isValid() and max(size.width(), size.height()) > extent:
+        reader.setScaledSize(size.scaled(extent, extent, Qt.KeepAspectRatio))
+    return reader.read()
+
+
 class DockPreview(QWidget):
     keys=('theme','dock_material','theme_color','dock_highlight','transparency','blur_px','glass',
           'clear_background','icon_size','dock_icon_shape','position','bump_level','magnify','motion_enabled')
 
     def __init__(self, dialog):
         super().__init__()
-        self.dialog=dialog
+        self.dialog=proxy(dialog)
         self.dock=dialog.tray.dock
         self.setObjectName('SettingsPreview')
         self.setAccessibleName('Dock 外观实时预览')
@@ -43,8 +53,22 @@ class DockPreview(QWidget):
         self._round_icons=None
         self.source=windows/'Web/Wallpaper/Windows/img0.jpg'
         if not self.source.is_file():self.source=ASSETS/'pictures'/'summer-5.jpg'
+        # Decode once while the rest of the page is being built. QPixmap and
+        # all widget updates stay on the GUI thread, even during a resize.
+        self._wallpaper = QImage()
+        extent = min(1600, max(960, round(dialog.width() * dialog.devicePixelRatioF())))
+        self._reader = ReadJob(_read_wallpaper, self.source, extent)
+        self._reader.finished.connect(self._wallpaper_ready)
+        self._reader.start()
         for key in self.keys:
             dialog.change_signal(dialog.fields[key]).connect(self.update)
+
+    def _wallpaper_ready(self):
+        if not self._reader.error:
+            self._wallpaper = self._reader.value
+        self._reader = None
+        self._scene_key = None
+        self.update()
 
     def sizeHint(self):
         return QSize(widget_px(self,420),widget_px(self,138))
@@ -63,16 +87,17 @@ class DockPreview(QWidget):
         physical=self.size()*dpr
         key=(physical.width(),physical.height(),dpr)
         if key!=self._scene_key:
-            reader=QImageReader(str(self.source))
-            original=reader.size()
-            if original.isValid():
-                reader.setScaledSize(original.scaled(physical,Qt.KeepAspectRatioByExpanding))
-            source=QPixmap.fromImage(reader.read())
-            if source.isNull():
-                source=QPixmap(physical);source.fill(QColor('#7ca7bc'))
-            x=max(0,(source.width()-physical.width())//2)
-            y=max(0,(source.height()-physical.height())//2)
-            self._scene=source.copy(x,y,physical.width(),physical.height())
+            source = self._wallpaper
+            if source.isNull() or physical.isEmpty():
+                self._scene = QPixmap(physical)
+                self._scene.fill(QColor('#7ca7bc'))
+            else:
+                # Only resize the visible strip of the wallpaper.
+                crop = physical.scaled(source.size(), Qt.KeepAspectRatio)
+                x = (source.width() - crop.width()) // 2
+                y = (source.height() - crop.height()) // 2
+                strip = source.copy(x, y, crop.width(), crop.height())
+                self._scene = QPixmap.fromImage(strip.scaled(physical, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
             self._scene.setDevicePixelRatio(dpr)
             self._scene_key=key;self._blur_key=None
         if blur!=self._blur_key:

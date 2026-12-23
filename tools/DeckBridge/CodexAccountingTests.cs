@@ -102,6 +102,26 @@ static class CodexAccountingTests
                 "earliest local-day quota across files, with a separate latest reading");
             Check(!reader.Read(ProviderId.Codex, root, at.AddDays(1), at.LocalDateTime.Date).Details.ContainsKey("quotaDayStart"),
                 "cached quota baseline expires at local midnight");
+            File.AppendAllText(file, Line(12, "event_msg", new { type = "token_count", rate_limits = new { limit_id = "codex" } }));
+            Check(Read(reader).Quotas.Single().UsedPercent == 52, "empty quota event preserves last valid snapshot");
+            File.AppendAllText(file, Line(14, "event_msg", new { type = "rate_limits", rate_limits = new {
+                limit_id = "codex", primary = new { used_percent = 0, window_minutes = 300 }
+            } }));
+            Check(Read(reader).Quotas.Single().UsedPercent == 0, "quota without a token counter accepts a real zero");
+            File.AppendAllText(file, Quota(15, 111));
+            Check(Read(reader).Quotas.Single().UsedPercent == 0, "invalid percentage does not wipe a valid zero");
+
+            using (var writer = new StreamWriter(file))
+            {
+                writer.Write(Context(0, "large"));
+                for (int j = 0; j < 4100; j++) writer.Write(Record(1, $"r{j}", u));
+            }
+            reader = new LogReader();
+            Check(Read(reader).Entries.Count == 4100, "large response index");
+            File.AppendAllText(file, Record(2, "r0", u) + Record(3, "r4099", u) + Record(4, "extra", u));
+            s = Read(reader);
+            Check(s.Entries.Count == 4101 && s.Entries.Count(e => e.Time == at.AddSeconds(1)) == 4100,
+                "rebuilding a released response index preserves call identity and time");
             CheckPricing(root, at);
         }
         finally { Directory.Delete(root, recursive: true); }

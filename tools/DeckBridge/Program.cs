@@ -224,6 +224,8 @@ internal static partial class Program
         Busy = true; NextAi = DateTimeOffset.UtcNow.AddSeconds(60);
         var enabled = Providers.ToArray(); var key = ProviderKey;
         var since = UsageSince;
+        DashboardColumn? accountOnly = null;
+        (ResetCreditReading? Credits, string Plan, DateTimeOffset? PeriodEnd, string AccountKey) codexAccount = (null, "", null, "");
         Reading?.Dispose(); Reading = new CancellationTokenSource(TimeSpan.FromSeconds(90)); var cancellation = Reading.Token;
         try
         {
@@ -233,25 +235,43 @@ internal static partial class Program
             var reader = Usage;
             var snapshots = await Task.Run(() => reader.RefreshAsync(Settings, cancellation, since), cancellation);
             if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
-            Prices ??= new Pricing(Data);
             var columns = DashboardUsage.Columns(Settings, snapshots);
-            (ResetCreditReading? Credits, string Plan, DateTimeOffset? PeriodEnd, string AccountKey) codexAccount = (null, "", null, "");
             if (columns.FirstOrDefault(c => c.Entry.Id == ProviderId.Codex) is { } codex)
-                codexAccount = await CodexResetCredits.ReadAsync(cancellation, !codex.Quota.LiveQuota || string.IsNullOrWhiteSpace(codex.Quota.Plan));
+            {
+                codexAccount = await CodexResetCredits.ReadAsync(cancellation, codex.Quota);
+                if (codex.Quota.Quotas.Count != 0)
+                {
+                    // Allow the account reading to survive an oversized local cost projection.
+                    var quota = codex.Quota.Copy();
+                    quota.Entries = [];
+                    accountOnly = new(codex.Entry, quota, new(ProviderId.Codex) { UsageComplete = false, UsageNote = "本机会话统计暂不可用" });
+                }
+            }
             if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
+            Prices ??= new Pricing(Data);
             Emit(new { type = "ai", at = DateTimeOffset.Now, providers = columns.Select(c => Provider(c, DateTime.Today, codexAccount.Credits, codexAccount.Plan, codexAccount.PeriodEnd, codexAccount.AccountKey)).ToArray() });
             // Publish cached costs immediately. Summarize has also identified
             // the models whose first-party endpoints need a price check.
             if (AutoPrices) _ = UpdatePrices(false);
         }
         catch (OperationCanceledException) { }
-        catch (OutOfMemoryException)
+        catch (Exception ex)
         {
-            Reading?.Cancel(); Usage?.Dispose(); Usage = null; ReleasePrices();
-            NextAi = DateTimeOffset.UtcNow.AddMinutes(5);
-            Emit(new { type = "ai_error", message = "已达到 50 MB 内存预算，保留上次统计，稍后重试" });
+            if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
+            if (ex is OutOfMemoryException)
+            {
+                Reading?.Cancel(); Usage?.Dispose(); Usage = null; ReleasePrices();
+                NextAi = DateTimeOffset.UtcNow.AddMinutes(5);
+            }
+            if (accountOnly != null)
+            {
+                var account = Provider(accountOnly, DateTime.Today, codexAccount.Credits, codexAccount.Plan,
+                    codexAccount.PeriodEnd, codexAccount.AccountKey);
+                Emit(new { type = "ai_quota", at = DateTimeOffset.Now, provider = account });
+            }
+            else Emit(new { type = "ai_error", message = ex is OutOfMemoryException
+                ? "用量统计超过内存预算，保留上次读数，稍后重试" : "额度读取失败，稍后自动重试" });
         }
-        catch (Exception) { if (AiEnabled) Emit(new { type = "ai_error", message = "额度读取失败，稍后自动重试" }); }
         finally { Busy = false; }
     }
 

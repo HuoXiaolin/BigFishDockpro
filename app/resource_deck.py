@@ -256,9 +256,19 @@ class DeckBridge(QObject):
                 from desktop_spectrum import BANDS
                 window.set_levels([max(0.,min(1.,float(n))) for n in data.get('levels',[])[:BANDS]])
             return
-        if kind=='ai' and (cfg['resource_ai'] or cfg['resource_ai_tray']):
+        if kind in ('ai', 'ai_quota') and (cfg['resource_ai'] or cfg['resource_ai_tray']):
             if self.idling:return
-            self.local_providers=data.get('providers',[])[:7];self.ai_status='更新于 '+str(data.get('at',''))[11:19]
+            if kind == 'ai_quota':
+                # Only the Codex account succeeded. Never zero out the other providers,
+                # or reuse local statistics from a possibly different account.
+                row = data.get('provider') or {}
+                if row.get('id') != 'Codex' or 'Codex' not in cfg['resource_ai_providers']:
+                    return
+                others = [dict(r, stale=True) for r in self.local_providers if r['id'] != 'Codex']
+                self.local_providers = [row, *others][:7]
+            else:
+                self.local_providers = data.get('providers', [])[:7]
+            self.ai_status='更新于 '+str(data.get('at',''))[11:19]
             self.quota_history.observe(self.local_providers)
             self.provider_rows_changed();return
         elif kind=='memory_error':

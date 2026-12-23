@@ -88,6 +88,82 @@ def check_wheel(main, runtime, checks):
     checks.append('Settings wheel scrolls the real page over combo, slider, numeric editor and step buttons with and without focus. Popup list scrolls without selecting; click, numeric entry and slider clicks still edit; auxiliary dialog verified.')
 
 
+def check_page_reuse(main, runtime, checks):
+    from PyQt5 import sip
+    from PyQt5.QtCore import QCoreApplication
+    from grok_face_model import GROK_ROLE
+    from settings_catalog import APPEARANCE, COLLECTION, INTERACTION
+    from resource_settings import ResourceOptions
+
+    def settle():
+        QApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    # Navigate away, modify a draft via another page, then revisit and evict.
+    icon = main.fields['icon_size']
+    value = icon.minimum() + 1
+    main.tabs.setCurrentIndex(COLLECTION)
+    settle()
+    card = main.fields['card_snap_distance']
+    card.setValue(card.maximum())
+    role = main.fields['panel_face_role']
+    grok, mood, caption = role.grok_controls
+    assert all(widget.window() is main for widget in (grok, mood, caption))
+    role.setCurrentIndex(role.findData(''))
+    settle()
+    assert grok.isHidden() and mood.isVisible() and caption.isVisible()
+    role.setCurrentIndex(role.findData(GROK_ROLE))
+    settle()
+    assert grok.isVisible() and mood.isHidden() and caption.isHidden()
+    main.set_draft_values({'icon_size': value})
+    main.tabs.setCurrentIndex(APPEARANCE)
+    settle()
+    assert main.fields['icon_size'] is icon and icon.value() == value
+    main.tabs.setCurrentIndex(COLLECTION)
+    settle()
+    assert main.fields['card_snap_distance'] is card and card.value() == card.maximum()
+    assert role.currentData() == GROK_ROLE and grok.isVisible() and mood.isHidden()
+    main.tabs.setCurrentIndex(INTERACTION)
+    settle()
+    assert sip.isdeleted(icon)
+    main.tabs.setCurrentIndex(APPEARANCE)
+    settle()
+    assert main.fields['icon_size'].value() == value and sip.isdeleted(card)
+    with main.suspend_page():
+        settle()
+        assert not main._mounted and not main._previous_page
+    settle()
+    assert main.fields['icon_size'].value() == value
+
+    options = ResourceOptions(runtime.resources, initial_page=1)
+    try:
+        options.show()
+        settle()
+        assert options.loaded == {1} and not options.drafts and options.tabs.widget(0).layout() is None
+        field = options.fields['resource_taskbar']
+        metric = next(iter(options.task_fields.values()))
+        saved = not metric.isChecked()
+        metric.setChecked(saved)
+        options.tabs.setCurrentIndex(2)
+        settle()
+        assert 'resource_taskbar' not in options.fields and not options.task_fields
+        options.tabs.setCurrentIndex(1)
+        settle()
+        assert options.fields['resource_taskbar'] is field
+        assert metric in options.task_fields.values() and metric.isChecked() == saved
+        options.tabs.setCurrentIndex(2)
+        options.tabs.setCurrentIndex(0)
+        settle()
+        assert sip.isdeleted(field)
+        options.tabs.setCurrentIndex(1)
+        assert next(iter(options.task_fields.values())).isChecked() == saved
+    finally:
+        options.reject()
+        options.deleteLater()
+        settle()
+    checks.append('Main and capsule settings reuse one recent form, restore drafts after eviction and release suspended controls. Direct links build only the requested capsule page.')
+
+
 def check_theme(api, runtime, main, checks):
     from appearance_presets import PANEL_PRESETS, PRESET_IDS, DOCK_PRESETS
     from appearance_profiles import selected_mode, snapshot
@@ -180,6 +256,7 @@ def run(api,runtime,root,app,output,checks):
         main.reveal()
         app.processEvents()
         check_wheel(main,runtime,checks)
+        check_page_reuse(main,runtime,checks)
         main.reject()
         check_theme(api,runtime,main,checks)
     finally:

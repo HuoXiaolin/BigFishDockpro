@@ -53,7 +53,8 @@ class ClickThroughPolicy(QObject):
         self.pointer_timer=QTimer(self)
         self.pointer_timer.setInterval(24)
         self.pointer_timer.timeout.connect(self.update_pointer)
-        self.app.installEventFilter(self)
+        from ui_events import observe
+        observe(self.app, self, (QEvent.Show, QEvent.Hide, QEvent.Enter, QEvent.WindowStateChange))
 
     def sync_timer(self):
         if self.watched:
@@ -166,7 +167,8 @@ class ClickThroughPolicy(QObject):
         self.closed = True
         self.pointer_timer.stop()
         self.watched.clear()
-        self.app.removeEventFilter(self)
+        from ui_events import unobserve
+        unobserve(self.app, self)
 
 
 def component_actions(menu,runtime,key):

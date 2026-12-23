@@ -56,3 +56,18 @@ class BackgroundWorker(QObject):
     def _release(self):
         _active.discard(self)
         if self._delete_requested:super().deleteLater()
+
+
+class ReadJob(BackgroundWorker):
+    """Run a plain read away from Qt. Consume its result in a bound GUI slot."""
+    def __init__(self, read, *args):
+        super().__init__()
+        self.read, self.args = read, args
+        self.value = None
+        self.error = None
+
+    def run(self):
+        try:
+            self.value = self.read(*self.args)
+        except Exception as error:
+            self.error = str(error) or type(error).__name__

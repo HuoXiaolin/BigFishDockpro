@@ -63,8 +63,25 @@ internal static class CodexResetCredits
         return end > DateTimeOffset.UtcNow ? end : null;
     }
 
-    internal static async Task<(ResetCreditReading Credits, string Plan, DateTimeOffset? PeriodEnd, string AccountKey)> ReadAsync(CancellationToken cancellation, bool readPlan)
+    // A failed local history scan can prevent the primary reader from ever reaching
+    // the account endpoint. Reuse the existing /usage reply, without another request.
+    internal static void RecoverQuota(ProviderSnapshot quota, JsonElement usage, DateTimeOffset now)
     {
+        if (quota.Id != ProviderId.Codex || quota.LiveQuota) return;
+        var windows = QuotaParser.Codex(usage, now, true);
+        if (windows.Count == 0) return;
+        quota.Quotas = windows;
+        quota.LiveQuota = true;
+        quota.IsStale = false;
+        quota.QuotaTime = now;
+        quota.Plan = usage.Get("plan_type").Text();
+        quota.PlanSource = quota.Source = "Codex 账户";
+        quota.Status = quota.StatusLabel = "已连接";
+    }
+
+    internal static async Task<(ResetCreditReading Credits, string Plan, DateTimeOffset? PeriodEnd, string AccountKey)> ReadAsync(CancellationToken cancellation, ProviderSnapshot quota)
+    {
+        bool readPlan = !quota.LiveQuota || string.IsNullOrWhiteSpace(quota.Plan);
         ResetCreditReading? credits = null;
         var plan = "";
         var accountKey = "";
@@ -126,6 +143,7 @@ internal static class CodexResetCredits
                 if (endpoint == "usage")
                 {
                     if (readPlan) plan = doc.RootElement.Get("plan_type").Text();
+                    RecoverQuota(quota, doc.RootElement, DateTimeOffset.Now);
                     periodEnd = PeriodEnd(doc.RootElement) ?? periodEnd;
                     if (account.Length != 0) cachedPeriod = periodEnd;
                 }
@@ -140,6 +158,19 @@ internal static class CodexResetCredits
 
     internal static void SelfTest()
     {
+        var now = DateTimeOffset.UtcNow;
+        using var usage = JsonDocument.Parse("""{"plan_type":"prolite","rate_limit":{"primary_window":{"used_percent":19,"limit_window_seconds":604800,"reset_after_seconds":3600},"secondary_window":{"used_percent":0,"limit_window_seconds":18000}}}""");
+        var quota = new ProviderSnapshot(ProviderId.Codex) { StatusLabel = "读取失败", UsageAvailable = false, IsStale = true };
+        using var noWindows = JsonDocument.Parse("""{"plan_type":"prolite","rate_limit":{"primary_window":null}}""");
+        RecoverQuota(quota, noWindows.RootElement, now);
+        if (quota.LiveQuota || quota.Quotas.Count > 0) throw new Exception("missing quota is not zero");
+        RecoverQuota(quota, usage.RootElement, now);
+        if (!quota.LiveQuota || quota.IsStale || quota.UsageAvailable || quota.QuotaTime != now ||
+            quota.Plan != "prolite" || quota.Quotas.Count != 2 || quota.Quotas[0].Remaining != 81 ||
+            quota.Quotas[0].ResetAt != now.AddHours(1) || quota.Quotas[1].Remaining != 100)
+            throw new Exception("account windows must survive unavailable local statistics");
+        RecoverQuota(quota, usage.RootElement, now.AddMinutes(1));
+        if (quota.QuotaTime != now) throw new Exception("never replace a live quota with a secondary read");
         var expected = DateTimeOffset.UtcNow.AddYears(1);
         using var subscription = JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, object> {
             ["https://api.openai.com/auth"] = new { chatgpt_account_id = "sample", chatgpt_subscription_active_until = expected },

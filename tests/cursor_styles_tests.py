@@ -356,7 +356,9 @@ pin="pin.cur"
             try:
                 main.focus_setting('@cursors')
                 assert main.tabs.currentIndex() == CURSORS
+                from desktop_panel_tests import wait_for
                 page = main.findChild(CursorStylePanel)
+                wait_for(app, lambda: page._preview_job is None, seconds=8)
                 assert page.current.text().endswith('Windows 当前方案')
                 assert page.choices.count() == len(choices)
                 assert [page.choices.itemText(index) for index in range(len(choices))] == [
@@ -389,6 +391,7 @@ pin="pin.cur"
                 assert page.size_field.value()==150 and system.size_writes[-1]==39
                 page.size_field.setValue(100)
                 page.choices.setCurrentIndex(1)
+                wait_for(app, lambda: page._preview_job is None, seconds=8)
                 page.apply_button.click()
                 assert page.current.text().endswith(ice.title)
                 page.restore_button.click()
@@ -424,6 +427,7 @@ pin="pin.cur"
                 black = next((style for style in choices if style.name==GROKBOT_CURSORS[0]), None)
                 if black:
                     page.choices.setCurrentText(black.title)
+                    wait_for(app, lambda: page._preview_job is None, seconds=8)
                     assert page.choices.currentData()==black
                     for icon in page.previews[0]:
                         pix = icon.pixmap()

@@ -241,7 +241,8 @@ def attach(widget, cfg):
         app = QApplication.instance()
         if not hasattr(app, '_glass_router'):
             app._glass_router = _Router(app)
-            app.installEventFilter(app._glass_router)
+            from ui_events import observe
+            observe(app, app._glass_router, _POINTER_EVENTS)
         state = widget._glass_feedback = GlassFeedback(widget, cfg)
     state.cfg = cfg
     return state

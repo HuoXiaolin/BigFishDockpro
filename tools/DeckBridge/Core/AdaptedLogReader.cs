@@ -29,6 +29,10 @@ public sealed class LogReader
     // A line longer than this (a huge tool result) is skipped and counted as unreadable instead of growing the buffer without end.
     public const int DefaultMaxLine = 256 << 10;
     private readonly int _maxLine;
+    // Throttle only an oversized local scan. The independent account request
+    // continues every refresh and must never write live credentials into this cache.
+    private sealed record ScanPause(DateTimeOffset Until, DateTime? Start, string[] Roots, DateTimeOffset? At, JsonElement LocalQuota);
+    private ScanPause? _codexPause;
 
     public LogReader(int maxLine = DefaultMaxLine) => _maxLine = Math.Max(1024, maxLine);
 
@@ -36,6 +40,55 @@ public sealed class LogReader
 
     // roots are data folders of the same tool; place names where they are, for the note shown with the statistics.
     public ProviderSnapshot Read(ProviderId id, IReadOnlyList<string> roots, DateTimeOffset now, DateTime? startDate = null, string? place = null)
+    {
+        // The account request is made after local accounting. A partial log read
+        // must neither cancel that request nor publish a misleading local total.
+        if (id == ProviderId.Codex && _codexPause is { } pause)
+        {
+            if (now < pause.Until && startDate == pause.Start && roots.SequenceEqual(pause.Roots, StringComparer.OrdinalIgnoreCase))
+                return QuotaOnly(pause.LocalQuota, pause.At, true);
+            _codexPause = null;
+        }
+        try { return ReadSessions(id, roots, now, startDate, place); }
+        catch (Exception ex) when (id == ProviderId.Codex &&
+            ex is OutOfMemoryException or IOException or UnauthorizedAccessException or JsonException or FormatException or OverflowException or ArgumentException or InvalidOperationException)
+        {
+            _merged.Remove(id);
+            DateTimeOffset? at = null;
+            JsonElement latest = default;
+            if (_caches.Remove(id, out var failed))
+            {
+                foreach (var item in failed.Values)
+                    if (item.QuotaTime is { } time && time <= now && (at == null || time > at))
+                    { at = time; latest = item.Quota; }
+                failed.Clear();
+            }
+            bool oversized = ex is OutOfMemoryException;
+            if (oversized) _codexPause = new(now.AddMinutes(5), startDate, [.. roots], at, latest);
+            return QuotaOnly(latest, at, oversized);
+        }
+    }
+
+    static ProviderSnapshot QuotaOnly(JsonElement latest, DateTimeOffset? at, bool oversized)
+    {
+        var result = new ProviderSnapshot(ProviderId.Codex)
+        {
+            UsageComplete = false, QuotaTime = at,
+            UsageNote = oversized ? "本机会话超过内存预算" : "本机会话读取失败"
+        };
+        if (at.HasValue) ApplyLocalQuota(result, latest, at.Value);
+        return result;
+    }
+
+    static void ApplyLocalQuota(ProviderSnapshot result, JsonElement latest, DateTimeOffset at)
+    {
+        result.Quotas = QuotaParser.Codex(latest, at, false);
+        result.Plan = latest.Get("plan_type").Text();
+        result.Source = Loc.T("本地配额快照", "Local quota snapshot");
+        result.Status = Loc.T("本地记录", "Local records");
+    }
+
+    private ProviderSnapshot ReadSessions(ProviderId id, IReadOnlyList<string> roots, DateTimeOffset now, DateTime? startDate, string? place)
     {
         var result = new ProviderSnapshot(id);
         var cutoff = new DateTimeOffset(startDate?.Date ?? now.LocalDateTime.Date.AddDays(-29));
@@ -88,7 +141,29 @@ public sealed class LogReader
             }
         }
         foreach (var gone in cache.Keys.Where(file => !visited.Contains(file)).ToList()) { cache.Remove(gone); changed = true; }
-        if (changed)
+        if (changed && id == ProviderId.Codex)
+        {
+            // Sort only references to the cached entries. A second full dictionary
+            // can exhaust the 16 MiB heap during a large history refresh.
+            var ordered = new List<TokenEntry>(cache.Values.Sum(file => file.Entries.Count));
+            foreach (var cached in cache.Values)
+                foreach (var entry in cached.Entries)
+                    if (entry.Time >= cutoff && entry.Time <= now && entry.Total > 0) ordered.Add(entry);
+            ordered.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+            int unique = 0;
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                var entry = ordered[i];
+                if (unique == 0 || ordered[unique - 1].Key != entry.Key) ordered[unique++] = entry;
+                else if (entry.Total > ordered[unique - 1].Total ||
+                         entry.Total == ordered[unique - 1].Total && ordered[unique - 1].Model == "unknown")
+                    ordered[unique - 1] = entry;
+            }
+            ordered.RemoveRange(unique, ordered.Count - unique);
+            ordered.Sort((a, b) => a.Time.CompareTo(b.Time));
+            _merged[id] = merged = (cutoff, ordered);
+        }
+        else if (changed)
         {
             // Pre-size once: repeated dictionary growth temporarily keeps both
             // bucket arrays, which can exhaust the helper's fixed heap budget.
@@ -104,19 +179,13 @@ public sealed class LogReader
             ordered.Sort((a, b) => a.Time.CompareTo(b.Time));
             _merged[id] = merged = (cutoff, ordered);
         }
-        result.Entries = merged.Entries;
+        result.Entries = merged.Entries!;
         var where = place ?? Loc.T("本机", "This PC");
         result.UsageNote = result.UsageAvailable ? Loc.T($"{where} {cutoff.LocalDateTime:yyyy-MM-dd} 起 · {count} 个记录文件", $"{where} since {cutoff.LocalDateTime:yyyy-MM-dd} · " + Loc.Count(count, "record file", "record files"))
             : Loc.T("未找到本机会话记录。", "No local session records were found.");
         result.UsageComplete = errors == 0;
         if (errors > 0) result.UsageNote += Loc.T($" · {errors} 处记录未能读取", " · " + Loc.Count(errors, "record", "records") + " could not be read");
-        if (latestQuota.ValueKind == JsonValueKind.Object)
-        {
-            result.Quotas = QuotaParser.Codex(latestQuota, result.QuotaTime ?? now, false);
-            result.Plan = latestQuota.Get("plan_type").Text();
-            result.Source = Loc.T("本地配额快照", "Local quota snapshot");
-            result.Status = Loc.T("本地记录", "Local records");
-        }
+        if (result.QuotaTime is { } latestAt) ApplyLocalQuota(result, latestQuota, latestAt);
         if (firstToday?.DayStartTime is { } firstAt)
         {
             var metrics = QuotaParser.Codex(firstToday.DayStartQuota, firstAt, false);
@@ -133,6 +202,7 @@ public sealed class LogReader
     {
         using var stream = SharedFile.Open(file);
         stream.Seek(item.Offset, SeekOrigin.Begin);
+        item.Codex?.IndexResponses();
         var lines = new AccountingJsonLines(stream, Math.Min(_maxLine, 256 * 1024));
         while (lines.Next(out var json, out var invalid))
         {
@@ -140,11 +210,12 @@ public sealed class LogReader
             else if (json is not null) ParseLine(json, id, item, today);
             item.Offset = lines.Position;
         }
+        item.Codex?.ReleaseIndex();
         item.Length = info.Length; item.Modified = info.LastWriteTimeUtc;
     }
 
     // ParseLine reads only lines with one of these keys.
-    private static readonly byte[][] UsageKeys = ["\"token_count\""u8.ToArray(), "\"turn_context\""u8.ToArray(), "\"usage\""u8.ToArray(),
+    private static readonly byte[][] UsageKeys = ["\"rate_limits\""u8.ToArray(), "\"token_count\""u8.ToArray(), "\"turn_context\""u8.ToArray(), "\"usage\""u8.ToArray(),
         "\"thread_settings_applied\""u8.ToArray(), "\"session_meta\""u8.ToArray(), "\"task_started\""u8.ToArray()];
     private static readonly int KeyTail = UsageKeys.Max(key => key.Length) - 1;
     private static bool HasUsageKey(ReadOnlySpan<byte> span)
@@ -210,12 +281,15 @@ public sealed class LogReader
             {
                 var payload = obj.Get("payload");
                 var limits = payload.Get("rate_limits");
-                if (time is { } observed && limits.ValueKind == JsonValueKind.Object && (limits.Get("limit_id").Text() is "" or "codex"))
+                // Account-only events can have no token counters. A later empty
+                // window must not erase a valid percentage (including real 0%).
+                if (time is { } observed && limits.ValueKind == JsonValueKind.Object && (limits.Get("limit_id").Text() is "" or "codex") &&
+                    (limits.Get("primary").Get("used_percent").Number() is >= 0 and <= 100 ||
+                     limits.Get("secondary").Get("used_percent").Number() is >= 0 and <= 100))
                 {
                     if (item.QuotaTime is null || observed >= item.QuotaTime)
                     { item.Quota = limits.Clone(); item.QuotaTime = observed; }
-                    if (observed.LocalDateTime.Date == today && (item.DayStartTime is null || observed < item.DayStartTime) &&
-                        (limits.Get("primary").Get("used_percent").Number() is not null || limits.Get("secondary").Get("used_percent").Number() is not null))
+                    if (observed.LocalDateTime.Date == today && (item.DayStartTime is null || observed < item.DayStartTime))
                     { item.DayStartQuota = item.QuotaTime == observed ? item.Quota : limits.Clone(); item.DayStartTime = observed; }
                 }
                 item.Codex ??= new CodexAccounting(item.Entries);
@@ -237,6 +311,8 @@ public sealed class LogReader
             }
         }
         catch (JsonException) { item.Errors++; }
+        catch (Exception ex) when (id == ProviderId.Codex && ex is InvalidOperationException or FormatException or OverflowException)
+        { item.Errors++; }
     }
 }
 
@@ -249,7 +325,7 @@ public static class QuotaParser
         foreach (var field in online ? new[] { "primary_window", "secondary_window" } : new[] { "primary", "secondary" })
         {
             var window = limits.Get(field);
-            if (window.Get("used_percent").Number() is not { } used) continue;
+            if (window.Get("used_percent").Number() is not { } used || used is not (>= 0 and <= 100)) continue;
             int? minutes = online ? (window.Get("limit_window_seconds").Number() is { } seconds ? (int)(seconds / 60) : null) :
                 (window.Get("window_minutes").Number() is { } mins ? (int)mins : null);
             var reset = window.Get(online ? "reset_at" : "resets_at").Date();

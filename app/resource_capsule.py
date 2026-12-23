@@ -223,12 +223,12 @@ class ResourceCapsule(QObject):
         scope = main.suspend_page() if main is not None and main.isVisible() else nullcontext()
         with scope:
             previous = self.options_dialog
-            options = self.options_dialog = ResourceOptions(self)
+            options = self.options_dialog = ResourceOptions(self, initial_page=page)
             def inspect_sensors(index):
                 self.sync_sensors(self.needs())
             options.tabs.currentChanged.connect(inspect_sensors)
             try:
-                if type(page) is int and 0<=page<options.tabs.count():options.tabs.setCurrentIndex(page)
+                if options.tabs.currentIndex() != 0:inspect_sensors(options.tabs.currentIndex())
                 exec_dialog(options)
             finally:
                 self.options_dialog = previous

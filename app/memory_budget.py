@@ -54,7 +54,9 @@ class MemoryBudget:
         """Drop hidden renderers before allocating a settings window."""
         if self.runtime.closed:
             return
-        if not self.reclaim():self.release_hidden()
+        # Keep live icons, wallpaper and Qt paint caches hot while a dialog
+        # opens. The regular idle check handles cache and heap trimming.
+        if not self.reclaim(trim_caches=False):self.release_hidden()
 
     def release_hidden(self):
         runtime = self.runtime

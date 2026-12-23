@@ -127,7 +127,7 @@ class ResponsiveFields(QWidget):
         self.grid.setVerticalSpacing(10)
         self.grid.setSizeConstraint(QLayout.SetNoConstraint)
         self.cells = []
-        self.columns = 0
+        self.columns = 1
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
     def minimumSizeHint(self):
@@ -139,13 +139,18 @@ class ResponsiveFields(QWidget):
 
     def event(self,event):
         result=super().event(event)
-        if hasattr(self,'grid') and event.type() in (QEvent.LayoutRequest,QEvent.FontChange,QEvent.StyleChange):
+        if event.type() in (QEvent.LayoutRequest,QEvent.FontChange,QEvent.StyleChange) and self.isVisible() and hasattr(self,'grid'):
             self.fit_height()
         return result
 
     def add(self, widget, wide=False):
         self.cells.append((widget, wide))
-        self.arrange()
+        # During construction the editor has no final width yet. Add each cell
+        # once and let the first resize choose the actual number of columns.
+        if not self.isVisible() and self.columns == 1:
+            self.grid.addWidget(widget, len(self.cells) - 1, 0)
+        else:
+            self.arrange()
 
     def arrange(self):
         from ui_style import widget_px
@@ -159,20 +164,14 @@ class ResponsiveFields(QWidget):
         while self.grid.count():
             self.grid.takeAt(0)
         row = column = 0
-        for widget, wide in self.cells:
-            if wide and column:
-                self.grid.addWidget(previous, row, 0, 1, columns)
+        for index, (widget, wide) in enumerate(self.cells):
+            last = index + 1 == len(self.cells) or self.cells[index + 1][1]
+            span = columns if wide or (not column and last) else 1
+            self.grid.addWidget(widget, row, column, 1, span)
+            column += span
+            if column == columns:
                 row += 1
                 column = 0
-            self.grid.addWidget(widget, row, column, 1, columns if wide else 1)
-            if wide or column + 1 == columns:
-                row += 1
-                column = 0
-            else:
-                column += 1
-            previous = widget
-        if column:
-            self.grid.addWidget(previous, row, 0, 1, columns)
         self.grid.setColumnStretch(0, 1)
         self.grid.setColumnStretch(1, 1 if columns == 2 else 0)
         self.fit_height()
@@ -375,8 +374,10 @@ def group_main_form(form, rows):
         elif caption is not None:
             caption.deleteLater()
         if isinstance(field, QComboBox):
-            field.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            field.setMinimumContentsLength(6)
+            if field.sizeAdjustPolicy() != QComboBox.AdjustToMinimumContentsLengthWithIcon:
+                field.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            if field.minimumContentsLength() != 6:
+                field.setMinimumContentsLength(6)
             field.setMinimumWidth(0)
         if isinstance(field, QLabel) and statistic:
             field.setProperty('role', 'setting-value')

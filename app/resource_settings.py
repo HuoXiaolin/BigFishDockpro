@@ -218,7 +218,13 @@ class ResourceOptions(QDialog):
 
     def ensure_page(self,index):
         if index in self.loaded:return
-        self.loaded.add(index);self.builders[index]()
+        self.loaded.add(index)
+        previous = self._previous_page.pop(index, None)
+        if previous is not None:
+            for name, widgets in previous.items():
+                getattr(self, name).update(widgets)
+            return
+        self.builders[index]()
         draft = self.drafts.get(index)
         if draft:
             if index == FACE:
@@ -277,21 +283,23 @@ class ResourceOptions(QDialog):
             elif index == NEWS:
                 self.news_feeds.setPlainText(draft['feeds'])
         root = self.tabs.widget(index)
-        for form in root.findChildren(QFormLayout):
+        scroll = root.layout().itemAt(0).widget()
+        for form in scroll.findChildren(QFormLayout):
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         if self.property('densityApplied'):
             from settings_layout import apply_density, capture_density
             from ui_style import compact_widget_tree
-            compact_widget_tree(root)
-            apply_density(capture_density(root), float(self.property('interfaceScale') or .7))
+            compact_widget_tree(scroll)
+            apply_density(capture_density(scroll), float(self.property('interfaceScale') or .7))
         if index == NEWS:
             self.refresh_news_sources()
         elif index == 3:
             self.sync_ai_tray_fields()
         elif index == 9:
             self.sync_almanac_fields()
+        scroll.setVisible(True)
         if draft:
-            root.layout().itemAt(0).widget().verticalScrollBar().setValue(draft['scroll'])
+            scroll.verticalScrollBar().setValue(draft['scroll'])
 
     @staticmethod
     def value(widget):
@@ -332,10 +340,18 @@ class ResourceOptions(QDialog):
             if previous == index:
                 continue
             self.snapshot_page(previous)
-            for key in self.field_pages[previous]:
-                self.fields.pop(key, None)
+            fields = {key: self.fields.pop(key) for key in self.field_pages[previous] if key in self.fields}
+            widgets = {'fields': fields}
             for name in self.page_stores.get(previous, ()):
-                getattr(self, name).clear()
+                store = getattr(self, name)
+                widgets[name] = dict.copy(store)
+                store.clear()
+            self.loaded.remove(previous)
+            # Keep one form for backtracking, outside the active stores.
+            # Data-dependent choices and cross-page previews must be rebuilt.
+            if previous not in (3, 4, 5, 7, FACE, STATUS, NEWS):
+                self._previous_page[previous] = widgets
+                continue
             if previous == 4:
                 self.color = None
                 self.swatches = {}
@@ -344,14 +360,19 @@ class ResourceOptions(QDialog):
             elif previous == NEWS:
                 self.news_feeds = None
                 self.news_source_list = None
-            self.loaded.remove(previous)
-            scroll = self.tabs.widget(previous).layout().takeAt(0).widget()
-            scroll.hide()
-            scroll.deleteLater()
+            self.discard_page(previous)
         if index >= 0:
             self.ensure_page(index)
+        while len(self._previous_page) > 1:
+            self.discard_page(next(iter(self._previous_page)))
 
-    def __init__(self,service):
+    def discard_page(self, index):
+        self._previous_page.pop(index, None)
+        scroll = self.tabs.widget(index).layout().takeAt(0).widget()
+        scroll.hide()
+        scroll.deleteLater()
+
+    def __init__(self,service,initial_page=0):
         budget=getattr(service.runtime,'memory_budget',None)
         if budget:budget.prepare_settings()
         super().__init__(None,Qt.Window|Qt.FramelessWindowHint|Qt.WindowMinimizeButtonHint)
@@ -360,6 +381,7 @@ class ResourceOptions(QDialog):
         self.setWindowTitle('灵动胶囊设置 · 大肥鱼Dock');self.resize(740,568)
         self.loaded=set();self.fields=OptionFields(self);self.tints=dict(cfg['resource_tints'])
         self.drafts = {}
+        self._previous_page = {}
         self.orders = {}
         self.news_disabled_feeds=set(cfg['resource_news_disabled_feeds'])
         for index, stores in self.page_stores.items():
@@ -402,7 +424,9 @@ class ResourceOptions(QDialog):
         self.category_query.returnPressed.connect(self.open_first_match)
 
         def page(index):
-            scroll=QScrollArea();scroll.setFrameShape(QFrame.NoFrame);scroll.setWidgetResizable(True)
+            scroll=QScrollArea(self.tabs.widget(index))
+            scroll.hide()
+            scroll.setFrameShape(QFrame.NoFrame);scroll.setWidgetResizable(True)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             part=QWidget();layout=QVBoxLayout(part);scroll.setWidget(part)
             layout.setContentsMargins(2,2,9,5)
@@ -418,7 +442,7 @@ class ResourceOptions(QDialog):
             layout.addWidget(heading)
             return layout
         def combo(form,key,title,options,value,store,companion=None):
-            field=ModernComboBox()
+            field=ModernComboBox(form.parentWidget())
             for label,data in options:field.addItem(label,data)
             field.setCurrentIndex(max(0,field.findData(value)));field.setAccessibleName(title)
             if companion is None:
@@ -427,7 +451,7 @@ class ResourceOptions(QDialog):
                 row=QHBoxLayout();row.addWidget(field,1);row.addWidget(companion);form.addRow(title,row)
             store[key]=field;return field
         def spin(form,key,title,low,high,value,store):
-            field=ModernSpinBox();field.setRange(low,high);field.setValue(value);field.setAccessibleName(title)
+            field=ModernSpinBox(form.parentWidget());field.setRange(low,high);field.setValue(value);field.setAccessibleName(title)
             form.addRow(title,field);store[key]=field;return field
         def hardware_picker(form, key, title, metric):
             field = DevicePicker(self.service, metric, cfg[key])
@@ -1078,7 +1102,10 @@ class ResourceOptions(QDialog):
         self.tabs.currentChanged.connect(self.show_page)
         self.nav.currentItemChanged.connect(self.navigate)
         self.service.ai_data_changed.connect(self.refresh_ai_tray_choices)
-        self.show_page(0)
+        if type(initial_page) is int and 0 < initial_page < self.tabs.count():
+            self.tabs.setCurrentIndex(initial_page)
+        else:
+            self.show_page(0)
 
         footer=QHBoxLayout();self.status=QLabel();self.status.setWordWrap(True);footer.addWidget(self.status,1)
         footer.addWidget(button('关闭',self.reject));footer.addWidget(button('保存设置',self.commit,'primary'));box.addLayout(footer)
@@ -1293,6 +1320,7 @@ class ResourceOptions(QDialog):
         if self.builders:
             self.service.ai_data_changed.disconnect(self.refresh_ai_tray_choices)
         self.builders.clear()
+        self._previous_page.clear()
         self.fields.clear()
         for names in self.page_stores.values():
             for name in names:

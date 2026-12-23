@@ -35,20 +35,40 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
 
     // Response ids give cross-file/fork identity. Values point into the existing
     // entry list; no second copy of the token history is kept.
-    readonly Dictionary<string, int> responses = new(StringComparer.Ordinal);
+    Dictionary<string, int> responses = new(StringComparer.Ordinal);
     readonly List<Observation> recent = [];
     readonly Dictionary<string, string> models = new(StringComparer.Ordinal);
-    string model = "unknown", session = "", turn = "";
+    string model = "unknown", session = "", turn = "", lastEntryModel = "";
+    // Keys never leave the in-memory ledger. Keep the same 128-bit identities
+    // without a verbose per-response prefix and hexadecimal expansion.
+    const string ResponseKey = "r:";
     Counts? checkpoint;
 
     public void Reindex()
     {
         responses.Clear(); recent.Clear();
-        for (int i = 0; i < entries.Count; i++)
-            if (entries[i].Key.StartsWith("codex:response:", StringComparison.Ordinal)) responses[entries[i].Key] = i;
+        rebuildIndex = true;
     }
 
-    static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)).AsSpan(0, 16));
+    // A large response index is useful only while appending to this file.
+    // Free its buckets before grouping costs for the dashboard.
+    bool rebuildIndex;
+    public void ReleaseIndex()
+    {
+        if (responses.Count < 4096) return;
+        responses = new(StringComparer.Ordinal);
+        rebuildIndex = true;
+    }
+
+    public void IndexResponses()
+    {
+        if (!rebuildIndex) return;
+        rebuildIndex = false;
+        for (int i = 0; i < entries.Count; i++)
+            if (entries[i].Key.StartsWith(ResponseKey, StringComparison.Ordinal)) responses[entries[i].Key] = i;
+    }
+
+    static string Digest(string value) => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(value)).AsSpan(0, 16));
     void SetModel(string value)
     {
         if (string.IsNullOrWhiteSpace(value)) return;
@@ -74,7 +94,8 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
     void Store(string key, DateTimeOffset time, string usedModel, Counts usage, DateTimeOffset cutoff, Observation? paired)
     {
         if (usage.Total <= 0 || time < cutoff) return;
-        var entry = new TokenEntry(key, time, usedModel, usage.Input - usage.Read - usage.Write, usage.Read, usage.Write, 0, usage.Output);
+        if (usedModel != lastEntryModel) lastEntryModel = usedModel;
+        var entry = new TokenEntry(key, time, lastEntryModel, usage.Input - usage.Read - usage.Write, usage.Read, usage.Write, 0, usage.Output);
         if (responses.TryGetValue(key, out int index))
         {
             var old = entries[index];
@@ -93,7 +114,7 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
                 return;
             }
         }
-        if (key.StartsWith("codex:response:", StringComparison.Ordinal)) responses[key] = entries.Count;
+        if (key.StartsWith(ResponseKey, StringComparison.Ordinal)) responses[key] = entries.Count;
         entries.Add(entry);
     }
 
@@ -131,7 +152,7 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
             if (activeTurn.Length == 0) activeTurn = turn;
             string owner = p.Get("session_id").Text();
             if (owner.Length == 0) owner = session;
-            string key = "codex:response:" + Digest(owner + ":" + response);
+            string key = ResponseKey + Digest(owner + ":" + response);
             Counts? total = Counts.Parse(p.Get("thread_token_usage"));
             var paired = Pair(activeTurn, usage, total, true);
             string usedModel = p.Get("model").Text();
@@ -165,7 +186,7 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
             return true;
         }
         if (repeated || amount.Value.Total == 0) return true;
-        string legacyKey = "codex:legacy:" + Digest($"{time:O}:{cumulative}:{amount}");
+        string legacyKey = "l:" + Digest($"{time:O}:{cumulative}:{amount}");
         Store(legacyKey, time, legacyModel.Length == 0 ? model : legacyModel, amount.Value, cutoff, null);
         Remember(new(legacyKey, turn, amount.Value, cumulative, false));
         return true;

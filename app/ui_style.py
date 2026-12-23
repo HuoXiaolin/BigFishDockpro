@@ -28,7 +28,9 @@ class SubtleSizeGrip(QSizeGrip):
 UI_DENSITY = 0.70
 
 def widget_px(widget,value):
-    node=widget
+    # Density belongs to the settings window. Popups without an override
+    # inherit from their owner, including those on a different display.
+    node=widget.window() if widget is not None else None
     while node is not None:
         factor=node.property('interfaceScale')
         if factor:return max(1,round(value*float(factor)))
@@ -893,7 +895,9 @@ def apply_theme(app, light):
         if window.isVisible() and hasattr(window,'refresh_interface_style'):window.refresh_interface_style()
     if not hasattr(app, '_chrome_filter'):
         app._chrome_filter = DialogChrome(app)
-        app.installEventFilter(app._chrome_filter)
+        from ui_events import observe
+        observe(app, app._chrome_filter, (QEvent.Wheel, QEvent.FocusIn, QEvent.FocusOut,
+                                          QEvent.MouseButtonPress, QEvent.KeyPress, QEvent.Show))
 
 
 def label(text, role=None):
@@ -923,7 +927,8 @@ def shutdown_ui(app):
     """Delete GUI resources while QApplication and its paint/style services live."""
     from PyQt5 import sip
     if hasattr(app, '_chrome_filter'):
-        app.removeEventFilter(app._chrome_filter)
+        from ui_events import unobserve
+        unobserve(app, app._chrome_filter)
     for widget in list(app.topLevelWidgets()):
         if not sip.isdeleted(widget):
             widget.hide()

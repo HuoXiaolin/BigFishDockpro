@@ -1,12 +1,32 @@
 """Native shell appearance pages in the existing Qt settings hierarchy."""
 from PyQt5.QtCore import Qt, QRectF
 from PyQt5.QtGui import QColor, QFont, QPainter, QPalette, QPen
-from PyQt5.QtWidgets import QWidget
+from PyQt5.QtWidgets import QLabel, QWidget
 from ui_style import label, button
 from settings_design import section_marker
 from background_contrast import blend
 from shell_appearance import system_appearance
 from shell_appearance_model import NOTIFICATION_PARTS, START_INSET, START_GAP, appearance, panel_ink, start_layout
+
+
+class _TaskbarStatus(QLabel):
+    """Disconnect from the long-lived service when Qt destroys this page."""
+    def __init__(self, runtime):
+        super().__init__(runtime.taskbar.status)
+        self.setWordWrap(True)
+        self.setProperty('role', 'muted')
+        self.runtime = runtime
+        if not self.requested():
+            self.hide()
+        runtime.taskbar.changed.connect(self.refresh)
+
+    def requested(self):
+        from taskbar_xaml import taskbar_surfaces_requested
+        return taskbar_surfaces_requested(self.runtime.dock.cfg)
+
+    def refresh(self, message):
+        self.setText(message)
+        self.setVisible(self.requested())
 
 
 class ShellPreview(QWidget):
@@ -145,14 +165,7 @@ def build_page(dialog, form, kind):
         form.addRow(status)
         backend.changed.connect(status.setText)
         if kind == 'notifications' and runtime.taskbar is not None:
-            from taskbar_xaml import taskbar_surfaces_requested
-            taskbar_status = label('', 'muted')
-            form.addRow(taskbar_status)
-            def update_taskbar_status(message):
-                taskbar_status.setText(message)
-                taskbar_status.setVisible(taskbar_surfaces_requested(runtime.dock.cfg))
-            update_taskbar_status(runtime.taskbar.status)
-            runtime.taskbar.changed.connect(update_taskbar_status)
+            form.addRow(_TaskbarStatus(runtime))
         def retry():
             backend.retry()
             if kind == 'notifications':

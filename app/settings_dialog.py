@@ -4,7 +4,7 @@ import os
 import copy
 from contextlib import contextmanager
 from weakref import proxy
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QSignalBlocker
 from PyQt5.QtGui import QPalette, QColor
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QFormLayout, QSpinBox, QCheckBox, QComboBox, QScrollArea, QApplication, QLineEdit, QColorDialog,
@@ -39,9 +39,7 @@ class SettingsPages(QWidget):
         self.pages = QStackedWidget()
         self.nav_items = {}
         for _ in PAGES:
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            self.pages.addWidget(scroll)
+            self.pages.addWidget(QWidget())
         for group, indices in PAGE_GROUPS:
             self.nav.add_group(group)
             for index in indices:
@@ -53,6 +51,22 @@ class SettingsPages(QWidget):
         self.compact_nav.currentIndexChanged.connect(lambda row: self.setCurrentIndex(self.compact_nav.itemData(row)))
         self.pages.currentChanged.connect(self.select_nav_item)
         self.select_nav_item(APPEARANCE)
+
+    def scroll_for(self, index):
+        # Only visited categories need a viewport, two scrollbars and a style.
+        placeholder = self.pages.widget(index)
+        if isinstance(placeholder, QScrollArea):
+            return placeholder
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        current = self.pages.currentIndex()
+        with QSignalBlocker(self.pages):
+            self.pages.insertWidget(index, scroll)
+            if current == index:
+                self.pages.setCurrentWidget(scroll)
+            self.pages.removeWidget(placeholder)
+            placeholder.deleteLater()
+        return scroll
 
     def navigate(self, item, _previous):
         index = item.data(Qt.UserRole) if item is not None else None
@@ -96,7 +110,11 @@ class SettingsFields(dict):
 
 
 class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingMixin,QDialog):
+    # Keep just the previous form for quick backtracking. Pages with live
+    # statistics, system checks or service actions are always opened fresh.
+    REUSABLE = {APPEARANCE, INTERACTION, APPS, COLLECTION, WIDGETS, VISUALS, CAPSULES, START_MENU, NOTIFICATIONS, TASKBAR}
     PAGE_ATTRIBUTES = {
+        'clock_options': APPEARANCE,
         'dock_preset': APPEARANCE,
         'dock_preview': APPEARANCE,
         'overall_style': APPEARANCE,
@@ -167,10 +185,12 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.catalog = field_catalog(api, tray.cfg)
         self._draft = {key: tray.cfg[key] for key in self.catalog}
         self._mounted = {}
+        self._previous_page = {}
         self._page_density = {}
         self._scroll_positions = {}
         self._usage_view_state = (7, 'period')
         self._suspended = False
+        self._startup_job = None
         self.transfer_help = '导出已保存的应用、卡片、便签正文和偏好；导入先预览，保存后替换当前配置并保留一份导入前备份。应用和桌面文件仅保存路径引用。便签正文包含在导出文件中，请妥善保管。'
         self._transfer_message = self.transfer_help
         self.status = label('修改后保存，关闭不保存。', 'muted')
@@ -223,48 +243,71 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         from settings_layout import apply_density, capture_density
         from ui_style import compact_widget_tree
 
-        form = self.section(index)
-        self._mounted[index] = ()
-        getattr(self, self.PAGE_BUILDERS[index])(form)
-        keys = tuple(key for key in self.fields if self.catalog[key][0] == index)
+        scroll = self.tabs.scroll_for(index)
+        cached = self._previous_page.pop(index, None)
+        if cached:
+            fields, attributes = cached
+            self.fields.update(fields)
+            self.__dict__.update(attributes)
+            keys = tuple(fields)
+        else:
+            page = QWidget(scroll.viewport())
+            # Conditional fields may change visibility while being initialized.
+            # Keep them on a hidden page until the whole layout is ready.
+            form = self.section(index, page)
+            self._mounted[index] = ()
+            getattr(self, self.PAGE_BUILDERS[index])(form)
+            keys = tuple(key for key in self.fields if self.catalog[key][0] == index)
         self._mounted[index] = keys
         self.set_draft_values({key: self._draft[key] for key in keys})
-        self.connect_profile_fields(keys)
+        if not cached:
+            self.connect_profile_fields(keys)
         if index == APPEARANCE:
             self.position_changed()
             self.sync_profile_selector()
-        elif index == RUNNING:
-            self.check_startup()
-        elif index == UPDATES:
-            runtime = getattr(self.tray, 'runtime', None)
-            if runtime:
-                self.update_changed(runtime.updater.message)
-        elif index == DATA:
-            self.refresh_config_status()
         self.refresh_preset_names(self._draft)
-        group_form(form, self)
-        page = form.parentWidget()
-        compact_widget_tree(page)
-        reference = capture_density(page)
-        self._page_density[index] = reference
-        apply_density(reference, float(self.property('interfaceScale') or .7))
-        scroll = self.tabs.pages.widget(index)
+        if not cached:
+            group_form(form, self)
+            if index == RUNNING:
+                self.check_startup()
+            elif index == UPDATES:
+                runtime = getattr(self.tray, 'runtime', None)
+                if runtime:
+                    self.update_changed(runtime.updater.message)
+            elif index == DATA:
+                self.refresh_config_status()
+            for key in keys:
+                field = self.fields[key]
+                if field.parentWidget() is None:  # Hidden, draft-only fields.
+                    field.setParent(page)
+                    field.hide()
+            compact_widget_tree(page)
+            reference = capture_density(page)
+            self._page_density[index] = reference
+            apply_density(reference, float(self.property('interfaceScale') or .7))
+            scroll.setWidget(page)
         scroll.verticalScrollBar().setValue(self._scroll_positions.get(index, 0))
 
     def unmount_page(self, index):
         if index == USAGE:
             self._usage_view_state = self.usage_page.view_state()
-        keys = self._mounted.pop(index)
-        for key in keys:
-            field = self.fields.pop(key)
-            self._draft[key] = self.field_value(key, field)
+        fields = {key: self.fields.pop(key) for key in self._mounted.pop(index)}
+        self._draft.update((key, self.field_value(key, field)) for key, field in fields.items())
         scroll = self.tabs.pages.widget(index)
         self._scroll_positions[index] = scroll.verticalScrollBar().value()
-        page = scroll.takeWidget()
+        attrs = {name: self.__dict__.pop(name) for name, owner in self.PAGE_ATTRIBUTES.items()
+                 if owner == index and name in self.__dict__}
+        if index in self.REUSABLE and not self._suspended:
+            self._previous_page[index] = (fields, attrs)
+        else:
+            self.discard_page(index)
+
+    def discard_page(self, index):
+        self._previous_page.pop(index, None)
         self._page_density.pop(index, None)
-        for name, owner in self.PAGE_ATTRIBUTES.items():
-            if owner == index:
-                self.__dict__.pop(name, None)
+        # Taking a styled subtree out of its scroll area repolishes all its
+        # children as a new top-level window. Destroy it in place instead.
+        page = self.tabs.pages.widget(index).widget()
         if page is not None:
             page.hide()
             page.deleteLater()
@@ -276,6 +319,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             if previous != index:
                 self.unmount_page(previous)
         self.ensure_page(index)
+        while len(self._previous_page) > 1:
+            self.discard_page(next(iter(self._previous_page)))
 
     @contextmanager
     def suspend_page(self):
@@ -285,6 +330,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.hide()
         for previous in tuple(self._mounted):
             self.unmount_page(previous)
+        for previous in tuple(self._previous_page):
+            self.discard_page(previous)
         self.destroy()
         self._bound_settings_screen = False
         try:
@@ -484,6 +531,7 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             form.addRow(taskbar_status)
             taskbar.changed.connect(taskbar_status.setText)
             self.action_row(form,'应用状态',button('重试任务栏效果',taskbar.retry))
+            controls = tuple(self.fields[key] for key in ('taskbar_mode', 'taskbar_color', 'taskbar_opacity', 'taskbar_blur'))
             if taskbar.payload:
                 def installed(success, message):
                     from PyQt5 import sip
@@ -492,8 +540,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
                     taskbar_status.setText(message)
                     setup.setEnabled(True)
                     if success:
-                        for key in ('taskbar_mode', 'taskbar_color', 'taskbar_opacity', 'taskbar_blur'):
-                            self.fields[key].setEnabled(True)
+                        for control in controls:
+                            control.setEnabled(True)
 
                 def install_taskbar():
                     if taskbar.install_offline(installed):
@@ -509,8 +557,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
                     download = label(f'<a href="{DEFAULT_SOURCE}">下载完整安装包并安装任务栏效果组件</a>', 'muted')
                     download.setOpenExternalLinks(True)
                     form.addRow(download)
-                for key in ('taskbar_mode', 'taskbar_color', 'taskbar_opacity', 'taskbar_blur'):
-                    self.fields[key].setEnabled(False)
+                for control in controls:
+                    control.setEnabled(False)
         section_marker(form, '任务栏监控')
         if runtime:
             self.component_row(form, 'resource_taskbar', self.catalog['resource_taskbar'][1],
@@ -854,9 +902,7 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         row.addStretch()
         form.addRow(container)
 
-    def section(self, index):
-        scroll = self.tabs.pages.widget(index)
-        page = QWidget()
+    def section(self, index, page):
         form = QFormLayout(page)
         form.setContentsMargins(2, 8, 12, 12)
         form.setHorizontalSpacing(16)
@@ -865,7 +911,6 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         form.addRow(label(PAGES[index], 'page-title'))
-        scroll.setWidget(page)
         return form
 
     def sync_fold_size(self):
@@ -1142,6 +1187,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.set_draft_values(self._runtime_switch_baseline)
         self.load_profile(self.tray.cfg)
         self.refresh_preset_names(self.tray.cfg)
+        if previous.get('autostart') != self.tray.cfg['autostart']:
+            self._startup_job = None
         if 'startup_status' in self.__dict__:
             self.check_startup()
         self.status.setText('设置已保存并生效，可继续调整。')
@@ -1150,10 +1197,28 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         if error:self.status.setText(error)
 
     def check_startup(self):
+        from background_worker import ReadJob
         from startup_service import inspect_startup
-        result = inspect_startup(self.api)
+        self.startup_status.setText('正在检测自启动路径…')
+        if self._startup_job is not None:
+            return
+        self._startup_job = ReadJob(inspect_startup, self.api)
+        self._startup_job.finished.connect(self.startup_checked)
+        self._startup_job.start()
+
+    def startup_checked(self):
+        job = self._startup_job
+        if job is None or self.sender() is not job:
+            return
+        self._startup_job = None
         if 'startup_status' not in self.__dict__:
-            return result
+            return
+        if job.error:
+            self.startup_status.setText('检测自启动路径失败，请重试。')
+            return
+        self.show_startup_result(job.value)
+
+    def show_startup_result(self, result):
         self.startup_status.setText(result['message'])
         self.startup_path.setText(result['path'] or '未登记')
         self.startup_path.setCursorPosition(0)
@@ -1161,15 +1226,16 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.current_startup_path.setText(self.api.SCRIPT_PATH)
         self.current_startup_path.setCursorPosition(0)
         self.current_startup_path.setToolTip(result['expected'])
-        return result
 
     def repair_startup(self):
-        from startup_service import repair_startup
+        from startup_service import inspect_startup, repair_startup
+        # A check begun before repair must never replace the verified result.
+        self._startup_job = None
         success, message = repair_startup(self.api, self.tray.cfg)
         if success:
             self.tray.cfg['autostart'] = True
             self.fields['autostart'].setChecked(True)
-        self.check_startup()
+        self.show_startup_result(inspect_startup(self.api))
         self.startup_status.setText(message)
         self.status.setText(message)
 

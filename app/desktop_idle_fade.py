@@ -189,7 +189,8 @@ class DesktopIdleFade(QObject):
         self.runtime = runtime
         self.states = WeakKeyDictionary()
         self.app = QApplication.instance()
-        self.app.installEventFilter(self)
+        from ui_events import observe
+        observe(self.app, self, INPUT_EVENTS | {QEvent.DynamicPropertyChange, QEvent.Show, QEvent.Hide, QEvent.ParentChange})
         # Hit-test after all windows in a global policy change have updated.
         runtime.click_policy.input_restored.connect(self.restore_under_pointer, Qt.QueuedConnection)
 
@@ -263,7 +264,8 @@ class DesktopIdleFade(QObject):
         return False
 
     def close(self):
-        self.app.removeEventFilter(self)
+        from ui_events import unobserve
+        unobserve(self.app, self)
         for window in list(self.states):
             if not sip.isdeleted(window):
                 self.forget(window)
