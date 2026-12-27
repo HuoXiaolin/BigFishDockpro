@@ -75,10 +75,13 @@ def aggregate(providers,period='today',provider='',today=None):
         groups.append(dict(id=p['id'],name=p['name'],available=available,summary=combine(summaries)))
     total=combine(row['summary'] for row in groups if row['available'])
     series=sorted((key,combine(value)) for key,value in daily.items())
+    partial = any(p['id']=='Codex' and not p.get('usageComplete', True) for p in selected)
     if hourly and series and all(len(key)>10 for key,_ in series):
-        lookup=dict(series);series=[(f'{end.isoformat()}T{hour:02}',lookup.get(f'{end.isoformat()}T{hour:02}',combine([]))) for hour in range(24)]
+        empty = combine(()) if not partial else {}
+        lookup=dict(series);series=[(f'{end.isoformat()}T{hour:02}',lookup.get(f'{end.isoformat()}T{hour:02}',empty)) for hour in range(24)]
     elif not hourly and start:
-        lookup=dict(series);series=[((start+timedelta(days=i)).isoformat(),lookup.get((start+timedelta(days=i)).isoformat(),combine([]))) for i in range((end-start).days+1)]
+        empty = combine(()) if not partial else {}
+        lookup=dict(series);series=[((start+timedelta(days=i)).isoformat(),lookup.get((start+timedelta(days=i)).isoformat(),empty)) for i in range((end-start).days+1)]
     # Keep the full sum; large histories are binned into at most 45 contiguous groups.
     if len(series)>45:
         step=(len(series)+44)//45;series=[(series[i][0],combine(v for _,v in series[i:i+step])) for i in range(0,len(series),step)]

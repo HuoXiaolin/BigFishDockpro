@@ -13,7 +13,7 @@ public sealed class LogReader
     {
         public DateTimeOffset Cutoff = cutoff;
         public long Length, Offset;
-        public DateTime Modified;
+        public DateTime Modified, Created;
         public readonly List<TokenEntry> Entries = [];
         public JsonElement Quota;
         public DateTimeOffset? QuotaTime;
@@ -33,6 +33,20 @@ public sealed class LogReader
     // continues every refresh and must never write live credentials into this cache.
     private sealed record ScanPause(DateTimeOffset Until, DateTime? Start, string[] Roots, DateTimeOffset? At, JsonElement LocalQuota);
     private ScanPause? _codexPause;
+    CodexLedger? _ledger;
+    int _files;
+    long _bytes;
+    static long PeakWorkingSet()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.PeakWorkingSet64;
+    }
+    static void Diagnostics(ProviderSnapshot result, int files, long bytes, long start, string stage)
+    {
+        result.Details["scan"] = JsonSerializer.Serialize(new {files, bytes, stage,
+            elapsedMs=Environment.TickCount64-start, heapLimit=GC.GetGCMemoryInfo().TotalAvailableMemoryBytes,
+            peakWorkingSet=bytes!=0 || stage!="complete" ? PeakWorkingSet() : (long?)null });
+    }
 
     public LogReader(int maxLine = DefaultMaxLine) => _maxLine = Math.Max(1024, maxLine);
 
@@ -43,17 +57,26 @@ public sealed class LogReader
     {
         // The account request is made after local accounting. A partial log read
         // must neither cancel that request nor publish a misleading local total.
-        if (id == ProviderId.Codex && _codexPause is { } pause)
+        if (id != ProviderId.Codex) return ReadSessions(id, roots, now, startDate, place);
+        var start = Environment.TickCount64;
+        _files = 0; _bytes = 0;
+        if (_codexPause is { } pause)
         {
             if (now < pause.Until && startDate == pause.Start && roots.SequenceEqual(pause.Roots, StringComparer.OrdinalIgnoreCase))
                 return QuotaOnly(pause.LocalQuota, pause.At, true);
             _codexPause = null;
         }
-        try { return ReadSessions(id, roots, now, startDate, place); }
+        try
+        {
+            var result = ReadSessions(id, roots, now, startDate, place);
+            Diagnostics(result,_files,_bytes,start,result.UsageComplete ? "complete" : "partial");
+            return result;
+        }
         catch (Exception ex) when (id == ProviderId.Codex &&
             ex is OutOfMemoryException or IOException or UnauthorizedAccessException or JsonException or FormatException or OverflowException or ArgumentException or InvalidOperationException)
         {
             _merged.Remove(id);
+            _ledger=null;
             DateTimeOffset? at = null;
             JsonElement latest = default;
             if (_caches.Remove(id, out var failed))
@@ -65,7 +88,9 @@ public sealed class LogReader
             }
             bool oversized = ex is OutOfMemoryException;
             if (oversized) _codexPause = new(now.AddMinutes(5), startDate, [.. roots], at, latest);
-            return QuotaOnly(latest, at, oversized);
+            var result = QuotaOnly(latest, at, oversized);
+            Diagnostics(result,_files,_bytes,start,oversized ? "scan-budget" : "scan-error");
+            return result;
         }
     }
 
@@ -104,10 +129,17 @@ public sealed class LogReader
             _merged.Remove(id);
             merged = default;
         }
+        bool prune = changed;
+        if (id==ProviderId.Codex && (cache.Count==0 || cache.Values.Any(c=>cutoff<c.Cutoff)))
+        {
+            cache.Clear();
+            _ledger=new CodexLedger();
+        }
         int count = 0, errors = 0;
         JsonElement latestQuota = default;
         DateTime today = now.LocalDateTime.Date;
         CacheItem? firstToday = null;
+        (DateTimeOffset At, long Output, double Ms)? lastTurn = null;
         var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
         foreach (var folder in roots.SelectMany(dataRoot => folders.Select(name => Path.Combine(dataRoot, name))))
         {
@@ -121,9 +153,12 @@ public sealed class LogReader
                 {
                     if (info.LastWriteTimeUtc < cutoff.UtcDateTime) continue;
                     visited.Add(file);
-                    if (!cache.TryGetValue(file, out var cached) || cutoff < cached.Cutoff || info.Length < cached.Length ||
+                    if (!cache.TryGetValue(file, out var cached) || cutoff < cached.Cutoff || info.CreationTimeUtc != cached.Created || info.Length < cached.Length ||
                         info.Length == cached.Length && info.LastWriteTimeUtc != cached.Modified)
-                        cache[file] = cached = new CacheItem(cutoff);
+                    {
+                        prune |= cached!=null;
+                        cache[file] = cached = new CacheItem(cutoff) { Created=info.CreationTimeUtc };
+                    }
                     else if (cached.Cutoff < cutoff)
                     {
                         cached.Entries.RemoveAll(entry => entry.Time < cutoff); cached.Codex?.Reindex();
@@ -131,37 +166,29 @@ public sealed class LogReader
                     }
                     if (cached.DayStartTime is { } old && old.LocalDateTime.Date != today)
                     { cached.DayStartTime = null; cached.DayStartQuota = default; }
-                    if (info.Length != cached.Length || info.LastWriteTimeUtc != cached.Modified) { Parse(file, id, cached, info, today); changed = true; }
+                    if (info.Length != cached.Length || info.LastWriteTimeUtc != cached.Modified)
+                    {
+                        long before = cached.Offset;
+                        Parse(file, id, cached, info, today, now);
+                        if (id == ProviderId.Codex) _bytes+=cached.Offset-before;
+                        changed = true;
+                    }
                     count++; errors += cached.Errors;
+                    if (cached.Codex?.LastTurn is { } completed && completed.At >= cutoff && completed.At <= now &&
+                        (lastTurn is null || completed.At > lastTurn.Value.At)) lastTurn = completed;
+                    if (id==ProviderId.Codex) _files=count;
                     if (cached.DayStartTime is { } first && (firstToday is null || first < firstToday.DayStartTime)) firstToday = cached;
                     if (cached.QuotaTime is { } time && (result.QuotaTime is null || time > result.QuotaTime))
                     { result.QuotaTime = time; latestQuota = cached.Quota; }
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors++; changed |= cache.Remove(file); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors++; prune = changed = true; cache.Remove(file); }
             }
         }
-        foreach (var gone in cache.Keys.Where(file => !visited.Contains(file)).ToList()) { cache.Remove(gone); changed = true; }
+        foreach (var gone in cache.Keys.Where(file => !visited.Contains(file)).ToList()) { cache.Remove(gone); prune = changed = true; }
         if (changed && id == ProviderId.Codex)
         {
-            // Sort only references to the cached entries. A second full dictionary
-            // can exhaust the 16 MiB heap during a large history refresh.
-            var ordered = new List<TokenEntry>(cache.Values.Sum(file => file.Entries.Count));
-            foreach (var cached in cache.Values)
-                foreach (var entry in cached.Entries)
-                    if (entry.Time >= cutoff && entry.Time <= now && entry.Total > 0) ordered.Add(entry);
-            ordered.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
-            int unique = 0;
-            for (int i = 0; i < ordered.Count; i++)
-            {
-                var entry = ordered[i];
-                if (unique == 0 || ordered[unique - 1].Key != entry.Key) ordered[unique++] = entry;
-                else if (entry.Total > ordered[unique - 1].Total ||
-                         entry.Total == ordered[unique - 1].Total && ordered[unique - 1].Model == "unknown")
-                    ordered[unique - 1] = entry;
-            }
-            ordered.RemoveRange(unique, ordered.Count - unique);
-            ordered.Sort((a, b) => a.Time.CompareTo(b.Time));
-            _merged[id] = merged = (cutoff, ordered);
+            if (prune) _ledger!.Prune(cache.Values.Where(c=>c.Codex!=null).Select(c=>c.Codex!.Owner).ToHashSet(),cutoff);
+            _merged[id] = merged = (cutoff, _ledger!.Snapshot());
         }
         else if (changed)
         {
@@ -186,6 +213,8 @@ public sealed class LogReader
         result.UsageComplete = errors == 0;
         if (errors > 0) result.UsageNote += Loc.T($" · {errors} 处记录未能读取", " · " + Loc.Count(errors, "record", "records") + " could not be read");
         if (result.QuotaTime is { } latestAt) ApplyLocalQuota(result, latestQuota, latestAt);
+        if (lastTurn is { Output: > 0, Ms: > 0 } speed && double.IsFinite(speed.Ms))
+            result.Details["codexSpeed"] = JsonSerializer.Serialize(new { at = speed.At, output = speed.Output, elapsedMs = speed.Ms });
         if (firstToday?.DayStartTime is { } firstAt)
         {
             var metrics = QuotaParser.Codex(firstToday.DayStartQuota, firstAt, false);
@@ -198,25 +227,23 @@ public sealed class LogReader
 
     // BigFishDockpro adaptation: skip non-accounting values while streaming.
     // A multi-megabyte tool result never becomes a large buffer or JSON DOM.
-    private void Parse(string file, ProviderId id, CacheItem item, FileInfo info, DateTime today)
+    private void Parse(string file, ProviderId id, CacheItem item, FileInfo info, DateTime today, DateTimeOffset now)
     {
         using var stream = SharedFile.Open(file);
         stream.Seek(item.Offset, SeekOrigin.Begin);
-        item.Codex?.IndexResponses();
         var lines = new AccountingJsonLines(stream, Math.Min(_maxLine, 256 * 1024));
-        while (lines.Next(out var json, out var invalid))
+        while (lines.Position < info.Length && lines.Next(out var json, out var invalid))
         {
             if (invalid) item.Errors++;
-            else if (json is not null) ParseLine(json, id, item, today);
+            else if (!json.IsEmpty) ParseLine(json, id, item, today, now);
             item.Offset = lines.Position;
         }
-        item.Codex?.ReleaseIndex();
         item.Length = info.Length; item.Modified = info.LastWriteTimeUtc;
     }
 
     // ParseLine reads only lines with one of these keys.
     private static readonly byte[][] UsageKeys = ["\"rate_limits\""u8.ToArray(), "\"token_count\""u8.ToArray(), "\"turn_context\""u8.ToArray(), "\"usage\""u8.ToArray(),
-        "\"thread_settings_applied\""u8.ToArray(), "\"session_meta\""u8.ToArray(), "\"task_started\""u8.ToArray()];
+        "\"thread_settings_applied\""u8.ToArray(), "\"session_meta\""u8.ToArray(), "\"task_started\""u8.ToArray(), "\"task_complete\""u8.ToArray()];
     private static readonly int KeyTail = UsageKeys.Max(key => key.Length) - 1;
     private static bool HasUsageKey(ReadOnlySpan<byte> span)
     {
@@ -263,7 +290,7 @@ public sealed class LogReader
         else item.Entries.Add(entry);
     }
 
-    private static void ParseLine(ReadOnlyMemory<byte> line, ProviderId id, CacheItem item, DateTime today)
+    private void ParseLine(ReadOnlyMemory<byte> line, ProviderId id, CacheItem item, DateTime today, DateTimeOffset now)
     {
         if (line.Span.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) line = line[3..]; // UTF-8 byte order mark
         if (!HasUsageKey(line.Span)) return;
@@ -292,7 +319,8 @@ public sealed class LogReader
                     if (observed.LocalDateTime.Date == today && (item.DayStartTime is null || observed < item.DayStartTime))
                     { item.DayStartQuota = item.QuotaTime == observed ? item.Quota : limits.Clone(); item.DayStartTime = observed; }
                 }
-                item.Codex ??= new CodexAccounting(item.Entries);
+                if (time > now && time > DateTimeOffset.UtcNow) return;
+                item.Codex ??= new CodexAccounting(_ledger!);
                 if (!item.Codex.Read(obj, time, item.Cutoff)) item.Errors++;
             }
             else

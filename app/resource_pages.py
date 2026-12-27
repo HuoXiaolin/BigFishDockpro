@@ -397,6 +397,8 @@ def reset_text(value, *, compact=False):
 
 
 def token_text(value):
+    if value >= 1e12:return f'{value/1e12:.2f}T'
+    if value >= 1e9:return f'{value/1e9:.2f}B'
     return f'{value/1e6:.2f}M' if value>=1e6 else f'{value/1e3:.1f}K' if value>=1e3 else str(value)
 
 

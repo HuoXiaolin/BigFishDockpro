@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace BrimDeck.Core;
 
-internal sealed class CodexAccounting(List<TokenEntry> entries)
+internal sealed class CodexAccounting(CodexLedger ledger)
 {
     readonly record struct Counts(long Input, long Read, long Write, long Output)
     {
@@ -24,51 +24,26 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
         }
     }
 
-    sealed class Observation(string key, string turn, Counts usage, Counts? total, bool response)
+    sealed class Observation(Guid key, string turn, Counts usage, Counts? total, bool response)
     {
-        public string Key = key;
+        public Guid Key = key;
         public readonly string Turn = turn;
         public readonly Counts Usage = usage;
         public readonly Counts? Total = total;
         public bool Response = response, Paired;
     }
 
-    // Response ids give cross-file/fork identity. Values point into the existing
-    // entry list; no second copy of the token history is kept.
-    Dictionary<string, int> responses = new(StringComparer.Ordinal);
+    public int Owner { get; } = ledger.NewOwner();
     readonly List<Observation> recent = [];
     readonly Dictionary<string, string> models = new(StringComparer.Ordinal);
-    string model = "unknown", session = "", turn = "", lastEntryModel = "";
-    // Keys never leave the in-memory ledger. Keep the same 128-bit identities
-    // without a verbose per-response prefix and hexadecimal expansion.
-    const string ResponseKey = "r:";
+    string model = "unknown", session = "", turn = "";
     Counts? checkpoint;
-
-    public void Reindex()
-    {
-        responses.Clear(); recent.Clear();
-        rebuildIndex = true;
-    }
-
-    // A large response index is useful only while appending to this file.
-    // Free its buckets before grouping costs for the dashboard.
-    bool rebuildIndex;
-    public void ReleaseIndex()
-    {
-        if (responses.Count < 4096) return;
-        responses = new(StringComparer.Ordinal);
-        rebuildIndex = true;
-    }
-
-    public void IndexResponses()
-    {
-        if (!rebuildIndex) return;
-        rebuildIndex = false;
-        for (int i = 0; i < entries.Count; i++)
-            if (entries[i].Key.StartsWith(ResponseKey, StringComparison.Ordinal)) responses[entries[i].Key] = i;
-    }
-
-    static string Digest(string value) => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(value)).AsSpan(0, 16));
+    // Only the last cumulative count is needed, even for turns with many tool calls.
+    string pendingTurn = "";
+    long pendingOutput;
+    public (DateTimeOffset At, long Output, double Ms)? LastTurn { get; private set; }
+    public void Reindex() => recent.Clear();
+    static Guid Digest(string value) => new(SHA256.HashData(Encoding.UTF8.GetBytes(value)).AsSpan(0,16));
     void SetModel(string value)
     {
         if (string.IsNullOrWhiteSpace(value)) return;
@@ -91,31 +66,11 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
         var exact = total is null ? [] : candidates.Where(x => x.Total == total).ToArray();
         return exact.Length == 1 ? exact[0] : candidates.Length == 1 ? candidates[0] : null;
     }
-    void Store(string key, DateTimeOffset time, string usedModel, Counts usage, DateTimeOffset cutoff, Observation? paired)
+    void Store(Guid key, DateTimeOffset time, string usedModel, Counts usage, DateTimeOffset cutoff, Observation? paired)
     {
         if (usage.Total <= 0 || time < cutoff) return;
-        if (usedModel != lastEntryModel) lastEntryModel = usedModel;
-        var entry = new TokenEntry(key, time, lastEntryModel, usage.Input - usage.Read - usage.Write, usage.Read, usage.Write, 0, usage.Output);
-        if (responses.TryGetValue(key, out int index))
-        {
-            var old = entries[index];
-            // Replayed snapshots cannot add another request or move it into a
-            // different day. Keep the most complete accounting for this response.
-            if (entry.Total >= old.Total) entries[index] = entry with { Time = old.Time, Model = old.Model == "unknown" ? entry.Model : old.Model };
-            return;
-        }
-        if (paired is { Response: false })
-        {
-            index = entries.FindLastIndex(x => x.Key == paired.Key);
-            if (index >= 0)
-            {
-                entries[index] = entry.Model == "unknown" ? entry with { Model = entries[index].Model } : entry;
-                responses[key] = index;
-                return;
-            }
-        }
-        if (key.StartsWith(ResponseKey, StringComparison.Ordinal)) responses[key] = entries.Count;
-        entries.Add(entry);
+        ledger.Store(Owner,key,new TokenEntry("",time,usedModel,usage.Input-usage.Read-usage.Write,usage.Read,usage.Write,0,usage.Output),
+            paired is {Response:false} ? paired.Key : null);
     }
 
     // false means an accounting event existed but its counters were invalid.
@@ -144,15 +99,31 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
             return true;
         }
         if (at is not { } time) return true;
+        if (type == "event_msg" && kind == "task_complete")
+        {
+            string id = p.Get("turn_id").Text();
+            if (time >= cutoff && (LastTurn is null || time >= LastTurn.Value.At))
+            {
+                long output = id.Length > 0 && id == pendingTurn ? pendingOutput : 0;
+                double ms = p.Get("duration_ms").Number() is { } duration &&
+                    p.Get("time_to_first_token_ms").Number() is { } wait && wait >= 0 && duration > wait
+                    ? duration - wait : 0;
+                LastTurn = (time, output, ms);
+            }
+            if (pendingTurn == id) pendingTurn = "";
+            return true;
+        }
         if (type == "token_usage_record")
         {
             var response = p.Get("response_id").Text();
             if (response.Length == 0 || Counts.Parse(p.Get("usage")) is not { } usage) return false;
             string activeTurn = p.Get("turn_id").Text();
+            pendingTurn = activeTurn;
+            pendingOutput = p.Get("turn_token_usage").Get("output_tokens").Count();
             if (activeTurn.Length == 0) activeTurn = turn;
             string owner = p.Get("session_id").Text();
             if (owner.Length == 0) owner = session;
-            string key = ResponseKey + Digest(owner + ":" + response);
+            var key = Digest("r:" + owner + ":" + response);
             Counts? total = Counts.Parse(p.Get("thread_token_usage"));
             var paired = Pair(activeTurn, usage, total, true);
             string usedModel = p.Get("model").Text();
@@ -181,12 +152,11 @@ internal sealed class CodexAccounting(List<TokenEntry> entries)
         if (match is not null)
         {
             match.Paired = true;
-            if (legacyModel.Length > 0 && responses.TryGetValue(match.Key, out int index) && entries[index].Model == "unknown")
-                entries[index] = entries[index] with { Model = legacyModel };
+            if (legacyModel.Length > 0) ledger.FillModel(Owner,match.Key,legacyModel);
             return true;
         }
         if (repeated || amount.Value.Total == 0) return true;
-        string legacyKey = "l:" + Digest($"{time:O}:{cumulative}:{amount}");
+        var legacyKey = Digest($"l:{time:O}:{cumulative}:{amount}");
         Store(legacyKey, time, legacyModel.Length == 0 ? model : legacyModel, amount.Value, cutoff, null);
         Remember(new(legacyKey, turn, amount.Value, cumulative, false));
         return true;

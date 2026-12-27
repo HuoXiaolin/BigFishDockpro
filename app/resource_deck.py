@@ -38,6 +38,8 @@ class DeckBridge(QObject):
         self.providers=[];self.media={};self.cover=QPixmap();self.levels=[0.]*8;self.status='正在连接…'
         self.local_providers=[];self.gateway=None;self.idling=False
         self.ai_revision=0;self.ball_quota=None
+        self.last_codex_scan = None
+        self.codex_failure = None
         from resource_quota_day import QuotaDayHistory
         self.quota_history=QuotaDayHistory(Path(owner.runtime.api.CONFIG_DIR)/'deck-data')
         self.quota_midnight=QTimer(self);self.quota_midnight.setSingleShot(True);self.quota_midnight.setTimerType(Qt.PreciseTimer)
@@ -237,6 +239,28 @@ class DeckBridge(QObject):
             try:self.accept(json.loads(line.decode('utf-8-sig')))
             except (ValueError,TypeError,KeyError,AttributeError):continue
 
+    def codex_scan_status(self, row):
+        account = row.get('subscriptionAccountKey')
+        if self.last_codex_scan and self.last_codex_scan[0] != account:
+            self.last_codex_scan = None
+        if row.get('usageAvailable') and row.get('usageComplete', True):
+            self.last_codex_scan = (account, datetime.now().strftime('%m-%d %H:%M'))
+            self.codex_failure = None
+            return
+        if self.last_codex_scan:
+            row['lastCompleteScan'] = self.last_codex_scan[1]
+        scan = row.get('scan') or {}
+        stage = scan.get('stage')
+        # Only write a failure transition and the fixed diagnostic fields.
+        if stage in ('partial', 'scan-budget', 'scan-error', 'projection') and stage != self.codex_failure:
+            self.codex_failure = stage
+            log = getattr(self.owner.runtime.api, 'log', None)
+            if log:
+                values = ' '.join(f'{key}={scan[key]}' for key in
+                                  ('files','bytes','elapsedMs','heapLimit','peakWorkingSet')
+                                  if isinstance(scan.get(key), int))
+                log(f'Codex 本机统计 {stage} {values}')
+
     def accept(self,data):
         kind=data.get('type');cfg=self.owner.cfg
         if kind=='prices':
@@ -268,6 +292,10 @@ class DeckBridge(QObject):
                 self.local_providers = [row, *others][:7]
             else:
                 self.local_providers = data.get('providers', [])[:7]
+            for i, provider in enumerate(self.local_providers):
+                if provider.get('id') == 'Codex':
+                    self.local_providers[i] = dict(provider)
+                    self.codex_scan_status(self.local_providers[i])
             self.ai_status='更新于 '+str(data.get('at',''))[11:19]
             self.quota_history.observe(self.local_providers)
             self.provider_rows_changed();return

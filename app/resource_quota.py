@@ -195,6 +195,21 @@ def daily_text(daily):
     return text
 
 
+def codex_speed(row):
+    sample = row.get('speed')
+    if row.get('id') != 'Codex' or not isinstance(sample, dict):
+        return ''
+    try:
+        output, ms = float(sample['output']), float(sample['elapsedMs'])
+        if output > 0 and ms > 0 and isfinite(ms):
+            rate = output * 1000 / ms
+            if isfinite(rate):
+                return f'{rate:.1f}' if rate >= .1 else '<0.1'
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    return ''
+
+
 def quota_display_rows(bridge, cfg):
     """Keep the configured Codex entry reachable even before the first valid reply."""
     rows = bridge.providers if bridge else []

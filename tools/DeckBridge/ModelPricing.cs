@@ -121,6 +121,7 @@ internal static partial class Program
                 { PriceStatus(error ?? "手动价格保存失败。"); return; }
             }
             else { PriceStatus("不支持的价格操作。"); return; }
+            CodexTotals.Invalidate();
             if (AiEnabled) NextAi = DateTimeOffset.MinValue;
             PriceStatus(action == "save" ? "手动单价已保存。" : "已取消手动定价。", true);
         }

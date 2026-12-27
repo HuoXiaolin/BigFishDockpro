@@ -8,14 +8,16 @@ namespace BrimDeck.Core;
 internal sealed class AccountingJsonLines(Stream stream, int limit)
 {
     readonly byte[] buffer = new byte[32 * 1024];
+    readonly ArrayBufferWriter<byte> scratch = new(128);
+    readonly ArrayBufferWriter<byte> projection = new(1024);
     int cursor, count;
     public long Position { get; private set; } = stream.Position;
     static readonly HashSet<string> Containers = new(StringComparer.Ordinal)
-    { "payload", "message", "usage", "info", "rate_limits", "primary", "secondary", "total_token_usage", "last_token_usage", "cache_creation", "cost", "thread_settings", "thread_token_usage" };
+    { "payload", "message", "usage", "info", "rate_limits", "primary", "secondary", "total_token_usage", "last_token_usage", "cache_creation", "cost", "thread_settings", "thread_token_usage", "turn_token_usage" };
     static readonly HashSet<string> Scalars = new(StringComparer.Ordinal)
     {
         "timestamp", "type", "id", "uuid", "role", "stopReason", "model", "provider", "limit_id", "plan_type",
-        "session_id", "thread_id", "turn_id", "response_id",
+        "session_id", "thread_id", "turn_id", "response_id", "duration_ms", "time_to_first_token_ms",
         "used_percent", "window_minutes", "resets_at", "reset_after_seconds",
         "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens",
         "cache_read_input_tokens", "cache_creation_input_tokens", "cache_write_input_tokens", "ephemeral_1h_input_tokens",
@@ -24,7 +26,9 @@ internal sealed class AccountingJsonLines(Stream stream, int limit)
     static bool Keep(string parent, string name) => parent switch
     {
         "" => name is "timestamp" or "type" or "id" or "uuid" or "message" or "payload" or "model" or "provider" or "usage",
-        "payload" => name is "type" or "model" or "info" or "rate_limits" or "id" or "session_id" or "thread_id" or "turn_id" or "response_id" or "usage" or "thread_token_usage" or "thread_settings",
+        "payload" => name is "type" or "model" or "info" or "rate_limits" or "id" or "session_id" or "thread_id" or "turn_id" or "response_id" or "usage" or "thread_token_usage" or "thread_settings"
+            or "turn_token_usage" or "duration_ms" or "time_to_first_token_ms",
+        "turn_token_usage" => name == "output_tokens",
         "thread_settings" => name == "model",
         "message" => name is "role" or "stopReason" or "timestamp" or "usage" or "model" or "provider" or "id",
         "info" => name is "total_token_usage" or "last_token_usage" or "model",
@@ -40,16 +44,16 @@ internal sealed class AccountingJsonLines(Stream stream, int limit)
     void Spaces() { while (Peek() is 9 or 13 or 32) Pop(); }
     void Expect(int value) { if (Peek() != value) throw new JsonException(); Pop(); }
 
-    byte[] ReadString(int maximum)
+    ReadOnlySpan<byte> ReadString(int maximum)
     {
-        var bytes = new ArrayBufferWriter<byte>(128); Expect('"'); bytes.Write("\""u8);
+        var bytes = scratch; bytes.ResetWrittenCount(); Expect('"'); bytes.Write("\""u8);
         bool escaped = false;
         while (true)
         {
             int value = Peek(); if (value < 0 || value == '\n') throw new JsonException();
             Pop(); bytes.GetSpan(1)[0] = (byte)value; bytes.Advance(1);
             if (bytes.WrittenCount > maximum) throw new JsonException();
-            if (!escaped && value == '"') return bytes.WrittenSpan.ToArray();
+            if (!escaped && value == '"') return bytes.WrittenSpan;
             escaped = !escaped && value == '\\';
         }
     }
@@ -96,17 +100,17 @@ internal sealed class AccountingJsonLines(Stream stream, int limit)
             { writer.WritePropertyName(name); Object(writer, output, depth + 1, name); }
             else if (Keep(parent, name) && Scalars.Contains(name) && Peek() is not ('{' or '['))
             {
-                byte[] value;
+                ReadOnlySpan<byte> value;
                 if (Peek() == '"') value = ReadString(4096);
                 else
                 {
-                    var token = new ArrayBufferWriter<byte>(32);
+                    var token = scratch; token.ResetWrittenCount();
                     while (Peek() >= 0 && Peek() is not (',' or '}' or '\n' or '\r'))
                     {
                         token.GetSpan(1)[0] = (byte)Pop(); token.Advance(1);
                         if (token.WrittenCount > 128) throw new JsonException();
                     }
-                    value = token.WrittenSpan.ToArray();
+                    value = token.WrittenSpan;
                 }
                 writer.WritePropertyName(name); writer.WriteRawValue(value);
             }
@@ -118,17 +122,17 @@ internal sealed class AccountingJsonLines(Stream stream, int limit)
         Expect('}'); writer.WriteEndObject();
     }
     // Incomplete last lines are not committed: the append reader retries them.
-    public bool Next(out byte[]? json, out bool invalid)
+    public bool Next(out ReadOnlyMemory<byte> json, out bool invalid)
     {
-        json = null; invalid = false; Spaces(); if (Peek() < 0) return false;
-        var output = new ArrayBufferWriter<byte>(1024);
+        json = default; invalid = false; Spaces(); if (Peek() < 0) return false;
+        var output = projection; output.ResetWrittenCount();
         try
         {
             using var writer = new Utf8JsonWriter(output);
             if (Position == 0 && Peek() == 0xef) { Expect(0xef); Expect(0xbb); Expect(0xbf); }
             Object(writer, output, 0); writer.Flush(); Spaces();
             if (Peek() != '\n') throw new JsonException();
-            json = output.WrittenSpan.ToArray();
+            json = output.WrittenMemory;
         }
         catch (JsonException) { invalid = true; }
         while (Peek() >= 0 && Peek() != '\n') Pop();

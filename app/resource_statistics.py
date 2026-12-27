@@ -9,7 +9,7 @@ from resource_charts import sync_note_controls
 from resource_options import page_columns
 from resource_pages import CapsuleScrollArea,token_text,cost_text,cost_note,cost_label,reset_text
 from resource_usage import HEATMAP_WEEKS,aggregate,heatmap_days
-from resource_quota import amount_label, amount_text, provider_plan_name, quota_color, quota_display_rows, quota_window, remaining_percent, subscription_end_text, tray_metric_key, used_percent
+from resource_quota import amount_label, amount_text, codex_speed, provider_plan_name, quota_color, quota_display_rows, quota_window, remaining_percent, subscription_end_text, tray_metric_key, used_percent
 from resource_status import today_ring_ink
 from resource_provider_icons import paint_provider_mark
 import reset_credits
@@ -368,7 +368,7 @@ class UsageSummary(QWidget):
     def fit_rows(self):
         self.columns=2 if self.width()>=284 else 1
         self.row_height=36 if self.columns==1 else 54
-        self.setFixedHeight(4*self.row_height//self.columns)
+        self.setFixedHeight(4*self.row_height//self.columns + (26 if getattr(self.view,'speed_text','') else 0))
 
     def resizeEvent(self,event):
         self.fit_rows()
@@ -388,6 +388,12 @@ class UsageSummary(QWidget):
             label = '本机 Token' if local else 'Token'
             note = self.view.local_status or '暂无用量记录'
             fields = [(label, '—', note), *[(key, '—', '') for key, _, _ in fields[1:]]]
+        if self.view.local_status:
+            label,value,_ = fields[1]
+            fields[1] = (label,value,self.view.last_scan)
+            if data['available']:
+                label,value,_ = fields[0]
+                fields[0] = (label,value,'仅统计可读记录')
         values=(('#104bad','#5436a3','#006353','#12556d') if c['light']
                 else ('#80d9ff','#e0c2ff','#64f2cc','#88eafa'))
         for i,(label,value,note) in enumerate(fields):
@@ -406,6 +412,14 @@ class UsageSummary(QWidget):
             text(p,QRectF(x,y+3,w-19,14),label,c['muted'],10)
             text(p,QRectF(x,y+16,w-19,22),value,ink,16,True)
             text(p,QRectF(x,y+37,w-19,14),note,c['muted'],9)
+
+        if self.view.speed_text:
+            y=self.height()-26
+            p.setPen(QPen(rule,1))
+            p.drawLine(QPointF(10,y),QPointF(self.width()-10,y))
+            label='Codex 上轮平均输出' if self.width()>=240 else '上轮均速'
+            text(p,QRectF(10,y,self.width()-124,25),label,c['muted'],10)
+            text(p,QRectF(self.width()-114,y,104,25),self.view.speed_text,values[3],11,True,Qt.AlignRight)
 
 
 class UsageCharts(QWidget):
@@ -468,6 +482,7 @@ class UsageCharts(QWidget):
         if 0<=self.hover<len(self.bars):
             _,day,value=self.bars[self.hover]
             amount=cost_text(series[self.hover][1],currency=False) if metric=='cost' else number(value)
+            if not series[self.hover][1]:amount='—'
             label=day.replace('T',' ')+(':00' if 'T' in day else '')+'  '+amount
             text(p,QRectF(x,113+offset,w,14),label,c['ink'],9,False,Qt.AlignRight)
 
@@ -772,15 +787,25 @@ class StatisticsView(QWidget):
         if key!=getattr(self,'data_key',None):self.data=aggregate(rows,self.period,selected,today);self.data_key=key
         display_rows = quota_display_rows(bridge, getattr(self.owner.service, 'cfg', {}))
         visible = self.quota_rows(display_rows, selected)
-        codex = any(row['id'] == 'Codex' for row in visible)
+        codex_row = next((row for row in visible if row['id'] == 'Codex'), None)
+        codex = codex_row is not None
+        self.speed_text = ((codex_speed(codex_row) or '—') + ' Token/s') if codex else ''
+        self.summary.fit_rows()
         self.official.setVisible(codex)
         if codex:
             self.official.setText('Codex 用量 ↗' if len(visible) > 1 else '官方用量 ↗')
         self.layout_controls()
         self.quotas.refresh(visible)
-        self.local_status = ''
-        if len(visible) == 1 and codex and not visible[0].get('usageAvailable'):
-            self.local_status = visible[0].get('usageNote') or '本机统计暂不可用'
+        self.local_status = self.last_scan = ''
+        for row in visible:
+            if row['id'] != 'Codex':
+                continue
+            if not row.get('usageAvailable'):
+                self.local_status = row.get('usageNote') or '本机统计暂不可用'
+            elif not row.get('usageComplete', True):
+                self.local_status = '仅统计可读记录。' + (row.get('usageNote') or '')
+            if self.local_status and row.get('lastCompleteScan'):
+                self.last_scan = '上次完整 ' + row['lastCompleteScan']
         for key,b in self.ranges.items():b.setChecked(key==self.period)
         self.period_selector.blockSignals(True)
         self.period_selector.setCurrentIndex(self.period_selector.findData(self.period))
@@ -791,9 +816,10 @@ class StatisticsView(QWidget):
         note='按时间和工具查看 Token、调用与参考费用。费用采用来源记录或模型单价估算，模型明细列出各模型的计价情况。'
         if codex:
             note=('Codex 账号总用量按官方额度周期显示，涵盖同一账号的各台设备，部分额度与 ChatGPT 共享。'
-                  '时间筛选仅影响本机 Codex 会话的 Token、调用和参考费用。估算金额不代表订阅扣费。')
+                  '时间筛选仅影响本机 Codex 会话的 Token、调用和参考费用。估算金额不代表订阅扣费。'
+                  '\n上轮平均输出按本机最近完成的 Codex 回合计算，含推理 Token，扣除首个 Token 等待时间，包含中途工具耗时。缺少计时数据时显示横线。')
         if self.local_status:
-            note += '\n' + self.local_status
+            note += '\n' + self.local_status + (' · ' + self.last_scan if self.last_scan else '')
         if self.period=='all':note+='「全部」汇总各来源当前可读取的历史。'
         sync_note_controls(self.notes_button, self.note, self.owner.colors)
         self.note.setText(note)

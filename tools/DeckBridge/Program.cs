@@ -66,6 +66,7 @@ internal static partial class Program
         try { MemoryBudget.Install(); }
         catch (Exception) { Emit(new { type = "memory_error", message = "无法启用工作集上限，AI / 音乐组件已停止" }); return; }
         if (args.Contains("--self-test")) { SelfTest(); return; }
+        CodexLedger.StreamSnapshots = true;
         Data = args.Length > 0 ? args[0] : Path.Combine(Path.GetTempPath(), "BigFishDeckBridge");
         // This is a headless adapter. A dispatcher provides the STA message loop
         // needed by media APIs without constructing WPF's Application/UI services.
@@ -244,7 +245,9 @@ internal static partial class Program
                     // Allow the account reading to survive an oversized local cost projection.
                     var quota = codex.Quota.Copy();
                     quota.Entries = [];
-                    accountOnly = new(codex.Entry, quota, new(ProviderId.Codex) { UsageComplete = false, UsageNote = "本机会话统计暂不可用" });
+                    var unavailable = new ProviderSnapshot(ProviderId.Codex) { UsageComplete = false, UsageNote = "本机会话统计暂不可用" };
+                    if (codex.Usage.Details.TryGetValue("scan",out var stats)) unavailable.Details["scan"]=stats;
+                    accountOnly = new(codex.Entry, quota, unavailable);
                 }
             }
             if (!AiEnabled || key != ProviderKey || since != UsageSince || cancellation.IsCancellationRequested) return;
@@ -253,6 +256,9 @@ internal static partial class Program
             // Publish cached costs immediately. Summarize has also identified
             // the models whose first-party endpoints need a price check.
             if (AutoPrices) _ = UpdatePrices(false);
+            // A slow initial history scan must not immediately trigger another poll.
+            if (NextAi != DateTimeOffset.MinValue && NextAi <= DateTimeOffset.UtcNow)
+                NextAi = DateTimeOffset.UtcNow.AddSeconds(60);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -265,6 +271,12 @@ internal static partial class Program
             }
             if (accountOnly != null)
             {
+                if (accountOnly.Usage.Details.TryGetValue("scan",out var stats))
+                {
+                    var fields=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(stats)!;
+                    fields["stage"]=JsonSerializer.SerializeToElement("projection");
+                    accountOnly.Usage.Details["scan"]=JsonSerializer.Serialize(fields);
+                }
                 var account = Provider(accountOnly, DateTime.Today, codexAccount.Credits, codexAccount.Plan,
                     codexAccount.PeriodEnd, codexAccount.AccountKey);
                 Emit(new { type = "ai_quota", at = DateTimeOffset.Now, provider = account });
@@ -278,7 +290,9 @@ internal static partial class Program
     static object Provider(DashboardColumn c, DateTime today, ResetCreditReading? resetCredits = null, string codexPlan = "", DateTimeOffset? subscriptionEndsAt = null, string accountKey = "")
     {
         var isCodex = c.Entry.Id == ProviderId.Codex;
-        var localRates = isCodex && Prices != null ? new CodexPricing(Prices, accountKey.Length > 0) : null;
+        var totals = isCodex && Prices != null && CodexLedger.Stream(c.Usage) is { } ledger
+            ? CodexTotals.Read(ledger, today, Prices, accountKey.Length > 0) : null;
+        var localRates = totals == null && isCodex && Prices != null ? new CodexPricing(Prices, accountKey.Length > 0) : null;
         object Summary(IEnumerable<TokenEntry> entries)
         {
             var list = entries.ToList();
@@ -292,15 +306,17 @@ internal static partial class Program
         var plan = isCodex && !string.IsNullOrWhiteSpace(codexPlan) ? codexPlan : c.Quota.Plan;
         var stale = c.Quota.IsStale || (isCodex && !c.Quota.LiveQuota && c.Quota.Quotas.Count > 0);
         JsonElement? quotaDayStart = isCodex && c.Usage.Details.TryGetValue("quotaDayStart", out var first) ? JsonSerializer.Deserialize<JsonElement>(first) : null;
-        return new { id = c.Entry.Id.ToString(), name = c.Entry.Name, plan, status = c.Quota.StatusLabel, note = c.Quota.Status,
+        JsonElement? speed = isCodex && c.Usage.Details.TryGetValue("codexSpeed", out var timing) ? JsonSerializer.Deserialize<JsonElement>(timing) : null;
+        JsonElement? scan = isCodex && c.Usage.Details.TryGetValue("scan", out var diagnostic) ? JsonSerializer.Deserialize<JsonElement>(diagnostic) : null;
+        return new { id = c.Entry.Id.ToString(), name = c.Entry.Name, plan, scan, speed, status = c.Quota.StatusLabel, note = c.Quota.Status,
             stale, quotaAt = c.Quota.QuotaTime, quotaDayStart, source = c.Quota.Source, usageNote = c.Usage.UsageNote, usageAvailable = c.Usage.UsageAvailable, usageComplete = c.Usage.UsageComplete, historyStart = c.Usage.UsageStart?.ToString("yyyy-MM-dd"), allHistory = AllHistory,
             resetCredits = isCodex ? resetCredits : null,
             subscriptionEndsAt = isCodex && subscriptionEndsAt > DateTimeOffset.UtcNow ? subscriptionEndsAt?.ToUniversalTime() : null,
             subscriptionAccountKey = isCodex ? accountKey : null,
             quotas = c.Quota.Metrics.Select(m => new { id = m.Id, label = m.Label, window = m.Window, kind = m.Kind.ToString().ToLowerInvariant(), percent = m.UsedPercent, value = m.ValueText, reset = m.ResetAt, detail = m.Description }),
-            today = Summary(c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date == today)), week = Summary(c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date >= today.AddDays(-6))),
-            hours = c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date >= today.AddDays(-1)).GroupBy(t => t.Time.LocalDateTime.ToString("yyyy-MM-dd'T'HH")).Select(g => new { date = g.Key, summary = Summary(g) }).ToArray(),
-            days = c.Usage.Entries.GroupBy(t => (day: t.Time.LocalDateTime.ToString("yyyy-MM-dd"), t.Model)).Select(g => new { date = g.Key.day, model = g.Key.Model, summary = Summary(g) }).ToArray() };
+            today = totals?.Today ?? Summary(c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date == today)), week = totals?.Week ?? Summary(c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date >= today.AddDays(-6))),
+            hours = totals?.Hours ?? c.Usage.Entries.Where(t => t.Time.LocalDateTime.Date >= today.AddDays(-1)).GroupBy(t => t.Time.LocalDateTime.ToString("yyyy-MM-dd'T'HH")).Select(g => new { date = g.Key, summary = Summary(g) }).ToArray(),
+            days = totals?.Days ?? c.Usage.Entries.GroupBy(t => (day: t.Time.LocalDateTime.ToString("yyyy-MM-dd"), t.Model)).Select(g => new { date = g.Key.day, model = g.Key.Model, summary = Summary(g) }).ToArray() };
     }
 
     static async void Changed()

@@ -121,7 +121,52 @@ static class CodexAccountingTests
             File.AppendAllText(file, Record(2, "r0", u) + Record(3, "r4099", u) + Record(4, "extra", u));
             s = Read(reader);
             Check(s.Entries.Count == 4101 && s.Entries.Count(e => e.Time == at.AddSeconds(1)) == 4100,
-                "rebuilding a released response index preserves call identity and time");
+                "incremental replay preserves call identity and time");
+            CodexLedger.StreamSnapshots = true;
+            try
+            {
+                reader = new LogReader();
+                using var prices = new Pricing(root);
+                JsonElement Totals(long expected)
+                {
+                    var snapshot = Read(reader);
+                    var ledger = CodexLedger.Stream(snapshot)!;
+                    var totals = CodexTotals.Read(ledger, at.LocalDateTime.Date, prices, false);
+                    var day = JsonSerializer.SerializeToElement(totals.Today);
+                    Check(snapshot.UsageComplete && day.GetProperty("tokens").GetInt64() == expected &&
+                        JsonSerializer.SerializeToElement(totals.Week).GetProperty("tokens").GetInt64() == expected,
+                        "64-bit streaming totals and price cache");
+                    return day;
+                }
+                File.WriteAllText(file, Context(0,"gpt-5.4") + Record(1,"big",Usage(10_000_000_000,9_000_000_000,1)));
+                var fork = Path.Combine(sessions,"fork.jsonl");
+                File.Copy(file,fork);
+                Check(Totals(10_000_000_001).GetProperty("records").GetInt32()==1,"duplicate across files");
+                File.AppendAllText(file,Record(2,"small",u));
+                Totals(10_000_000_111);
+                Totals(10_000_000_111);
+                File.WriteAllText(file, Context(0,"gpt-5.4") + Record(3,"changed",Usage(10,1,2)));
+                Totals(10_000_000_013);
+                File.Delete(fork);
+                Totals(12);
+            }
+            finally { CodexLedger.StreamSnapshots=false; }
+            var timingReader = new LogReader();
+            string Timed(int sec, int output) => Line(sec, "token_usage_record", new
+            { turn_id = "speed", response_id = $"speed-{sec}", usage = u, turn_token_usage = new { output_tokens = output } });
+            string End(int sec, string id, int wait) => Line(sec, "event_msg", new
+            { type = "task_complete", turn_id = id, duration_ms = 11000, time_to_first_token_ms = wait });
+            File.WriteAllText(file, Timed(1, 10) + Timed(2, 20));
+            Check(!Read(timingReader).Details.ContainsKey("codexSpeed"), "unfinished turn");
+            File.AppendAllText(file, End(12, "speed", 1000));
+            string sample = Read(timingReader).Details["codexSpeed"];
+            var speed = JsonSerializer.Deserialize<JsonElement>(sample);
+            Check(speed.GetProperty("output").GetInt64() == 20 && speed.GetProperty("elapsedMs").GetDouble() == 10000 &&
+                Read(timingReader).Details["codexSpeed"] == sample, "incremental speed and cached refresh");
+            File.AppendAllText(file, Timed(13, 10) + End(14, "other", 1));
+            Check(!Read(timingReader).Details.ContainsKey("codexSpeed"), "different turn");
+            File.AppendAllText(file, End(15, "speed", 11000));
+            Check(!Read(timingReader).Details.ContainsKey("codexSpeed"), "no generation time");
             CheckPricing(root, at);
         }
         finally { Directory.Delete(root, recursive: true); }
