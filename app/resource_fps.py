@@ -8,6 +8,7 @@ import os
 import subprocess
 import time
 import uuid
+from resource_updates import refresh_reading
 from PyQt5.QtCore import QObject,QTimer,Qt,pyqtSignal
 from background_worker import BackgroundWorker
 from component_traces import stop_trace
@@ -240,7 +241,7 @@ class FrameMonitor(QObject):
         value,name,at=result if result else (None,status,0.)
         changed=(value,name)!=(self.value,self.name)
         self.value,self.name,self.at=value,name,at
-        if changed:self.owner.display()
+        if changed:refresh_reading(self.owner, 'resources')
 
     def update_value(self,info):
         if not self.closed and self.sender() is self.job:

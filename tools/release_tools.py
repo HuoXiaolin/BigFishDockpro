@@ -18,7 +18,9 @@ SOURCE_FILES=SOURCE_ROOT_FILES+sorted(path.relative_to(ROOT).as_posix() for dire
 def prepare():
     metadata = json.loads((ROOT/'version.json').read_text(encoding='utf-8'))
     today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date().isoformat()
-    if metadata.get('last_successful_release_date') != today:
+    # A manually selected development version is consumed only by the next
+    # successful delivery, when generated/version.json replaces the source.
+    if not metadata.pop('pending_release', False) and metadata.get('last_successful_release_date') != today:
         major, minor, patch = map(int, metadata['version'].split('.'))
         patch += 1
         if patch >= 10:

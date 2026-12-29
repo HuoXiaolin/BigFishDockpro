@@ -226,6 +226,8 @@ class EdgeHandle(QWidget):
         menu_heading(menu,'闪念胶囊')
         menu.addAction('记一条闪念',lambda:self.service.open(compose=True))
         menu.addAction('查看闪念',lambda:self.service.open())
+        from settings_menu import add_quick_menu
+        add_quick_menu(menu, self.service.runtime, 'flash')
         menu.addAction('闪念设置…',lambda:open_preferences(self.service.runtime,'flash'))
         menu.addSeparator()
         window=menu_group(menu,'贴边与交互','corner')

@@ -420,10 +420,10 @@ class DisplayLayout:
             if not sip.isdeleted(component):
                 component.reposition()
                 component.refresh_timer.start()
-        for component in (runtime.flash,runtime.resources,runtime.spectrum,runtime.daily_picture,runtime.custom_cards):
+        for component in (vars(runtime).get('flash'),runtime.resources,runtime.spectrum,runtime.daily_picture,runtime.custom_cards):
             if component is not None:
                 component.reposition()
-        runtime.watermarks.sync()
+        runtime.sync_watermarks()
         dialog=getattr(runtime.tray,'settings_dialog',None)
         if dialog is not None and not sip.isdeleted(dialog):
             dialog.adapt_interface()

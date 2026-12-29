@@ -57,6 +57,8 @@ class ConfigStore:
         self.backup = self.path.with_name('config.last-good.json')
         self.damaged = self.path.with_name('config.corrupt.json')
         self.log = log
+        from config_writer import ConfigWriter
+        self.writer = ConfigWriter(self)
         self.blocked = False
         self.message = ''
         self._preserved = None
@@ -77,6 +79,8 @@ class ConfigStore:
                 self.log('无法保留损坏配置：'+str(failure))
 
     def load(self, defaults, missing_defaults=None, migrate=None, first_run=None):
+        # Explicit reloads must observe the latest accepted interaction.
+        self.writer.sync()
         self.blocked = False
         self.message = ''
         self._preserved = None
@@ -112,7 +116,12 @@ class ConfigStore:
                 result[key] = data[key]
         return result
 
-    def save(self, data, explicit_recovery=False):
+    def save(self, data, explicit_recovery=False, *, background=False):
+        if background and not explicit_recovery:
+            return self.writer.submit(data)
+        return self.writer.sync(data, explicit_recovery=explicit_recovery)
+
+    def _write(self, data, explicit_recovery=False):
         try:
             # Folding persists the same configuration as the settings dialog.
             # Keep the C encoder fast path and both atomic recovery writes.

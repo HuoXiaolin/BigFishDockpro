@@ -8,6 +8,7 @@ DOCK_GLASS={'theme','dock_material','theme_color','transparency','glass','clear_
 
 def apply_changes(tray,api,previous):
     cfg=tray.cfg;changed={key for key in set(previous)|set(cfg) if previous.get(key)!=cfg.get(key)}
+    changed.difference_update(('settings_recent', 'settings_favorites'))
     dock=tray.dock
     if not changed:return changed
     if 'lang' in changed:api.set_lang(cfg['lang'])
@@ -23,21 +24,25 @@ def apply_changes(tray,api,previous):
         dock.refresh_geometry()
     elif changed&DOCK_GLASS:dock.start_backdrop();dock.update()
     elif changed & {'magnify','motion_enabled'}:dock._recalc();dock._kick()
-    else:dock.update()
+    elif any(key.startswith('dock_') for key in changed) or changed & {'lang','show_name','layer','adaptive_text_material'}:
+        dock.update()
     if 'layer' in changed:dock.apply_layer()
     if 'running_dots' in changed:
         if not cfg['running_dots']:dock.running.clear();dock.update()
         dock.sync_background_polling(refresh=True)
     runtime=getattr(tray,'runtime',None)
     if runtime:runtime.apply_settings(changed)
-    if hasattr(dock,'extras'):dock.extras.sync_clock()
+    if hasattr(dock,'extras') and (changed & (DOCK_LAYOUT | DOCK_GLASS | {'lang','motion_enabled','dock_visible'})
+                                   or any(key.startswith('dock_clock') for key in changed)):
+        dock.extras.sync_clock()
     return changed
 
 
-def save_changes(tray,api,changes):
+def save_changes(tray,api,changes,*,interactive=False):
     previous=dict(tray.cfg);candidate=dict(previous,**changes)
     if candidate==previous:return True
-    if api.save_config(candidate) is False:return False
+    if (api.save_config(candidate, background=True) if interactive else api.save_config(candidate)) is False:
+        return False
     tray.cfg.update(candidate);apply_changes(tray,api,previous)
     sync_main_fields(tray,changes)
     return True
@@ -55,3 +60,5 @@ def sync_main_fields(tray,changes):
         for key, value in changes.items():
             if key in dialog._runtime_switch_baseline:
                 dialog._runtime_switch_baseline[key] = value
+        if getattr(dialog, 'hub', None) and dialog.in_hub():
+            dialog.hub.external_update(changes)

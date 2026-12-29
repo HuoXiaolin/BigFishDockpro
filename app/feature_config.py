@@ -5,6 +5,7 @@ from grok_face_model import DEFAULTS as GROK_DEFAULTS, normalize as normalize_gr
 from update_sources import DEFAULT_SOURCE
 from quick_actions import DEFAULT_ORDER,normalize_order
 import idle_fade_options
+from settings_quick import DEFAULT_FAVORITES, clean_lists
 from panel_preferences import FOLD_SIZE_RANGE, CARD_FOLD_SIZE
 from spectrum_palettes import SPECTRUM_COLOR_MODES, SPECTRUM_PALETTES, SPECTRUM_STYLES
 RING_HEIGHT_MAX = 140
@@ -18,6 +19,7 @@ WATERMARK_RANGES = {'watermark_size': (8, 160), 'watermark_angle': (-180, 180),
 WATERMARK_TEXT_LIMIT = 256
 
 DEFAULTS = {
+    'settings_favorites': list(DEFAULT_FAVORITES), 'settings_recent': [],
     'flash_enabled':False, 'flash_appearance_source':'custom', 'flash_backdrop_mode':'dynamic',
     'flash_palette':'theme', 'flash_side':'right', 'flash_color':'blue',
     'flash_auto_hide':True, 'flash_edge_hide':True, 'flash_delay':2, 'flash_drop':True, 'flash_layout':{}, 'flash_entries':[], 'flash_draft':{},
@@ -111,6 +113,7 @@ def normalize(cfg):
         if result.get(theme) == 'follow': result[theme] = 'auto'
     for key, value in DEFAULTS.items():
         result.setdefault(key, value.copy() if isinstance(value,(list,dict)) else value)
+    clean_lists(result)
     if type(result['dock_app_search']) is not bool:result['dock_app_search'] = False
     if type(result['taskbar_text_auto']) is not bool:result['taskbar_text_auto'] = False
     if type(result['card_edge_hide']) is not bool:result['card_edge_hide'] = False

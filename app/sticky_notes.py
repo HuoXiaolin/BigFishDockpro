@@ -150,6 +150,11 @@ class NoteWindow(QWidget):
         todo_layout.addWidget(label('待办清单','section'));self.todos=QListWidget();self.todos.setObjectName('NoteTodos');todo_layout.addWidget(self.todos,1)
         self.todo_input=QLineEdit();self.todo_input.setPlaceholderText('输入待办，按 Enter 添加');self.todo_input.returnPressed.connect(self.add_todo);todo_layout.addWidget(self.todo_input)
         self.pages.addWidget(self.todo_page);self.layout_box.addWidget(self.pages,1);self.todos.itemChanged.connect(self.toggle_todo)
+        if not self.embedded:
+            # Both editor pages scroll. The inactive page's minimum size must
+            # not enlarge a small desktop note after restoring its geometry.
+            from PyQt5.QtWidgets import QSizePolicy
+            self.pages.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Ignored)
 
         footer=QHBoxLayout();self.status=QLabel('');self.status.setWordWrap(True);footer.addWidget(self.status,1)
         self.retry=self.tool('↻','立即保存 / 重试',self.manager.flush);footer.addWidget(self.retry)
@@ -360,6 +365,8 @@ class NoteWindow(QWidget):
         from ui_style import menu_group,menu_heading
         menu=AlignedMenu(self)
         menu_heading(menu,'桌面便签')
+        from settings_menu import add_quick_menu
+        add_quick_menu(menu, self.manager.runtime, 'notes')
         menu.addAction('便签设置…').triggered.connect(self.open_settings)
         menu.addAction('新建便签').triggered.connect(self.manager.new)
         menu.addAction('便签管理…').triggered.connect(self.manager.manage)

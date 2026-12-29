@@ -1,6 +1,7 @@
 """Background weather updates for the enabled resource capsule or card."""
 from datetime import datetime
 
+from resource_updates import refresh_reading
 from PyQt5.QtCore import QObject, QTimer, Qt
 
 
@@ -58,7 +59,7 @@ class ResourceExtras(QObject):
         self.weather=[row for row in self.weather if not row.get('located')]
         self.schedule_expiry()
         self.refresh_weather()
-        self.service.display()
+        refresh_reading(self.service, 'weather')
 
     def located_city(self):
         return self.location_name or next((row['name'] for row in self.weather if row.get('located')),None)
@@ -93,7 +94,7 @@ class ResourceExtras(QObject):
     def expire_warnings(self):
         if self.closed:return
         self.schedule_expiry()
-        self.service.display()
+        refresh_reading(self.service, 'weather')
 
     def update_forecast_reminders(self, now):
         cfg = self.service.cfg
@@ -148,7 +149,7 @@ class ResourceExtras(QObject):
             self.weather=[row for row in self.weather if not row.get('located')]
             self.schedule_expiry()
         self.location_status=status
-        self.service.display()
+        refresh_reading(self.service, 'weather')
     def receive_weather(self,rows):
         if self.closed or self.sender() is not self.weather_job:return
         if self.weather_job:
@@ -176,7 +177,7 @@ class ResourceExtras(QObject):
             updated.append(row)
         self.weather=updated
         self.schedule_expiry()
-        self.service.display()
+        refresh_reading(self.service, 'weather')
         if new_condition and self.service.cfg['resource_weather_alert_sound']:
             self.service.play_reminder_sound('weather')
         elif new_condition and self.service.cfg['resource_alert_weather']:
@@ -191,7 +192,7 @@ class ResourceExtras(QObject):
         if not self.closed and self.weather_key and self.weather_key[3] and self.service.weather_location.retry_at:
             import math,time
             self.location_retry.start(max(1,math.ceil((self.service.weather_location.retry_at-time.monotonic())*1000)))
-        if not self.closed:self.service.display()
+        if not self.closed:refresh_reading(self.service, 'weather')
     def pause(self):
         self.weather_timer.stop();self.location_retry.stop();self.warning_timer.stop();self.cancel()
     def close(self):

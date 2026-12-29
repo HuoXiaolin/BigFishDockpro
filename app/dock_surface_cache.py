@@ -20,6 +20,11 @@ class _ShelfCache:
         self.candidates = deque(maxlen=24)
         self.bytes = 0
 
+    def trim(self, budget):
+        self.candidates.clear()
+        while self.frames and self.bytes > budget:
+            self.bytes -= self.frames.popitem(last=False)[1][2]
+
     def flat(self, key, dock, bar, bounds, colors, tint, opacity, stops):
         frame = self.frames.get(key)
         if frame is not None:

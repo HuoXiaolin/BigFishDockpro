@@ -62,7 +62,11 @@ def run(api,runtime,root,output,checks):
     assert awareness()==2, 'GUI thread must be per-monitor DPI aware'
     try:
         manager.close()
-        cfg.update(panel_enabled=True,desktop_auto_sort=False,panel_auto_hide=False,merged_panels=False,
+        # Screen tests use 100% reference sizes, independent of the user's
+        # card density or the test machine's actual resolution.
+        from card_metrics import DEFAULT_PROFILE
+        cfg.update(card_scale=100,card_sizing=dict(DEFAULT_PROFILE,area=basis['area'][2:],font_density=1.0,font_size=13),
+                   panel_enabled=True,desktop_auto_sort=False,panel_auto_hide=False,merged_panels=False,
                    merged_active='',desktop_entries=[],disabled_categories=[],icon_size=48,position='custom',custom_bottom=200,
                    desktop_panels=[{'id':'layout-a','name':'布局演示 A','geometry':a['rect'],'compact':False,'locked':True},
                                    {'id':'layout-b','name':'布局演示 B','geometry':b['rect'],'compact':False}],
@@ -74,7 +78,7 @@ def run(api,runtime,root,output,checks):
         assert runtime.dock.ui_mult==1.0
         assert runtime.dock.icon_size==max(12,round(48*.5))
         assert first.list.iconSize().width()==metric(34,.5,12)
-        assert first.query.font().pixelSize()==metric(13,.5,7)
+        assert first.query.font().pixelSize()==metric(13,.5,8)  # card_metrics enforces an 8px minimum
         bar_top,area=runtime.dock.layout_position()
         assert bar_top==area.bottom()+1-100-runtime.dock.bar_h()
         stable=copy.deepcopy(cfg['display_layout'])
@@ -93,7 +97,7 @@ def run(api,runtime,root,output,checks):
         assert (second.ui_factor,second.list.iconSize(),second.query.font().pixelSize())==previous_metrics
         assert cfg['display_layout']['panels']['layout-b']['area']==current['area']
         assert cfg['display_layout']['panels']['layout-b']['rect']==[x+220,y+140,330,210]
-        before=copy.deepcopy(cfg);save=api.save_config;api.save_config=lambda value:False
+        before=copy.deepcopy(cfg);save=api.save_config;api.save_config=lambda value, **options:False
         try:
             second.move(x+230,y+150);second.store_geometry()
             assert cfg==before
@@ -117,7 +121,9 @@ def run(api,runtime,root,output,checks):
         assert manager.windows['layout-a'].geometry().getRect()==(x+100,y+60,400,200)
         assert manager.windows['layout-b'].geometry().getRect()==(x+230,y+150,330,210)
         merged=copy.deepcopy(cfg['display_layout']);merged['merged']=a
-        manager.commit(merged_panels=True,merged_compact=False,merged_active='layout-a',merged_geometry=a['rect'],display_layout=merged)
+        manager.commit(merged_panels=True,merged_compact=False,merged_collapsed=False,
+                       desktop_panels=[dict(row,merged=True) for row in cfg['desktop_panels']],
+                       merged_active='layout-a',merged_geometry=a['rect'],display_layout=merged)
         manager.sync_windows();layout.apply();app.processEvents()
         assert manager.windows['layout-a'].geometry().getRect()==(x+100,y+60,400,200)
         manager.select_page('layout-b');app.processEvents()
@@ -128,6 +134,7 @@ def run(api,runtime,root,output,checks):
         layout.screens=provider;layout.apply();app.processEvents()
         # Same physical 2K screens: 100% external -> 150% notebook means 2/3 logical work area.
         screen=dict(current,area=[x,y,round(w*1.5),round(h*1.5)])
+        cfg['card_sizing']=dict(cfg['card_sizing'],area=screen['area'][2:])
         example=dict(screen,rect=[x+150,y+90,600,330])
         state=copy.deepcopy(cfg['display_layout']);state['merged']=example
         manager.commit(display_layout=state,merged_geometry=example['rect']);layout.apply();app.processEvents()

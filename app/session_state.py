@@ -9,7 +9,7 @@ def save_state(runtime):
         notes.timer.stop()
         runtime.panels.save_visible_geometry(persist=False)
         for window in runtime.time_windows.values():window.save_geometry(persist=False)
-        flash=getattr(runtime,'flash',None)
+        flash=vars(runtime).get('flash')  # Do not create an unused inbox during shutdown.
         if flash and flash.panel is not None and flash.panel.editing:
             from flash_data import normalize_draft
             cfg['flash_draft']=normalize_draft(flash.panel.draft(),strict=True)

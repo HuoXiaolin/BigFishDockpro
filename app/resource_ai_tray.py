@@ -123,6 +123,8 @@ class AiTray(QObject):
         menu_heading(self.menu,'AI 用量')
         self.menu.addAction('查看用量',lambda:self.open('ai'))
         self.menu.addAction('刷新',lambda:service.deck.refresh() if service.deck else None);self.menu.addAction('AI 用量设置…',lambda:service.settings(page=3))
+        from settings_menu import add_quick_menu
+        add_quick_menu(self.menu, service.runtime, 'ai')
         self.menu.addSeparator();self.menu.addAction('关闭 AI 用量托盘图标',lambda:service.set_options(resource_ai_tray=False));self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(lambda reason:self.open('stats') if reason==QSystemTrayIcon.Trigger else None)
         service.ai_data_changed.connect(self.refresh)

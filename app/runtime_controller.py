@@ -1,10 +1,37 @@
 """Manage desktop visibility, fullscreen pausing and background services."""
 from functools import cached_property
-from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtCore import QObject, QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import QApplication, QDialog
 from screen_corners import CornerManager
 from platform_services import foreground_fullscreen, fullscreen_window, set_priority
 from update_service import UpdateService
+
+
+class SaveFeedback(QObject):
+    failed = pyqtSignal(int)
+
+    def __init__(self, runtime):
+        super().__init__(runtime.dock)
+        self.runtime = runtime
+        self.writer = runtime.api._configuration_store().writer
+        self.failed.connect(self.show_failure, Qt.QueuedConnection)
+        self.writer.notify = self.failed.emit
+
+    def show_failure(self, generation):
+        runtime = self.runtime
+        if runtime.closed or self.writer.failed != generation:
+            return
+        message = '本次调整尚未写入磁盘，请检查数据目录后重新保存。'
+        dialog = getattr(runtime.tray, 'settings_dialog', None)
+        if dialog and dialog.isVisible():
+            dialog.status.setText(message)
+        elif not runtime.dock.preview:
+            runtime.tray.showMessage('设置保存失败', message, runtime.tray.icon(), 6000)
+
+    def close(self):
+        self.writer.notify = None
+        if not self.writer.stop():
+            self.runtime.api.log('退出时仍有配置未写入。')
 
 
 class RuntimeController:
@@ -42,6 +69,24 @@ class RuntimeController:
             elif window is not None:
                 window.sync()
                 window.release_disabled.start()
+
+    @cached_property
+    def flash(self):
+        from flash_capsule import FlashCapsule
+        return FlashCapsule(self)
+
+    @cached_property
+    def watermarks(self):
+        from desktop_watermark import DesktopWatermarks
+        return DesktopWatermarks(self)
+
+    def sync_watermarks(self):
+        if 'watermarks' in vars(self) or self.dock.cfg['watermark_enabled']:
+            self.watermarks.sync()
+
+    def sync_flash(self):
+        if 'flash' in vars(self) or self.dock.cfg['flash_enabled']:
+            self.flash.sync()
 
     @cached_property
     def face_roles(self):
@@ -86,6 +131,7 @@ class RuntimeController:
         self.usage=dock.usage=UsageStore(api.CONFIG_DIR,dock,api.log)
         self.closed = False
         self.session_ending=False
+        self.save_feedback = SaveFeedback(self) if hasattr(api, '_configuration_store') else None
         self.pawnio = None
         if from_logon:
             from time import monotonic
@@ -124,10 +170,6 @@ class RuntimeController:
         from screen_layout import DisplayLayout
         from sticky_notes import NotesManager
         self.notes=NotesManager(self)
-        from desktop_watermark import DesktopWatermarks
-        self.watermarks=DesktopWatermarks(self)
-        from flash_capsule import FlashCapsule
-        self.flash=FlashCapsule(self)
         self.spectrum = None
         self.daily_picture = None
         self.custom_cards = None
@@ -280,8 +322,8 @@ class RuntimeController:
         elif not wanted and self.dock.isVisible():self.dock.hide()
         if changed:
             self.dock.sync_background_polling(refresh=not active)
-            self.panels.set_blocked(active);self.notes.sync();self.sync_time_windows();self.flash.sync()
-            self.watermarks.sync()
+            self.panels.set_blocked(active);self.notes.sync();self.sync_time_windows();self.sync_flash()
+            self.sync_watermarks()
             self.sync_spectrum()
             self.sync_daily_picture()
             self.sync_custom_cards()
@@ -304,10 +346,12 @@ class RuntimeController:
             yield w, False, True
         for w in self.time_windows.values():
             yield w, False, True
-        for w in (self.flash.edge,self.flash.panel,self.flash.toast):
-            yield w, True, False
-        for w in self.watermarks.windows.values():
-            yield w, cfg['watermark_layer']=='top', True
+        if 'flash' in vars(self):
+            for w in (self.flash.edge,self.flash.panel,self.flash.toast):
+                yield w, True, False
+        if 'watermarks' in vars(self):
+            for w in self.watermarks.windows.values():
+                yield w, cfg['watermark_layer']=='top', True
         yield self.spectrum, cfg['spectrum_layer']=='top', False
         yield self.daily_picture, False, False
         if self.custom_cards:
@@ -390,7 +434,7 @@ class RuntimeController:
                 if controller:controller.stop()
         capsule_style=DOCK_GLASS | {'panel_appearance_source','panel_color','panel_theme','panel_material','panel_highlight','panel_opacity','panel_blur','card_design','adaptive_text_material'}
         if changed is None or any(key.startswith('watermark_') for key in changed):
-            self.watermarks.sync()
+            self.sync_watermarks()
         if starting:
             yield
             # Restore collections while the other animated windows and
@@ -412,10 +456,16 @@ class RuntimeController:
             self.sync_custom_cards()
         if starting:yield
         if policy_changed or any(key.startswith('resource_') for key in changed) or changed & (capsule_style|{'taskbar_text_mode','motion_enabled','card_snap','spectrum_enabled','custom_cards','calendar_enabled'}):
-            self.resources.sync()
+            if changed and changed <= {'resource_collapsed', 'resource_compact_height', 'resource_compact_width',
+                                       'resource_compact_codex_speed', 'resource_clock_format', 'resource_face_scale',
+                                       'resource_ball_diameter', 'resource_expand_mode', 'resource_compact_metrics',
+                                       'resource_layout', 'resource_fold', 'resource_interval'}:
+                self.resources.sync_presentation()
+            else:
+                self.resources.sync()
         if starting:yield
         if changed is None or any(key.startswith('flash_') for key in changed) or changed & capsule_style:
-            self.flash.sync()
+            self.sync_flash()
         from taskbar_xaml import taskbar_surfaces_requested
         if (changed is None or text_basis_changed or any(key.startswith(('taskbar_', 'shell_notifications_')) for key in changed)
                 or (dock_appearance_changed and taskbar_surfaces_requested(self.dock.cfg))):
@@ -520,7 +570,7 @@ class RuntimeController:
         glass_windows=(self.daily_picture,resource,*self.resources.desktop_cards.values(),*native_cards)
         glass=[(window,window.glass) for window in glass_windows
                if window is not None and window.isWindow() and window.isVisible()]
-        if component_backdrop(cfg,'flash')=='wallpaper':
+        if 'flash' in vars(self) and component_backdrop(cfg,'flash')=='wallpaper':
             glass.extend((window,window.material) for window in (self.flash.edge,self.flash.panel,self.flash.toast)
                          if window is not None and window.isVisible())
         if component_backdrop(cfg,'spectrum')=='wallpaper' and self.spectrum is not None and self.spectrum.isVisible():
@@ -647,7 +697,7 @@ class RuntimeController:
             QApplication.instance().quit()
 
     def request_exit(self, *, before_quit=None):
-        if not self.flash.save_draft(): return False
+        if 'flash' in vars(self) and not self.flash.save_draft(): return False
         if not self.notes.flush() and not self.notes.backup():
             from PyQt5.QtWidgets import QMessageBox
             QMessageBox.warning(None,'便签尚未保存','无法保存便签或恢复备份。请先复制内容或修复数据目录，再退出。')
@@ -668,7 +718,7 @@ class RuntimeController:
         self.closed = True
         if getattr(self,'component_dialog',None) is not None:
             self.component_dialog.close()
-        self.watermarks.sync()
+        self.sync_watermarks()
         self.shell_appearance.close()
         self.wallpaper_timer.stop()
         from probe_lifecycle import drain, set_ending
@@ -693,7 +743,7 @@ class RuntimeController:
             self.spectrum.hide()
             self.spectrum.deleteLater()
             self.spectrum = None
-        self.flash.close()
+        if 'flash' in vars(self):self.flash.close()
         self.layout.close()
         for timer in (self.dock.proc_timer,self.dock.geo_timer,self.dock.blur_timer,self.dock.timer,self.dock.folder_timer):timer.stop()
         if hasattr(self,'productivity'):self.productivity.close()
@@ -714,4 +764,6 @@ class RuntimeController:
         self.corners.close()
         self.panels.close(save_geometry=False,wait_ms=0 if shutdown else 100)
         self.taskbar.close(shutdown=shutdown)
+        if self.save_feedback:
+            self.save_feedback.close()
         drain()

@@ -125,3 +125,54 @@ extern "C" __declspec(dllexport) int dock_refract(
         return 1;
     } catch (...) { return 0; }
 }
+
+// Populate a caller-owned QPolygonF in one pass. Qt keeps ownership of both
+// buffers. The flat icon groups are already cached and never enter this path.
+extern "C" __declspec(dllexport) int dock_outline(
+    Point* out, int capacity, const Point* corners, int cornerCount,
+    double left, double top, double right, double bottom, double r,
+    double center, double reach, double peak, int down, int crest) noexcept {
+    if (!out || !corners || cornerCount != 64 || r <= 0. || reach <= 0. ||
+        capacity < 69 || capacity > 8192 || peak <= .25) return 0;
+    const double lo = std::max(std::min(left+r, right-r), center-reach);
+    const double hi = std::min(std::max(left+r, right-r), center+reach);
+    if (!std::isfinite(hi-lo) || hi-lo > 36000.) return 0;
+    const int count = hi > lo ? std::max(4, int(std::ceil((hi-lo)/4.5))) : -1;
+    if (capacity != 69 + count + 1) return 0;
+    const double freeEdge = down ? bottom : top;
+    constexpr double pi = 3.14159265358979323846;
+    int index = 0;
+    auto add = [&](double x, double y) {
+        const double distance = std::abs(y-freeEdge);
+        if (std::abs(x-center) < reach && distance < r) {
+            const double depth = distance/r;
+            const double weight = 1. - depth*depth*(3.-2.*depth);
+            const double lift = peak*.5*(1.+std::cos(pi*(x-center)/reach));
+            y += weight*(down ? lift : -lift);
+        }
+        out[index++] = {x,y};
+    };
+    auto edge = [&](double start, double end, double y, bool bend) {
+        if (bend) {
+            for (int i=0; i<=count; ++i) {
+                const int j = start <= end ? i : count-i;
+                add(j==crest ? center : lo + (hi-lo)*j/count, y);
+            }
+        }
+        add(end,y);
+    };
+    auto corner = [&](int offset, double cx, double cy) {
+        for (int i=offset; i<offset+16; ++i)
+            add(cx+corners[i].x*r, cy+corners[i].y*r);
+    };
+    add(left+r, top);
+    edge(left+r, right-r, top, !down);
+    corner(0, right-r, top+r);
+    add(right, bottom-r);
+    corner(16, right-r, bottom-r);
+    edge(right-r, left+r, bottom, down);
+    corner(32, left+r, bottom-r);
+    add(left, top+r);
+    corner(48, left+r, top+r);
+    return index == capacity;
+}

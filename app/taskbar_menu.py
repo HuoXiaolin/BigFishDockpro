@@ -48,8 +48,10 @@ def add_menu(menu,runtime):
 
     action.triggered.connect(change_hidden)
     menu.addSeparator()
+    from settings_menu import add_quick_menu, change
     monitor=menu.addAction('显示任务栏监控');monitor.setCheckable(True);monitor.setChecked(cfg['resource_taskbar'])
-    monitor.triggered.connect(lambda on:runtime.resources.set_options(resource_taskbar=on))
+    monitor.triggered.connect(lambda on:change(runtime, 'resource_taskbar', on))
+    add_quick_menu(menu, runtime, 'taskbar')
     menu.addAction('任务栏监控设置…',lambda:runtime.resources.settings(page=1))
     from resource_device_picker import device_choices
     from resource_options import DEVICE_SOURCES, RUNNER_ANIMALS, RUNNER_METRICS, RUNNER_SPEEDS

@@ -31,7 +31,14 @@ def navigation_icon(kind, palette):
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing)
-    if kind in ('update','info','wave'):
+    if kind == 'favorite':
+        from math import cos, sin, pi
+        from PyQt5.QtGui import QPolygonF
+        from PyQt5.QtCore import QPointF
+        painter.setPen(QPen(color, 1.45, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolygon(QPolygonF([QPointF(10+r*sin(i*pi/5), 10-r*cos(i*pi/5))
+                                       for i, r in enumerate([8.4, 4.35]*5)]))
+    elif kind in ('update','info','wave'):
         painter.setPen(QPen(color,1.3,Qt.SolidLine,Qt.RoundCap))
         if kind == 'info':
             painter.drawEllipse(QRectF(3,3,14,14))
@@ -499,6 +506,7 @@ def stylesheet(colors):
     QStackedWidget#SettingsSheet QScrollArea, QStackedWidget#SettingsSheet QScrollArea > QWidget > QWidget {background:%(surface)s; border:0;}
     QWidget#SettingsField {background:transparent; border:0;}
     QLabel[role="field-label"] {font-weight:400;}
+    QWidget#QuickSettingRow {border:0; border-bottom:1px solid %(line)s;}
     QDialog[designPopup="true"] QWidget#SettingsGroup {background:%(group)s; border:0; border-radius:10px;}
     QDialog[designPopup="true"] QLabel[role="group-title"] {font-size:14px; font-weight:600; padding:0;}
     QDialog[designPopup="true"] QLabel[role="field-label"] {font-size:14px; font-weight:400;}

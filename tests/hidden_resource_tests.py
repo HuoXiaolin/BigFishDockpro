@@ -65,6 +65,12 @@ def run(api,runtime,root,output,checks):
     runtime.show_settings();dialog=runtime.tray.settings_dialog
     assert not dialog._idle_release.timer.isActive()
     dialog.reject()
+    assert dialog._idle_release.timer.isActive() and dialog._idle_release.timer.interval()==8000
+    runtime.show_settings()
+    assert runtime.tray.settings_dialog is dialog and not dialog._idle_release.timer.isActive()
+    dialog.reject()
+    dialog._idle_release.timer.start(20)
+    wait_for(app,lambda:sip.isdeleted(dialog))
     QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
     assert not hasattr(runtime.tray,'settings_dialog') and sip.isdeleted(dialog)
     runtime.show_settings();assert runtime.tray.settings_dialog is not dialog

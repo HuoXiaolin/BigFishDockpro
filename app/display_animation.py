@@ -2,7 +2,8 @@
 import math
 import time
 
-from PyQt5.QtCore import QTimer, Qt, QVariantAnimation
+from PyQt5.QtCore import QVariantAnimation
+from frame_clock import FrameTimer
 
 
 class DisplayAnimation(QVariantAnimation):
@@ -11,8 +12,7 @@ class DisplayAnimation(QVariantAnimation):
     def __init__(self, parent, window):
         super().__init__(parent)
         self.window = window
-        self.wake = QTimer(self, singleShot=True)
-        self.wake.setTimerType(Qt.PreciseTimer)
+        self.wake = FrameTimer(self, single=True)
         self.wake.timeout.connect(self.step)
         self.finished.connect(self.wake.stop)
 

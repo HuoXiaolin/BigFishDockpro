@@ -17,6 +17,8 @@ def add_menu_actions(menu,runtime):
     from ui_style import menu_group
     cfg=runtime.dock.cfg
     from component_preferences import open_preferences
+    from settings_menu import add_quick_menu
+    add_quick_menu(menu, runtime, 'daily_picture')
     menu.addAction('每日图片设置…',lambda:open_preferences(runtime,'daily_picture'))
     show=menu.addAction('显示桌面每日图片')
     show.setCheckable(True);show.setChecked(cfg['daily_picture_enabled'])

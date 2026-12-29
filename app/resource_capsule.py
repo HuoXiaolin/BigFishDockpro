@@ -1,5 +1,6 @@
 """Demand-driven GPU/CPU sampling, Bluetooth sharing, window and settings ownership."""
 from collections import deque
+from functools import cached_property
 from itertools import zip_longest
 import time
 import threading
@@ -20,9 +21,14 @@ class MonitorJob(BackgroundWorker):
         self.lock=threading.Lock();self.wake=threading.Event()
         self.reset_pending=False
         self.hardware_pending=False
+        self.revision=0
 
     def reconfigure(self,signature):
-        with self.lock:self.signature=signature;self.wake.set()
+        with self.lock:
+            if signature != self.signature:
+                self.signature = signature
+                self.revision += 1
+                self.wake.set()
 
     def requestInterruption(self):
         super().requestInterruption();self.wake.set()
@@ -49,6 +55,7 @@ class MonitorJob(BackgroundWorker):
                 with self.lock:
                     self.wake.clear()
                     keys,interval,network_device=self.signature
+                    revision=self.revision
                     reset,self.reset_pending=self.reset_pending,False
                     rescan,self.hardware_pending=self.hardware_pending,False
                 if reset:
@@ -80,7 +87,10 @@ class MonitorJob(BackgroundWorker):
                 if rank_due:
                     next_rank=now+(.30 if warming else 1.0)
                 if value is not None and not self.cancelled.is_set():
-                    self.sample_ready.emit(value)
+                    # Ignore a read that finished after the subscription changed.
+                    if revision == self.revision:
+                        value['_revision'] = revision
+                        self.sample_ready.emit(value)
                 deadline=min(next_full,next_rank) if 'rank' in keys else next_full
                 self.wake.wait(max(0.,deadline-time.monotonic()))
         except (OSError,ValueError,AttributeError):
@@ -145,8 +155,6 @@ class ResourceCapsule(QObject):
         self.monitor_sources = {}
         self.extras=None;self.pomodoro=None;self.agenda=None;self.battery_warned=False
         self.indicators=None
-        from weather_location import WeatherLocation
-        self.weather_location=WeatherLocation(runtime.api.log)
         self.reminder_audio=None
         self.mail=None
         self.calendar_sync=None;self.calendar_checked=False
@@ -158,6 +166,11 @@ class ResourceCapsule(QObject):
     @property
     def cfg(self):return self.runtime.dock.cfg
 
+    @cached_property
+    def weather_location(self):
+        from weather_location import WeatherLocation
+        return WeatherLocation(self.runtime.api.log)
+
     @property
     def compact(self):
         return self.cfg['resource_collapsed'] if self.auto_compact is None else self.auto_compact
@@ -166,13 +179,14 @@ class ResourceCapsule(QObject):
     def editing(self):
         return self.runtime.settings_open or self.options_dialog is not None
 
-    def set_options(self,**changes):
+    def set_options(self,*,_interactive=False,**changes):
+        interactive = _interactive or set(changes) <= {'resource_collapsed','resource_layout','resource_card_layouts'}
         if 'resource_collapsed' in changes and bool(changes['resource_collapsed']) != self.compact:
             with self.fold_transition():
-                return self._save_options(changes)
-        return self._save_options(changes)
+                return self._save_options(changes,interactive)
+        return self._save_options(changes,interactive)
 
-    def _save_options(self,changes):
+    def _save_options(self,changes,interactive=False):
         from settings_effects import save_changes
         if 'resource_component_locations' in changes and self.cfg.get('resource_hidden_cards'):
             # A hidden detached card becomes visible again when moved back to
@@ -183,10 +197,12 @@ class ResourceCapsule(QObject):
         if 'resource_component_order' in changes:
             changes['resource_component_order']=list(dict.fromkeys([*changes['resource_component_order'],*CAPSULE_PAGES]))
         old=self.auto_compact
+        was_folded=self.cfg["resource_collapsed"]
         if 'resource_collapsed' in changes or 'resource_auto_hide' in changes:self.auto_compact=None
-        ok=save_changes(self.runtime.tray,self.runtime.api,changes)
+        ok=save_changes(self.runtime.tray,self.runtime.api,changes,interactive=interactive)
         if not ok:self.auto_compact=old
-        elif old is not None and self.auto_compact is None:self.sync()
+        elif old is not None and self.auto_compact is None and was_folded == self.cfg["resource_collapsed"]:
+            self.sync_presentation()
         return ok
 
     def fold_transition(self, *, content_change=False):
@@ -212,7 +228,7 @@ class ResourceCapsule(QObject):
         if automatic:
             if self.compact!=bool(compact):
                 with self.fold_transition():
-                    self.auto_compact=bool(compact);self.sync()
+                    self.auto_compact=bool(compact);self.sync_presentation()
             return True
         return self.set_options(resource_collapsed=bool(compact))
     def settings(self,page=None):
@@ -310,7 +326,7 @@ class ResourceCapsule(QObject):
             if key not in self.desktop_cards:
                 from resource_desktop_card import ResourceDesktopCard
                 self.desktop_cards[key]=ResourceDesktopCard(self,key)
-            self.desktop_cards[key].sync_window()
+            self.desktop_cards[key].sync_window(defer_refresh=True)
 
     def hosted_component(self,key,identity=None):
         window=self.window
@@ -636,8 +652,8 @@ class ResourceCapsule(QObject):
         desktop.update(runner.metric for runner in self.runners.values())
         return desktop
 
-    def active_keys(self):
-        return self.needs() & {'cpu','cpu_cores','gpu','memory','network','rank','traffic','system_status',
+    def active_keys(self, demand=None):
+        return (self.needs() if demand is None else demand) & {'cpu','cpu_cores','gpu','memory','network','rank','traffic','system_status',
                                'battery','connection','volume','microphone','network_links','disk_activity','disk_read','disk_write','network_utilization'}
 
     def strip_allowed(self):
@@ -682,17 +698,7 @@ class ResourceCapsule(QObject):
             self.window.sync_window(defer_refresh=True)
         elif self.window is not None:
             window,self.window=self.window,None;window.dispose()
-        from resource_options import DEVICE_ALERTS
-        selected=[key for key in DEVICE_ALERTS if visible and self.compact and self.cfg.get('resource_alert_'+key)]
-        watch_touchpad=visible and self.cfg.get('resource_alert_touchpad',False)
-        if (selected or watch_touchpad) and self.indicators is None:
-            from capsule_indicators import Indicators
-            self.indicators=Indicators(self)
-        if self.indicators:
-            self.indicators.configure(selected,watch_touchpad)
-            if not self.cfg['resource_enabled']:
-                self.indicators.deleteLater()
-                self.indicators=None
+        self.sync_indicators(visible)
         self.sync_desktop_cards()
         if not self.runtime.game_active and resource_page_active(self.cfg,'weather'):
             if self.extras is None:
@@ -731,6 +737,60 @@ class ResourceCapsule(QObject):
             self.ai_tray=AiTray(self)
         elif not want_tray and self.ai_tray:self.ai_tray.close();self.ai_tray=None
         elif self.ai_tray:self.ai_tray.refresh()
+        self.sync_peripherals()
+        self.sync_app_traffic()
+        self.check_dependencies(want_media or bool(want_ai and self.cfg['resource_ai_providers']))
+        self.sync_collectors(demand)
+        self.sync_pomodoro()
+        from resource_options import calendar_data_active
+        agenda_enabled=calendar_data_active(self.cfg)
+        if agenda_enabled and not self.calendar_checked and not self.runtime.dock.preview:
+            from pathlib import Path
+            from resource_agenda import SYNC_SOURCES
+            self.calendar_checked=True
+            directory=Path(self.runtime.api.CONFIG_DIR)
+            if any((directory/f'resource-calendar-{source}.dat').is_file() for source in SYNC_SOURCES):
+                self.get_calendar_sync()
+        if self.calendar_sync:self.calendar_sync.schedule()
+        if self.agenda:self.agenda.sync()
+        elif agenda_enabled and (self.cfg['resource_agenda_events'] or self.calendar_sync and self.calendar_sync.states):
+            self.get_agenda()
+        self.check_battery_alert()
+        self.display(refresh_strip=not preserve_strip)
+
+    def sync_presentation(self, *, page_only=False):
+        """Reconcile only consumers whose demand can change with the visible page."""
+        if self.closed or self.runtime.session_ending:
+            return
+        if not self.window or self.runtime.game_active or not self.cfg['resource_enabled']:
+            self.sync()
+            return
+        if not page_only:
+            self.window.sync_window(defer_refresh=True)
+            self.sync_indicators(True)
+            self.sync_runners()
+        if self.deck:
+            self.deck.configure()
+        self.sync_collectors(self.needs())
+        self.sync_pomodoro()
+        self.check_battery_alert()
+        if not page_only:
+            self.window.refresh()
+
+    def sync_indicators(self, visible):
+        from resource_options import DEVICE_ALERTS
+        selected=[key for key in DEVICE_ALERTS if visible and self.compact and self.cfg.get('resource_alert_'+key)]
+        watch_touchpad=visible and self.cfg.get('resource_alert_touchpad',False)
+        if (selected or watch_touchpad) and self.indicators is None:
+            from capsule_indicators import Indicators
+            self.indicators=Indicators(self)
+        if self.indicators:
+            self.indicators.configure(selected,watch_touchpad)
+            if not self.cfg['resource_enabled']:
+                self.indicators.deleteLater()
+                self.indicators=None
+
+    def sync_collectors(self, demand):
         bt_visible='bluetooth' in demand
         use_bt=bt_visible or self.cfg['resource_bt_tray']
         if use_bt and self.bluetooth is None:
@@ -742,9 +802,6 @@ class ResourceCapsule(QObject):
             self.bluetooth.set_tray(self.cfg['resource_bt_tray'])
         elif self.bluetooth is not None:
             bt,self.bluetooth=self.bluetooth,None;bt.close()
-        self.sync_peripherals()
-        self.sync_app_traffic()
-        self.check_dependencies(want_media or bool(want_ai and self.cfg['resource_ai_providers']))
         self.sync_sensors(demand)
         from resource_options import task_device_policy
         screen_fps=(self.strip and self.strip.monitoring() and 'fps' in self.cfg['resource_task_metrics']
@@ -762,7 +819,9 @@ class ResourceCapsule(QObject):
         elif want_fps:self.fps.refresh_scope()
         elif not want_fps and self.fps:
             self.fps.close();self.fps=None
-        self.sync_monitor()
+        self.sync_monitor(demand)
+
+    def sync_pomodoro(self):
         if self.pomodoro:
             self.pomodoro.sync()
         elif resource_page_active(self.cfg,'pomodoro'):
@@ -771,21 +830,6 @@ class ResourceCapsule(QObject):
             if (self.cfg['resource_water_enabled'] or state_path(self.runtime.api.CONFIG_DIR).is_file()
                     or self.window and self.compact and ('pomodoro' in choices or 'water' in choices)):
                 self.get_pomodoro()
-        from resource_options import calendar_data_active
-        agenda_enabled=calendar_data_active(self.cfg)
-        if agenda_enabled and not self.calendar_checked and not self.runtime.dock.preview:
-            from pathlib import Path
-            from resource_agenda import SYNC_SOURCES
-            self.calendar_checked=True
-            directory=Path(self.runtime.api.CONFIG_DIR)
-            if any((directory/f'resource-calendar-{source}.dat').is_file() for source in SYNC_SOURCES):
-                self.get_calendar_sync()
-        if self.calendar_sync:self.calendar_sync.schedule()
-        if self.agenda:self.agenda.sync()
-        elif agenda_enabled and (self.cfg['resource_agenda_events'] or self.calendar_sync and self.calendar_sync.states):
-            self.get_agenda()
-        self.check_battery_alert()
-        self.display(refresh_strip=not preserve_strip)
 
     def sync_sensors(self,demand):
         from resource_options import SENSOR_UNITS, HOST_FAN_ROLES
@@ -811,8 +855,8 @@ class ResourceCapsule(QObject):
             self.dependency_prompts=DependencyPrompts(self.runtime)
         if self.dependency_prompts:self.dependency_prompts.request(dotnet)
 
-    def sync_monitor(self):
-        keys=self.active_keys()
+    def sync_monitor(self, demand=None):
+        keys=self.active_keys(demand)
         sources = {metric: self.cfg[key] for metric, key in MONITOR_DEVICES.items() if self.cfg[key]}
         changed = {key for key in MONITOR_DEVICES if self.monitor_sources.get(key) != sources.get(key)}
         self.monitor_sources = sources
@@ -879,7 +923,8 @@ class ResourceCapsule(QObject):
 
     def receive(self,data):
         if self.sender() is not self.job or not self.job or self.job.cancelled.is_set():return
-        self.accept_sample(data)
+        if data.get('_revision', 0) == getattr(self.job, 'revision', 0):
+            self.accept_sample(data)
 
     def accept_sample(self,data):
         if not self.signature or self.history is None:return
@@ -918,7 +963,8 @@ class ResourceCapsule(QObject):
                 runner.update_reading()
 
         while self.history and now-self.history[0]['time']>60:self.history.popleft()
-        self.history.append(dict(record,time=now));self.display()
+        self.history.append(dict(record,time=now))
+        self.display(pages=('resources','traffic') if 'traffic' in keys else ('resources',))
         if self.latest.get('traffic')!=traffic_before:self.traffic_updated.emit()
 
     def set_app_traffic_recording(self, enabled):
@@ -1049,12 +1095,24 @@ class ResourceCapsule(QObject):
         card=self.desktop_cards.get('resources')
         if card:card.refresh_battery_rows()
 
-    def display(self, *, refresh_strip=True):
-        if self.window:self.window.refresh()
-        for card in self.desktop_cards.values():card.refresh()
-        if self.strip and refresh_strip:self.strip.refresh()
+    def display(self, *, refresh_strip=True, pages=None):
+        if self.closed:
+            return
+        if self.window and (pages is None or self.compact or self.window.page_key in pages):
+            self.window.refresh()
+        for key,card in tuple(self.desktop_cards.items()):
+            if pages is None or key in pages:
+                card.refresh()
+        if self.strip and refresh_strip:
+            self.strip.refresh()
         custom=getattr(self.runtime,'custom_cards',None)
-        if custom:custom.redraw(metrics_only=True)
+        if custom and (pages is None or 'resources' in pages):
+            custom.redraw(metrics_only=True)
+
+    def data_changed(self, key):
+        self.display(pages=(key,), refresh_strip=key=='resources' or
+                     (key=='music' and bool(self.strip and self.strip.music_requested())))
+
     def reposition(self):
         if self.window:
             self.window.sync_taskbar();self.window.reposition()

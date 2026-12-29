@@ -125,6 +125,7 @@ def separator_actions(menu,tray,insert_at=None):
 def common_actions(menu,tray,dock_context=False,insert_at=None):
     runtime=getattr(tray,'runtime',None)
     open_settings=lambda:runtime.show_settings() if runtime else tray.show_settings()
+    from settings_menu import add_quick_menu
     dock_actions=menu
     if not dock_context:
         from settings_design import navigation_icon
@@ -133,11 +134,13 @@ def common_actions(menu,tray,dock_context=False,insert_at=None):
             switches.setIcon(navigation_icon('grid',menu.palette()))
         primary=menu.addAction('设置…',open_settings)
         primary.setIcon(navigation_icon('settings',menu.palette()))
+        add_quick_menu(menu, runtime, 'home')
         action=menu.addAction('显示 / 隐藏 Dock');action.setCheckable(True);action.setChecked(tray.dock.isVisible())
         action.triggered.connect(lambda:runtime.toggle_dock() if runtime else None)
         menu.addSeparator()
         dock_actions=menu.addMenu('Dock 与应用')
         dock_actions.setIcon(navigation_icon('apps',menu.palette()))
+    add_quick_menu(dock_actions, runtime, 'dock')
     dock_actions.addAction('应用批量管理…').triggered.connect(lambda:runtime.show_batch() if runtime else tray.importer.show())
     if runtime:
         from component_dialog import show_processes
@@ -154,11 +157,8 @@ def common_actions(menu,tray,dock_context=False,insert_at=None):
     if runtime:
         search=layout.addAction('显示应用快搜按钮')
         search.setCheckable(True);search.setChecked(tray.cfg.get('dock_app_search',False))
-        def toggle_app_search(checked):
-            from settings_effects import save_changes
-            if not save_changes(tray,runtime.api,{'dock_app_search':checked}):
-                search.setChecked(tray.cfg.get('dock_app_search',False))
-        search.triggered.connect(toggle_app_search)
+        from settings_menu import change
+        search.triggered.connect(lambda on: change(runtime, 'dock_app_search', on))
         from desktop_idle_fade import add_action
         add_action(layout,runtime,'dock')
     if getattr(tray.dock,'page_count',1)>1:
@@ -181,8 +181,10 @@ def common_actions(menu,tray,dock_context=False,insert_at=None):
 
 
 def component_actions(menu,capsules,system,tray,runtime):
+    from settings_menu import add_quick_menu
     panels=menu.addMenu('桌面卡片');panels.menuAction().setEnabled(runtime is not None)
     if runtime:
+        add_quick_menu(panels, runtime, 'panel')
         windows=list(runtime.panels.windows.values())
         if len(windows)==1:
             panels.addAction('卡片外观设置…',windows[0].edit_options)
@@ -199,6 +201,7 @@ def component_actions(menu,capsules,system,tray,runtime):
     notes=menu.addMenu('便签');notes.menuAction().setEnabled(runtime is not None)
     if runtime:
         from component_preferences import open_preferences
+        add_quick_menu(notes, runtime, 'notes')
         notes.addAction('新便签默认外观…',lambda:open_preferences(runtime,'note'))
     notes.addAction('新建便签').triggered.connect(lambda:runtime.notes.new() if runtime else None)
     notes.addAction('管理与搜索…').triggered.connect(lambda:runtime.notes.manage() if runtime else None)
@@ -208,14 +211,16 @@ def component_actions(menu,capsules,system,tray,runtime):
     if runtime and hasattr(runtime,'flash'):
         from component_preferences import open_preferences
         flash=capsules.addMenu('闪念胶囊')
+        add_quick_menu(flash, runtime, 'flash')
         flash.addAction('闪念设置…',lambda:open_preferences(runtime,'flash'))
         flash.addAction('记一条闪念…').triggered.connect(lambda:runtime.flash.open(compose=True))
         flash.addAction('查看闪念…').triggered.connect(lambda:runtime.flash.open())
         edge=flash.addAction('显示贴边胶囊');edge.setCheckable(True);edge.setChecked(tray.cfg['flash_enabled'])
-        edge.triggered.connect(runtime.flash.set_enabled)
+        edge.triggered.connect(lambda enabled: runtime.flash.set_enabled(enabled))
     if runtime and hasattr(runtime,'resources'):
         monitor=capsules.addMenu('灵动胶囊')
         monitor.addAction('打开资源详情…').triggered.connect(runtime.resources.open)
+        add_quick_menu(monitor, runtime, 'capsule')
         monitor.addAction('显示与采样设置…').triggered.connect(runtime.resources.settings)
         from resource_resize import add_geometry_lock
         add_geometry_lock(monitor,runtime.resources)
@@ -237,16 +242,19 @@ def component_actions(menu,capsules,system,tray,runtime):
     clock_menu=menu.addMenu('桌面时钟');clock_menu.menuAction().setEnabled(runtime is not None)
     clock=clock_menu.addAction('显示 / 隐藏时钟');clock.setCheckable(True);clock.setChecked(bool(runtime and tray.cfg['clock_enabled']))
     clock.triggered.connect(lambda checked:runtime.clock.set_enabled(checked) if runtime else None)
+    add_quick_menu(clock_menu, runtime, 'clock')
     clock_menu.addAction('时钟设置…').triggered.connect(lambda:runtime.clock.open_settings() if runtime else None)
     clock_menu.addAction('时光进度与倒计时…').triggered.connect(lambda:runtime.clock.open_progress() if runtime else None)
     calendar_menu=menu.addMenu('桌面日历');calendar_menu.menuAction().setEnabled(runtime is not None)
     calendar=calendar_menu.addAction('显示 / 隐藏日历');calendar.setCheckable(True);calendar.setChecked(bool(runtime and tray.cfg['calendar_enabled']))
     calendar.triggered.connect(lambda checked:runtime.calendar.set_enabled(checked) if runtime else None)
+    add_quick_menu(calendar_menu, runtime, 'calendar')
     calendar_menu.addAction('日历设置…').triggered.connect(lambda:runtime.calendar.open_settings() if runtime else None)
     if runtime:
         from settings_effects import save_changes
         from component_preferences import open_preferences
         marking=menu.addMenu('桌面文字水印')
+        add_quick_menu(marking, runtime, 'watermark')
         marking.addAction('水印设置…',lambda:open_preferences(runtime,'watermark'))
         from desktop_idle_fade import add_action
         add_action(marking,runtime,'watermark')

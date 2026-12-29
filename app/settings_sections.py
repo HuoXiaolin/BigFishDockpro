@@ -25,16 +25,20 @@ CAPSULE_SECTIONS = (
         (CALIBRATION, '阈值与校准', 'monitor', '硬件参数 自动校准 最大值 上限 警戒 阈值字色 网速 上传 下载 磁盘读取 写入 功率 频率 转速'),
         (READOUT_NAMES, '读数名称', 'monitor', READOUT_KEYWORDS),
         (1, '任务栏监控', 'position', '任务栏读数 监控列 排序 字号 文字与方块 配色 自动适配背景 深色 浅色 跟随本应用 阈值 同指标 固定设备 轮换 多显卡 多屏 FPS 网卡 磁盘 歌词 音乐封面'),
-        (3, 'AI 用量与额度', 'wave', 'AI 与音乐 用量接口 余额 Token 托盘额度环 Codex 限额 提醒'),
+        (3, 'AI 用量与额度', 'wave', 'AI 与音乐 用量接口 余额 Token 速度 上轮 输出速度 生成速度 t/s 托盘额度环 Codex 限额 提醒 模型计价 价格 单价 费用'),
         (MUSIC, '音乐与歌词', 'wave', '音乐预览 播放控制 歌词 频谱 媒体'),
     )),
     ('日历与订阅', (
-        (9, '日程与计时', 'calendar', '日程与提醒 日历账号 农历节日 节气 番茄钟 喝水 正计时 闹钟 声音'),
-        (7, '天气与空气质量', 'calendar', '天气与订阅 城市 位置 温度颜色 预报 气象预警 显示时长 大风 沙尘 空气质量 AQI'),
+        (9, '日程与计时', 'calendar', '日程与提醒 日历账号 待办 OpenTodo 账号同步 农历节日 节气 番茄钟 喝水 正计时 闹钟 声音'),
+        (7, '天气与空气质量', 'calendar', '天气与订阅 城市 校正 定位 位置 温度颜色 预报 气象预警 显示时长 大风 沙尘 空气质量 AQI'),
         (MAIL, '邮箱与通知', 'notes', '邮件通知 邮箱账号 收起邮箱图标 验证码 收件 来信 刷新周期'),
         (NEWS, '新闻订阅', 'notes', '订阅源 新闻 RSS Atom 编辑链接'),
     )),
 )
+
+# Desktop cards and search use the same stable editor destinations.
+CARD_SETTINGS = {'resources': 5, 'traffic': 5, 'ai': 3, 'music': MUSIC, 'weather': 7,
+                 'news': NEWS, 'pomodoro': 9, 'agenda': 9, 'mail': MAIL}
 
 PANEL_TABS = ('材质与文字', '布局与交互', '展开与收起', '表情与角色')
 NOTE_TABS = ('材质与文字', '收起与交互')

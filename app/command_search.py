@@ -70,8 +70,9 @@ class SearchDialog(QDialog):
         self.query.setFocus()
 
     def settings_targets(self):
-        from settings_catalog import field_catalog, targets
-        return targets(field_catalog(self.runtime.api, self.runtime.dock.cfg),self.runtime)
+        from settings_catalog import field_catalog
+        from settings_quick import search_rows
+        return search_rows(field_catalog(self.runtime.api, self.runtime.dock.cfg), self.runtime)
 
     def refresh(self):
         scope=self.scope.currentData()

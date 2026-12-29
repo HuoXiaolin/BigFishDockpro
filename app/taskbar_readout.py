@@ -524,6 +524,8 @@ class TaskbarReadout(QWidget):
     def contextMenuEvent(self,event):
         from ui_style import menu_group,menu_heading
         menu=AlignedMenu(self);menu_heading(menu,'任务栏监控');menu.addAction('监控设置…',lambda:self.service.settings(page=1))
+        from settings_menu import add_quick_menu, change
+        add_quick_menu(menu, self.service.runtime, 'taskbar')
         menu.addSeparator()
         window=menu_group(menu,'位置与交互','position')
         alignment=window.addMenu('任务栏位置')
@@ -537,10 +539,10 @@ class TaskbarReadout(QWidget):
         from component_passthrough import component_actions
         component_actions(window.addMenu('鼠标穿透'),self.service.runtime,'taskbar')
         colors=menu.addAction('文字阈值变色');colors.setCheckable(True);colors.setChecked(self.service.cfg.get('resource_task_threshold',False))
-        colors.triggered.connect(lambda on:self.service.set_options(resource_task_threshold=on))
+        colors.triggered.connect(lambda on:change(self.service.runtime, 'resource_task_threshold', on))
         media=menu_group(menu,'音乐显示','wave')
         music=media.addAction('显示任务栏音乐');music.setCheckable(True);music.setChecked(self.service.cfg['resource_task_music'])
-        music.triggered.connect(lambda on:self.service.set_options(resource_task_music=on))
+        music.triggered.connect(lambda on:change(self.service.runtime, 'resource_task_music', on))
         colorful=media.addAction('音乐多彩样式');colorful.setCheckable(True);colorful.setChecked(self.service.cfg.get('resource_task_music_colorful',False))
         colorful.triggered.connect(lambda on:self.service.set_options(resource_task_music_colorful=on))
         from resource_options import TASK_MEDIA_PARTS
@@ -550,7 +552,7 @@ class TaskbarReadout(QWidget):
             action.triggered.connect(lambda on,key=key:self.set_media_part(key,on))
         menu.addSeparator()
         menu.addAction('移到桌面',lambda:self.service.return_from_taskbar(None))
-        menu.addAction('关闭任务栏监控',lambda:self.service.set_options(resource_taskbar=False))
+        menu.addAction('关闭任务栏监控',lambda:change(self.service.runtime, 'resource_taskbar', False))
         try:menu.exec_(event.globalPos())
         finally:menu.deleteLater()
     def set_media_part(self,key,on):

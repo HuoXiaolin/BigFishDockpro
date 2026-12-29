@@ -203,6 +203,13 @@ class QuickTile(QPushButton):
                     from shell_menu import open_settings
                     self.popup.close()
                     open_settings(runtime, CURSORS)
+            else:
+                from settings_menu import TILE_TARGETS, open_target
+                target = TILE_TARGETS.get(self.key)
+                runtime = getattr(self.popup.dock.tray, 'runtime', None)
+                if target and runtime:
+                    self.popup.close()
+                    open_target(runtime, target)
             return
         from ui_style import AlignedMenu
         menu=AlignedMenu(self);order=self.popup.order();page=page_for(order.index(self.key))
@@ -564,7 +571,13 @@ class DockQuickSettings(QDialog):
         if cfg['position']=='custom':values['position']='自定义 · '+str(cfg['custom_bottom'])
         self.tiles['appearance'].setToolTip('一起切换 Dock、桌面卡片、便签、时钟、日历和闪念胶囊的主题，循环后恢复各自的自定义外观。')
         for key in ('size','position'):self.tiles[key].setToolTip('点击循环切换，循环一轮可回到已保存的自定义值。')
+        from settings_menu import TILE_TARGETS
         for key,tile in self.tiles.items():
+            if key in TILE_TARGETS:
+                hint = '右键打开对应设置'
+                tip = tile.toolTip()
+                if hint not in tip:
+                    tile.setToolTip((tip+'\n' if tip else '')+hint)
             tile.value=values[key]
             tile.active={'已开启':True,'已关闭':False}.get(tile.value)
             description=tile.value

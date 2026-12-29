@@ -3,7 +3,7 @@ import math
 from functools import lru_cache
 
 from PyQt5.QtCore import QRectF
-from PyQt5.QtGui import QPainterPath
+from PyQt5.QtGui import QPainterPath, QPolygonF
 
 
 BUMP_LEVELS = [('low', '低（轻微）', .48), ('mid', '中（默认）', 1.), ('high', '高（明显）', 1.62)]
@@ -35,7 +35,58 @@ def segment_path(rect, radius, center, icon_width, icon_size, height, down, expo
         # Keep unbent groups independent of pointer position. A copy shares
         # Qt's path data until a caller actually edits it.
         return QPainterPath(_flat_path(rect.getRect(), radius, exponent))
+    kernel = outline_kernel()
+    if kernel is not None:
+        outline = _native_path(kernel, rect, radius, center, icon_width, peak, down, exponent)
+        if outline is not None:
+            return outline
     return _path(rect, radius, center, icon_width, peak, down, exponent)
+
+
+@lru_cache(maxsize=1)
+def outline_kernel():
+    from dock_refraction import rasterizer
+    import ctypes
+    # The standalone source tree and older builds may not include this export.
+    if not rasterizer():
+        return None
+    from dock_refraction import renderer
+    try:
+        fn = renderer().dock_outline
+    except AttributeError:
+        return None
+    ptr, integer = ctypes.c_void_p, ctypes.c_int
+    fn.argtypes = [ptr, integer, ptr, integer] + [ctypes.c_double]*8 + [integer, integer]
+    fn.restype = integer
+    return fn
+
+
+@lru_cache(maxsize=4)
+def _native_corners(exponent):
+    from PyQt5.QtCore import QPointF
+    return QPolygonF([QPointF(x, y) for arc in _corners(exponent) for x, y in arc])
+
+
+def _native_path(kernel, rect, radius, center, icon_width, peak, down, exponent):
+    left, top, width, height = rect.getRect()
+    right = rect.right()
+    r = min(radius, width*.5-.5, height*.5)
+    reach = icon_width*1.44
+    lo, hi = max(left+r, center-reach), min(right-r, center+reach)
+    count = max(4, math.ceil((hi-lo)/4.5)) if hi > lo else -1
+    if count > 8122:
+        return None
+    # Keep Python round-to-even for a crest exactly halfway between samples.
+    crest = min(count-1,max(1,round(count*(center-lo)/(hi-lo)))) if lo < center < hi else -1
+    points = QPolygonF(69 + count + 1)
+    corners = _native_corners(exponent)
+    if not kernel(int(points.data()), points.size(), int(corners.data()), corners.size(),
+                  left, top, right, rect.bottom(), r, center, reach, peak, int(down), crest):
+        return None
+    path = QPainterPath()
+    path.addPolygon(points)
+    path.closeSubpath()
+    return path
 
 
 @lru_cache(maxsize=48)

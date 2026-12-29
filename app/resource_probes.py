@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from resource_updates import refresh_reading
 from PyQt5.QtCore import QObject,QProcess,QTimer
 from PyQt5.QtWidgets import QApplication
 from probe_lifecycle import allowed, start as start_probe
@@ -174,7 +175,7 @@ class SensorRead(QObject):
         interval=(15000 if 'brightness' in self.values else 60000) if self.keys=={'brightness'} else 10000
         if self.keys=={'brightness'} and 'brightness' in self.values and indicators and 'brightness' in indicators.selected and not indicators.power_reading:
             interval=2000
-        self.owner.display()
+        refresh_reading(self.owner, 'resources')
         keys, _ = self.targets()
         if keys - matched.keys():self.read()
         else:self.next.start(interval)

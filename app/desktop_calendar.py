@@ -106,6 +106,8 @@ class DesktopCalendar(DesktopClock):
     def build_menu(self):
         from ui_style import menu_heading
         menu=AlignedMenu(self);menu_heading(menu,'桌面日历')
+        from settings_menu import add_quick_menu
+        add_quick_menu(menu, self.runtime, 'calendar')
         menu.addAction('回到今天').triggered.connect(self.go_today);menu.addAction('日历设置…').triggered.connect(self.open_settings)
         menu.addSeparator()
         if self.parentWidget() is None:

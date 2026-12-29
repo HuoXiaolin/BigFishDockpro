@@ -2,6 +2,7 @@
 import base64,ctypes,json,os,sys,time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from resource_updates import refresh_reading
 from PyQt5.QtCore import QObject,QProcess,QProcessEnvironment,QTimer,Qt,pyqtSignal
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication
@@ -120,7 +121,7 @@ class DeckBridge(QObject):
         changed = getattr(self.owner, 'ai_data_changed', None)
         if changed is not None:
             changed.emit()
-        self.owner.display()
+        refresh_reading(self.owner, 'ai')
 
     def stale_local_readings(self):
         self.local_providers = [row if row.get('stale') else dict(row, stale=True) for row in self.local_providers]
@@ -320,7 +321,7 @@ class DeckBridge(QObject):
             if strip and strip.isVisible() and strip.shows_wave():strip.update()
             return
         elif kind in ('command','error') and data.get('message'):self.status=data['message']
-        self.owner.display()
+        refresh_reading(self.owner, 'music')
 
     def failed(self,error):
         if error==QProcess.FailedToStart:self.finished()

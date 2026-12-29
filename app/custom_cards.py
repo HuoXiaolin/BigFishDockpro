@@ -297,6 +297,8 @@ class CustomCard(QWidget):
         from ui_style import menu_heading
         identity=self.card['id'];menu=AlignedMenu(self.runtime.dock)
         menu_heading(menu,self.card.get('name') or '自定义卡片')
+        from settings_menu import add_quick_menu
+        add_quick_menu(menu, self.runtime, 'custom')
         menu.addAction('编辑卡片…').triggered.connect(lambda:self.manager.edit(identity))
         if self.card['data_file']:menu.addAction('刷新本地数据',self.read_data)
         menu.addSeparator()

@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from time import perf_counter
 
-from PyQt5.QtCore import QObject, QRect, QTimer, Qt
+from PyQt5.QtCore import QObject, QRect, Qt
 from PyQt5.QtGui import QCursor, QIcon, QImage, QImageReader, QPixmap
 from PyQt5.QtWidgets import QSystemTrayIcon, QToolTip
 
@@ -136,9 +136,8 @@ class RunningAnimal(QObject):
             self.tray.setContextMenu(service.runtime.tray.contextMenu())
             self.tray.activated.connect(self.tray_activated)
             self.tray.readoutRequested.connect(self.refresh_readout)
-        self.timer = QTimer(self)
-        self.timer.setTimerType(Qt.PreciseTimer)
-        self.timer.setSingleShot(True)
+        from frame_clock import FrameTimer
+        self.timer = FrameTimer(self, single=True)
         self.timer.timeout.connect(self.advance)
 
     def configure(self, animal, speed, metric, device=''):

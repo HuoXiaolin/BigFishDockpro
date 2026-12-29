@@ -398,8 +398,15 @@ class ResourceOptions(QDialog):
         self.nav = SettingsNavigation()
         self.nav.setAccessibleName('灵动胶囊设置分类')
         rail=QVBoxLayout()
+        from PyQt5.QtWidgets import QShortcut
+        from PyQt5.QtGui import QKeySequence
+        from settings_quick import resource_options
+        self.quick_fields = resource_options()
         self.category_query=QLineEdit()
-        self.category_query.setPlaceholderText('查找分类或设置')
+        self.category_query.setPlaceholderText('查找设置   Ctrl+F')
+        for shortcut in ('Ctrl+K', 'Ctrl+F'):
+            QShortcut(QKeySequence(shortcut), self, activated=self.focus_search)
+        QShortcut(QKeySequence('Ctrl+S'), self, activated=self.commit)
         self.category_query.setAccessibleName('查找胶囊设置分类')
         self.category_query.setClearButtonEnabled(True)
         self.category_query.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
@@ -419,7 +426,9 @@ class ResourceOptions(QDialog):
             self.nav.add_group(group)
             for index,title,icon,words in rows:
                 item=self.nav_items[index]=self.nav.add_page(title,icon,index)
-                item.setData(Qt.UserRole+2,group+' '+title+' '+words)
+                extra = ' '.join(opt.title+' '+opt.keywords for opt in self.quick_fields.values()
+                                 if opt.target == f'@editor/resource/{index}')
+                item.setData(Qt.UserRole+2,group+' '+title+' '+words+' '+extra)
         self.category_query.textChanged.connect(self.filter_categories)
         self.category_query.returnPressed.connect(self.open_first_match)
 
@@ -1120,6 +1129,10 @@ class ResourceOptions(QDialog):
             if index is not None:
                 self.tabs.setCurrentIndex(index)
 
+    def focus_search(self):
+        self.category_query.setFocus(Qt.ShortcutFocusReason)
+        self.category_query.selectAll()
+
     def filter_categories(self,query):
         words=query.casefold().split()
         matches=0
@@ -1139,6 +1152,21 @@ class ResourceOptions(QDialog):
         self.empty_categories.setVisible(not matches)
 
     def open_first_match(self):
+        words = self.category_query.text().casefold().split()
+        if words:
+            for key, spec in self.quick_fields.items():
+                if not all(word in (spec.title+' '+spec.keywords).casefold() for word in words):
+                    continue
+                index = int(spec.target.rsplit('/', 1)[1])
+                self.tabs.setCurrentIndex(index)
+                widget = self.task_fields.get(spec.options) if spec.kind == 'metric' else self.fields.get(key)
+                if widget is not None:
+                    scroll = self.tabs.widget(index).findChild(QScrollArea)
+                    scroll.ensureWidgetVisible(widget, 12, 32)
+                    widget.setFocus(Qt.ShortcutFocusReason)
+                    return
+                self.nav.setFocus(Qt.ShortcutFocusReason)
+                return
         for row in range(self.nav.count()):
             item=self.nav.item(row)
             if item.data(Qt.UserRole) is not None and not item.isHidden():
@@ -1516,6 +1544,9 @@ class ResourceOptions(QDialog):
         changes={k:v for k,v in changes.items() if v!=self.baseline.get(k)}
         if pointer_modes:changes.update(selection_changes(self.service.cfg,pointer_modes))
         if changes.get('resource_capsule_taskbar'):changes['resource_collapsed']=True
+        if changes:
+            from settings_quick import track_changes
+            track_changes(self.service.cfg, changes, self.quick_fields)
         ok=self.service.set_options(**changes) if changes else True
         if ok:
             self.baseline.update(changes)

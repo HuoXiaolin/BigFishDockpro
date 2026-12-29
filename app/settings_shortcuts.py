@@ -20,6 +20,23 @@ class Shortcut(NamedTuple):
         return dict(key=self.key, title=self.title.rstrip('…'), page=path, options=self.keywords)
 
 
+def open_tool(runtime, tool):
+    # Use the original editors. They own validation, authorization and save.
+    owner = getattr(runtime.tray, 'settings_dialog', None)
+    if tool == 'prices':
+        from resource_model_prices import show_prices
+        show_prices(owner, runtime.resources)
+    elif tool == 'gateways':
+        from resource_gateway_settings import edit_gateways
+        edit_gateways(runtime.resources, owner)
+    elif tool == 'agenda':
+        from resource_calendar_settings import show_connections
+        show_connections(owner, runtime.resources)
+    elif tool == 'mail':
+        from resource_mail_settings import edit_mail_accounts
+        edit_mail_accounts(runtime.resources, owner)
+
+
 def component_links(runtime, catalog):
     group = '胶囊与收纳'
     def link(owner, parents, key, title, action, words=''):
@@ -40,6 +57,13 @@ def component_links(runtime, catalog):
         parent=(('resource','灵动胶囊'), (heading,heading))
         for index, title, _, words in rows:
             yield link('resource',parent,index,title,partial(runtime.resources.settings,index),words)
+    tools = (('resource', '灵动胶囊'), ('tools', '账号与计价'))
+    for tool, name, keywords in (
+            ('prices', '模型计价', 'AI 手动 模型单价 价格 更新 Codex 费用'),
+            ('gateways', '自定义用量接口', 'AI 余额 网关 用量 API'),
+            ('agenda', '日程账号接入', '待办 OpenTodo 账号同步 日历订阅'),
+            ('mail', '邮箱账号管理', '收件 邮件 账号授权')):
+        yield link('tools', tools, tool, name+'…', partial(open_tool, runtime, tool), keywords)
     yield from preferences('flash')
 
     cards=(('cards','桌面卡片'),)

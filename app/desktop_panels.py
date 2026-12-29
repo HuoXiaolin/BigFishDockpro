@@ -47,9 +47,11 @@ class DesktopPanels(QObject):
     @property
     def cfg(self): return self.dock.cfg
 
-    def commit(self, *, history_title=None, **changes):
+    def commit(self, *, history_title=None, _interactive=False, **changes):
         candidate = dict(self.cfg, **copy.deepcopy(changes))
-        if self.runtime.api.save_config(candidate) is False:
+        save = self.runtime.api.save_config
+        ok = save(candidate, background=True) if _interactive else save(candidate)
+        if ok is False:
             self.status('收纳设置保存失败，改动未应用，请检查数据目录。')
             return False
         if history_title:
@@ -534,7 +536,9 @@ class DesktopPanels(QObject):
         if isinstance(_layout,dict):changes['display_layout']=_layout
         if self.is_merged(identity) and 'collapsed' in values:changes.update(self.group_changes(identity,collapsed=values['collapsed']))
         history_title='编辑卡片' if set(values)&{'name','extensions','enabled','merged','merge_group','excluded','pinned_paths'} else None
-        if self.commit(history_title=history_title,**changes):
+        interactive = (bool(values) and set(values) <= {'geometry','compact','collapsed'}
+                       and not shared and _font_size is None and _pointer_mode is None and not _fade_changes)
+        if self.commit(history_title=history_title,_interactive=interactive,**changes):
             if shared or 'card_sizing' in changes:
                 for window in self.windows.values():
                     window.apply_options();window.collapse_timer.stop()

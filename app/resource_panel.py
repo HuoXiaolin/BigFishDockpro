@@ -595,9 +595,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
         self.auto_fold_timer.setInterval(250)
         self.auto_fold_timer.timeout.connect(self.fold_idle)
         self.enter_timer=QTimer(self);self.enter_timer.setSingleShot(True);self.enter_timer.setInterval(230);self.enter_timer.timeout.connect(self.expand_hover)
-        self.animation=QTimer(self)
-        self.animation.setTimerType(Qt.PreciseTimer)
-        self.animation.setInterval(COMPACT_FRAME_MS)
+        from frame_clock import FrameTimer
+        self.animation=FrameTimer(self, COMPACT_FRAME_MS)
         self.animation.timeout.connect(self.animate)
         self.clock_day = date.today()
         self.clock_tick=QTimer(self);self.clock_tick.setTimerType(Qt.PreciseTimer);self.clock_tick.timeout.connect(self.tick_clock)
@@ -635,7 +634,7 @@ class ResourceWindow(Foldable,ResourceContentHost):
         if self.page_key and self.page_key!=previous and not self.service.compact:
             self.reset_page_scroll()
         if self.page_key:self.nav.ensureWidgetVisible(self.page_buttons[self.page_key],0,0)
-        if before!=self.service.needs():self.service.sync()
+        if before!=self.service.needs():self.service.sync_presentation(page_only=True)
         else:
             if self.service.deck:self.service.deck.configure()
             if self.service.pomodoro:self.service.pomodoro.sync()
@@ -1863,6 +1862,8 @@ class ResourceWindow(Foldable,ResourceContentHost):
         from ui_style import menu_group,menu_heading
         menu_heading(menu,'灵动胶囊')
         menu.addAction('展开详情' if self.service.compact else '收起胶囊',lambda:self.service.fold(not self.service.compact))
+        from settings_menu import add_quick_menu
+        add_quick_menu(menu, self.service.runtime, 'capsule')
         menu.addAction('资源显示设置…',self.service.settings)
         from capsule_diagnostics import add_export_action
         add_export_action(menu,self.service)

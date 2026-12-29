@@ -49,7 +49,9 @@ class DesktopClock(QWidget):
     def save(self, **values):
         if self.kind!='clock':values={self.kind+key[5:] if key.startswith('clock_') else key:value for key,value in values.items()}
         candidate = dict(self.dock.cfg, **values)
-        if self.runtime.api.save_config(candidate) is False:
+        save = self.runtime.api.save_config
+        interactive = set(values) <= {self.kind+'_layout', self.kind+'_flipped'}
+        if (save(candidate, background=True) if interactive else save(candidate)) is False:
             self.runtime.api.log('桌面时钟设置保存失败。'); return False
         self.dock.cfg.update(values)
         if self.kind+'_idle_fade' in values:
@@ -297,6 +299,8 @@ class DesktopClock(QWidget):
         from ui_style import AlignedMenu,menu_heading,menu_group
         menu=AlignedMenu(self)
         menu_heading(menu,'桌面时钟')
+        from settings_menu import add_quick_menu
+        add_quick_menu(menu, self.runtime, 'clock')
         menu.addAction('时钟设置…').triggered.connect(self.open_settings)
         menu.addAction('时光进度与倒计时…').triggered.connect(self.open_progress)
         menu.addAction('翻到时钟' if self.flipped else '翻到农历卡片').triggered.connect(self.flip)

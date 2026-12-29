@@ -4,10 +4,10 @@ import os
 import copy
 from contextlib import contextmanager
 from weakref import proxy
-from PyQt5.QtCore import Qt, QSignalBlocker
-from PyQt5.QtGui import QPalette, QColor
+from PyQt5.QtCore import Qt, QSignalBlocker, QTimer, QEvent
+from PyQt5.QtGui import QPalette, QColor, QKeySequence
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QWidget,
-    QFormLayout, QSpinBox, QCheckBox, QComboBox, QScrollArea, QApplication, QLineEdit, QColorDialog,
+    QFormLayout, QSpinBox, QCheckBox, QComboBox, QScrollArea, QShortcut, QApplication, QLineEdit, QColorDialog,
     QStackedWidget, QSizePolicy, QFileDialog, QPushButton, QProgressBar, QMessageBox)
 from ui_style import (label, button, apply_theme, ModernComboBox, ModernSpinBox,
                       ModernCheckBox, SettingsHeader, SettingsGrip, ThemeSwatches)
@@ -21,8 +21,16 @@ from settings_field_editors import SettingsFieldEditors
 from settings_design import SettingsNavigation
 
 
+HOME, HISTORY, CAPSULE_QUICK, MONITOR_QUICK, DOCK_QUICK, PANEL_QUICK = -2, -3, -4, -5, -6, -7
+QUICK_PAGES = {HOME: ('常用设置', 'favorite'), HISTORY: ('最近调整', 'update'),
+               DOCK_QUICK: ('Dock 常用', 'apps'), CAPSULE_QUICK: ('灵动胶囊', 'wave'),
+               PANEL_QUICK: ('桌面卡片', 'panels'), MONITOR_QUICK: ('任务栏监控', 'monitor')}
+QUICK_SCOPES = {DOCK_QUICK: ('dock', '@dock'), CAPSULE_QUICK: ('capsule', '@editor/resource/0'),
+                PANEL_QUICK: ('panel', '@collection'), MONITOR_QUICK: ('taskbar', '@editor/resource/1')}
+
+
 class SettingsPages(QWidget):
-    def __init__(self):
+    def __init__(self, owner):
         super().__init__()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -36,17 +44,25 @@ class SettingsPages(QWidget):
         layout.setSpacing(16)
         self.nav = SettingsNavigation()
         self.nav.setAccessibleName('总设置分类')
+        self.owner = proxy(owner)
+        self.content = QStackedWidget()
         self.pages = QStackedWidget()
+        self.content.addWidget(self.pages)
         self.nav_items = {}
         for _ in PAGES:
             self.pages.addWidget(QWidget())
+        if getattr(owner.tray, 'runtime', None):
+            self.nav.add_group('快速访问')
+            for index, (title, icon) in QUICK_PAGES.items():
+                self.nav_items[index] = self.nav.add_page(title, icon, index)
+                self.compact_nav.addItem(title, index)
         for group, indices in PAGE_GROUPS:
             self.nav.add_group(group)
             for index in indices:
                 self.nav_items[index] = self.nav.add_page(PAGES[index], PAGE_SYMBOLS[index], index)
                 self.compact_nav.addItem(f'{group} · {PAGES[index]}', index)
         layout.addWidget(self.nav)
-        layout.addWidget(self.pages, 1)
+        layout.addWidget(self.content, 1)
         self.nav.currentItemChanged.connect(self.navigate)
         self.compact_nav.currentIndexChanged.connect(lambda row: self.setCurrentIndex(self.compact_nav.itemData(row)))
         self.pages.currentChanged.connect(self.select_nav_item)
@@ -71,19 +87,28 @@ class SettingsPages(QWidget):
     def navigate(self, item, _previous):
         index = item.data(Qt.UserRole) if item is not None else None
         if index is not None:
-            self.pages.setCurrentIndex(index)
+            self.setCurrentIndex(index)
 
     def select_nav_item(self, index):
         item = self.nav_items[index]
-        if self.nav.currentItem() is not item:
-            self.nav.setCurrentItem(item)
-        self.compact_nav.setCurrentIndex(self.compact_nav.findData(index))
-        if index == PAGE_GROUPS[0][1][0]:
+        with QSignalBlocker(self.nav), QSignalBlocker(self.compact_nav):
+            if self.nav.currentItem() is not item:
+                self.nav.setCurrentItem(item)
+            self.compact_nav.setCurrentIndex(self.compact_nav.findData(index))
+        if index in (HOME, PAGE_GROUPS[0][1][0]):
             self.nav.scrollToTop()
 
     def count(self): return self.pages.count()
     def currentIndex(self): return self.pages.currentIndex()
-    def setCurrentIndex(self, index): self.pages.setCurrentIndex(index)
+    def setCurrentIndex(self, index):
+        if index not in self.nav_items:
+            return
+        self.owner.switch_section(index)
+
+    def clear_selection(self):
+        with QSignalBlocker(self.nav), QSignalBlocker(self.compact_nav):
+            self.nav.setCurrentRow(-1)
+            self.compact_nav.setCurrentIndex(-1)
 
     def resizeEvent(self, event):
         self.nav.fit_density()
@@ -145,11 +170,17 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         START_MENU: 'build_start_menu', NOTIFICATIONS: 'build_notifications', CURSORS: 'build_cursor_styles',
     }
 
-    def __init__(self, tray, api):
+    def __init__(self, tray, api, *, start_home=False):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint)
         self.setObjectName('SettingsDialog')
         self.setProperty('compactDialog', True)
         self.tray, self.api = tray, api
+        self.hub = None
+        self.section_index = APPEARANCE
+        self._search_delay = QTimer(self)
+        self._search_delay.setSingleShot(True)
+        self._search_delay.setInterval(24)
+        self._search_delay.timeout.connect(self.show_results)
         from idle_fade_options import SINGLE_FIELDS
         self._runtime_switch_keys=('panel_enabled','notes_enabled','clock_enabled','calendar_enabled','watermark_enabled','spectrum_enabled','daily_picture_enabled','flash_enabled','resource_enabled','resource_taskbar','resource_bt_tray','hide_tray','game_mode','fullscreen_detection','passthrough_alt_unlock','desktop_layer_mode','passthrough_mode','desktop_idle_fade_mode','desktop_idle_fade_amount',*SINGLE_FIELDS.values())
         self._runtime_switch_baseline={key:tray.cfg[key] for key in self._runtime_switch_keys}
@@ -167,7 +198,14 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.create_size_selector()
         body.addWidget(self.header)
         search_row=QHBoxLayout()
-        self.setting_query=QLineEdit();self.setting_query.setPlaceholderText('搜索设置，例如：圆角、自启、透明度')
+        self.setting_query=QLineEdit()
+        self.setting_query.setAccessibleName('搜索全部设置')
+        self.setting_query.setPlaceholderText('搜索设置，如 Token 速度、帧率、圆角    Ctrl+K')
+        self.setting_query.installEventFilter(self)
+        self.setting_query.textChanged.connect(self.queue_search)
+        for shortcut in ('Ctrl+K', 'Ctrl+F'):
+            QShortcut(QKeySequence(shortcut), self, activated=self.focus_search)
+        QShortcut(QKeySequence('Ctrl+S'), self, activated=self.save_edits)
         self.setting_query.setClearButtonEnabled(True);self.setting_query.returnPressed.connect(self.search_settings)
         search_row.addWidget(self.setting_query,1);search_row.addWidget(button('搜索',self.search_settings))
         if getattr(tray,'runtime',None):
@@ -180,10 +218,11 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             self.shortcuts.setAccessibleName('跳转到组件设置页')
             search_row.addWidget(self.shortcuts)
         body.addLayout(search_row)
-        self.tabs = SettingsPages()
+        self.tabs = SettingsPages(self)
         body.addWidget(self.tabs, 1)
         self.catalog = field_catalog(api, tray.cfg)
         self._draft = {key: tray.cfg[key] for key in self.catalog}
+        self._shared_baseline = self._draft.copy()
         self._mounted = {}
         self._previous_page = {}
         self._page_density = {}
@@ -197,6 +236,10 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         actions = QHBoxLayout()
         actions.setSpacing(10)
         actions.addWidget(self.status, 1)
+        self.undo_button = button('撤销', self.undo_quick)
+        self.undo_button.setToolTip('撤销最近一次快速调整')
+        actions.addWidget(self.undo_button)
+        self.undo_button.hide()
         actions.addWidget(button('关闭', self.reject))
         self.save = button('保存设置', self.commit, 'primary')
         self.save.setDefault(True)
@@ -216,17 +259,68 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         watch(self)
         self.initialize_size_behavior()
         self.tabs.pages.currentChanged.connect(self.show_page)
-        self.ensure_page(APPEARANCE)
+        self.tabs.setCurrentIndex(HOME if start_home and runtime else APPEARANCE)
+
+    def in_hub(self):
+        return self.hub is not None and self.tabs.content.currentWidget() is self.hub
+
+    def switch_section(self, index):
+        self._search_delay.stop()
+        with QSignalBlocker(self.setting_query):
+            self.setting_query.clear()
+        self.section_index = index
+        self.tabs.select_nav_item(index)
+        if index in QUICK_PAGES:
+            self.show_hub()
+        else:
+            self.tabs.content.setCurrentWidget(self.tabs.pages)
+            self.undo_button.hide()
+            self.save.setText('保存设置')
+            self.save.show()
+            self.save.setDefault(not self.setting_query.hasFocus())
+            self.status.setText('修改后保存，关闭不保存。')
+            if self.tabs.currentIndex() == index:
+                self.show_page(index)
+            else:
+                self.tabs.pages.setCurrentIndex(index)
+
+    def show_hub(self, query=''):
+        if self.hub is None:
+            from settings_hub import SettingsHub
+            self.hub = SettingsHub(self)
+            self.tabs.content.addWidget(self.hub)
+        self.tabs.content.setCurrentWidget(self.hub)
+        self.save.setDefault(False)
+        self.save.setText('保存详细设置')
+        self.undo_button.show()
+        self.hub.open(self.section_index, query)
+
+    def undo_quick(self):
+        from settings_quick import undo_last
+        problem = undo_last(self.tray)
+        self.hub.cancel()
+        self.status.setText(problem or '已撤销上一次快速调整。')
+
+    def has_draft(self):
+        return (self.import_candidate is not None or self.default_candidate is not None or self._profile_dirty
+                or any(self.tray.cfg[key] != val for key, val in self.draft_values().items() if key != 'settings_size'))
+
+    def save_edits(self):
+        if not self.in_hub() or self.has_draft():
+            self.commit()
 
     def open_secondary(self, callback):
         before={key:self.tray.cfg[key] for key in self.catalog}
         draft=self.draft_values()
+        old_index = self.hub.index if self.in_hub() else None
         try:
             callback()
         finally:
             changed={key:(draft[key] if draft[key]!=previous else self.tray.cfg[key])
                      for key,previous in before.items() if self.tray.cfg[key]!=previous}
             if changed:self.set_draft_values(changed)
+            if self.in_hub() and self.hub.index is old_index:
+                self.hub.refresh()
 
     def __getattr__(self, name):
         page = self.PAGE_ATTRIBUTES.get(name)
@@ -339,7 +433,10 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         finally:
             self._suspended = False
             if not self.tray.runtime.closed:
-                self.ensure_page(index)
+                if self.in_hub():
+                    self.hub.refresh()
+                else:
+                    self.ensure_page(index)
                 self.show()
 
     @staticmethod
@@ -877,6 +974,19 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             self.action_row(form, '查找与修复', button('统一搜索…', runtime.productivity.open_search),
                             button('失效入口检查…', runtime.productivity.open_references))
 
+    def after_close(self):
+        self._search_delay.stop()
+        # Only the small, clean landing page can be reopened without rebuilding.
+        # Never retain a detailed editor, an import or pending interactive state.
+        if (self.in_hub() and self.section_index == HOME and not self._mounted
+                and not self._previous_page and not self._suspended and not self.setting_query.text()
+                and not self.hub.pending and not self.has_draft() and not self.hub.home.isVisibleTo(self.hub)
+                and len(self.hub.rows) <= self.hub.BATCH and not self.tray.runtime.closed):
+            self._idle_release.timer.setInterval(8000)
+            self._idle_release.timer.start()
+            return
+        self.release_idle_resources()
+
     def release_idle_resources(self):
         if self.isVisible() or self._suspended:return False
         if getattr(self.tray,'settings_dialog',None) is self:del self.tray.settings_dialog
@@ -976,7 +1086,15 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         if self.import_candidate is not None:
             return
         from panel_preferences import CONFIG_KEYS
-        self.set_draft_values({key: self.tray.cfg[key] for key in CONFIG_KEYS + ('card_design',)})
+        # A menu can change one shared preference while other card fields
+        # have unsaved edits. Only follow fields still on their old values.
+        current = {key: self.tray.cfg[key] for key in CONFIG_KEYS + ('card_design',)}
+        draft = self.draft_values()
+        updates = {key: val for key, val in current.items()
+                   if draft[key] == self._shared_baseline[key] and val != draft[key]}
+        self._shared_baseline.update(current)
+        if updates:
+            self.set_draft_values(updates)
         self.refresh_preset_names(self.profile_candidate())
 
     def fill_fields(self, cfg):
@@ -996,6 +1114,7 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         self.default_candidate = None
         self.set_transfer_message(self.transfer_help)
         self._manual_dimensions=list(cfg.get('settings_manual_size',[]));self._custom_density=cfg.get('settings_custom_density',100)
+        self._shared_baseline = {key: cfg[key] for key in self.catalog}
         self.fill_fields(dict(cfg,settings_size='medium'));self.adapt_interface()
         runtime = getattr(self.tray, 'runtime', None)
         if runtime:
@@ -1003,7 +1122,13 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             self.update_changed(runtime.updater.message)
         if 'startup_status' in self.__dict__:
             self.check_startup()
-        self.status.setText('未保存的修改会在关闭时放弃。')
+        if self.in_hub():
+            if self.section_index == HOME and self.hub.keys != [key for key in cfg.get('settings_favorites', []) if key in self.hub.index]:
+                self.hub.refresh()
+            else:
+                self.hub.sync()
+        else:
+            self.status.setText('未保存的修改会在关闭时放弃。')
         self.refresh_config_status()
         usage = self.__dict__.get('usage_page')
         if usage is not None:
@@ -1070,7 +1195,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         if runtime:
             runtime.panels.shown=self.tray.cfg['panels_visible']
             runtime.was_dock_visible=self.tray.cfg['dock_visible']
-            runtime.flash.sync(reload=True)
+            if 'flash' in vars(runtime) or self.tray.cfg['flash_enabled']:
+                runtime.flash.sync(reload=True)
             runtime.apply_settings()
             if getattr(runtime,'notes',None):runtime.notes.reload()
             runtime.layout.apply()
@@ -1100,7 +1226,8 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         notes=getattr(getattr(self.tray,'runtime',None),'notes',None)
         if notes and not notes.flush():
             self.status.setText('便签尚未保存，请先保存便签后重试。');return
-        flash=getattr(getattr(self.tray,'runtime',None),'flash',None)
+        runtime=getattr(self.tray,'runtime',None)
+        flash=vars(runtime).get('flash') if runtime else None
         if flash and not flash.save_draft():
             self.status.setText('闪念草稿尚未保存，请先检查后重试。');return
         imported=self.import_candidate is not None
@@ -1148,6 +1275,9 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
         if startup_changed and not self.api.set_autostart(cfg['autostart']):
             self.status.setText('启动项保存失败，设置尚未应用。请查看日志。')
             return
+        if not imported and not defaults_selected:
+            from settings_quick import track_changes
+            track_changes(previous, cfg, self.catalog)
         recover=imported and self.api.config_status().get('blocked',False)
         saved=self.api.recover_config_defaults(cfg) if recover else self.api.save_config(cfg)
         self.refresh_config_status()
@@ -1180,6 +1310,7 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
                 self.import_candidate=None;self.import_path=None
                 self.set_transfer_message('导入已保存。导入前备份：'+backup.name+'；可从数据目录重新导入恢复。')
             self.default_candidate = None
+            self.tray._quick_history = []
         else:
             from settings_effects import apply_changes
             apply_changes(self.tray,self.api,previous)
@@ -1191,6 +1322,10 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             self._startup_job = None
         if 'startup_status' in self.__dict__:
             self.check_startup()
+        self._shared_baseline = {key: self.tray.cfg[key] for key in self.catalog}
+        if self.in_hub():
+            self.hub.refresh()
+            self.save.hide()
         self.status.setText('设置已保存并生效，可继续调整。')
         taskbar=getattr(getattr(self.tray,'runtime',None),'taskbar',None)
         error=getattr(taskbar,'error','') or getattr(getattr(taskbar,'text',None),'error','')
@@ -1319,14 +1454,56 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             self.tray.dock.launch(self.tray.runtime.updater.release_url)
 
     def search_targets(self):
-        from settings_catalog import targets
-        return targets(self.catalog,self.tray.runtime)
+        from settings_quick import search_rows
+        return search_rows(self.catalog, self.tray.runtime)
+
+    def focus_search(self):
+        self.setting_query.setFocus(Qt.ShortcutFocusReason)
+        self.setting_query.selectAll()
+
+    def eventFilter(self, watched, event):
+        if watched is self.__dict__.get('setting_query'):
+            if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape and watched.text():
+                watched.clear()
+                return True
+            if event.type() in (QEvent.FocusIn, QEvent.FocusOut) and 'save' in self.__dict__:
+                self.save.setDefault(event.type() == QEvent.FocusOut and not self.in_hub())
+        return super().eventFilter(watched, event)
+
+    def queue_search(self, text):
+        if text.strip():
+            self._search_delay.start()
+        else:
+            self.switch_section(self.section_index)
+
+    def show_results(self):
+        self._search_delay.stop()
+        query = self.setting_query.text().strip()
+        if query:
+            self.tabs.clear_selection()
+            self.show_hub(query)
 
     def search_settings(self):
-        dialog=self.tray.runtime.productivity.open_search()
-        dialog.scope.setCurrentIndex(dialog.scope.findData('settings'));dialog.query.setText(self.setting_query.text());dialog.refresh();dialog.query.setFocus()
+        if not self.setting_query.text().strip():
+            self.focus_search()
+            return
+        self.show_results()
+        self.hub.first_result()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.setting_query.text():
+            self.setting_query.clear()
+            self.focus_search()
+            return
+        super().keyPressEvent(event)
 
     def focus_setting(self,key):
+        if key.startswith(('@metric/', 'resource_')) and key not in self.catalog:
+            from settings_quick import resource_options
+            if key in resource_options():
+                self.tabs.setCurrentIndex(HOME)
+                self.hub.show_one(key)
+                return
         if key.startswith('@editor/'):
             from settings_shortcuts import component_links
             for entry in component_links(self.tray.runtime,self.catalog):
@@ -1340,8 +1517,13 @@ class SettingsDialog(SettingsFieldEditors,AppearanceProfileMixin,SettingsSizingM
             navigation = self.tabs.compact_nav if self.tabs.compact_nav.isVisible() else self.tabs.nav
             navigation.setFocus(Qt.ShortcutFocusReason)
             return
-        runtime=self.tray.runtime
-        actions={'@clock':lambda:runtime.clock.open_settings(),'@calendar':lambda:runtime.calendar.open_settings(),'@notes':runtime.notes.manage,'@groups':runtime.panels.manage_groups,'@layouts':runtime.productivity.open_layouts,'@references':runtime.productivity.open_references}
+        if key == 'settings_size':
+            self.size_mode.setFocus(Qt.ShortcutFocusReason)
+            return
+        runtime=getattr(self.tray, 'runtime', None)
+        if key.startswith('@') and not runtime:
+            return
+        actions={'@clock':lambda:runtime.clock.open_settings(),'@calendar':lambda:runtime.calendar.open_settings(),'@notes':runtime.notes.manage,'@groups':runtime.panels.manage_groups,'@layouts':runtime.productivity.open_layouts,'@references':runtime.productivity.open_references} if runtime else {}
         if key in actions:actions[key]();return
         if key not in self.catalog:
             return

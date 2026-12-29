@@ -8,10 +8,18 @@ from PyQt5.QtGui import QImage, QPixmap, QTransform
 
 
 @lru_cache(maxsize=1)
-def rasterizer():
+def renderer():
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]/'artifacts'))
     try:
-        kernel = ctypes.CDLL(str(root/'dock-render'/'DockRefraction.dll')).dock_refract
+        return ctypes.CDLL(str(root/'dock-render'/'DockRefraction.dll'))
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def rasterizer():
+    try:
+        kernel = renderer().dock_refract
     except (OSError, AttributeError):
         return None
     ptr, integer = ctypes.c_void_p, ctypes.c_int

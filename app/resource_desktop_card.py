@@ -48,13 +48,13 @@ class ResourceDesktopCard(ResourceContentHost):
         self.reposition()
         self.restoring=False
 
-    def sync_window(self):
+    def sync_window(self, *, defer_refresh=False):
         if self.sync_palette():
             self.header.setStyleSheet('color:%s;font-size:11px;font-weight:600;'%self.colors['ink'])
             self.settings_button.setIcon(icon('settings',self.colors['ink'],14))
             self.settings_button.setIconSize(QSize(14,14))
         if not self.isVisible():self.show()
-        self.refresh()
+        if not defer_refresh:self.refresh()
 
     def refresh(self):
         if self.page_key=='resources':
@@ -136,8 +136,10 @@ class ResourceDesktopCard(ResourceContentHost):
         from component_passthrough import component_actions
         menu=AlignedMenu(self)
         menu_heading(menu,RESOURCE_PAGES[self.page_key])
-        page={'resources':5,'traffic':5,'ai':3,'music':3,'weather':7,'news':7,
-              'pomodoro':9,'agenda':9,'mail':9}.get(self.page_key,8)
+        from settings_sections import CARD_SETTINGS
+        from settings_menu import add_quick_menu
+        page = CARD_SETTINGS.get(self.page_key, 8)
+        add_quick_menu(menu, self.runtime, self.page_key)
         menu.addAction('组件设置…',lambda:self.service.settings(page))
         menu.addAction('组件布局…',lambda:self.service.settings(8))
         menu.addSeparator()

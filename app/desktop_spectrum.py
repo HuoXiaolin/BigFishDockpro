@@ -3,7 +3,7 @@ from ctypes import wintypes
 from math import ceil, cos, exp, hypot, pi, sin, tau
 from time import monotonic
 
-from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QTimer, Qt
+from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt
 from PyQt5.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import QApplication, QColorDialog, QWidget
 
@@ -64,6 +64,8 @@ def paint_ring_targets(painter, area):
 def add_menu_actions(menu, runtime):
     from component_preferences import open_preferences
     from ui_style import menu_group
+    from settings_menu import add_quick_menu
+    add_quick_menu(menu, runtime, 'spectrum')
     menu.addAction('音乐频谱设置…', lambda: open_preferences(runtime, 'spectrum'))
     from appearance_presets import APPEARANCE_SOURCES
     cfg = runtime.dock.cfg
@@ -125,8 +127,8 @@ class DesktopSpectrum(QWidget):
         self.crown_started = None
         self.sphere_time = None
         self.sphere_angle = self.sphere_strength = 0.
-        self.animation_timer = QTimer(self)
-        self.animation_timer.setInterval(34)
+        from frame_clock import FrameTimer
+        self.animation_timer = FrameTimer(self, 34)
         self.animation_timer.timeout.connect(self.advance_animation)
         self.drag = None
         self.ring_height_preview = None

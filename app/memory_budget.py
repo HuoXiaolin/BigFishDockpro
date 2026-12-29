@@ -48,7 +48,22 @@ class MemoryBudget:
         if time.monotonic()-self.last_release<60:return
         if runtime.dock.timer.isActive() or any(getattr(w,'_fold_surface',None)
                                                  for w in QApplication.topLevelWidgets()):return
-        self.reclaim(trim_caches=private_resident()>=44*2**20)
+        # Keep live icons and wallpaper hot at moderate pressure.
+        amount = private_resident()
+        if 44*2**20 <= amount < 80*2**20:
+            self.trim_renderers(aggressive=False)
+        self.reclaim(trim_caches=amount >= 80*2**20)
+
+    def trim_renderers(self, *, aggressive):
+        dock=self.runtime.dock
+        cache=getattr(dock, '_shelf_cache', None)
+        if cache:
+            cache.trim(0 if aggressive or not dock.isVisible() else 512*1024)
+        for item in dock.items:
+            scaled=item.get('_scaled')
+            if scaled:
+                for key in list(scaled)[:-1]:
+                    scaled.pop(key,None)
 
     def prepare_settings(self):
         """Drop hidden renderers before allocating a settings window."""
@@ -82,10 +97,7 @@ class MemoryBudget:
         from app_catalog import clear_discovery_cache
         from wallpaper_source import clear_image_caches
         clear_discovery_cache();clear_image_caches();QPixmapCache.clear();runtime.dock.icons.clear()
-        for item in runtime.dock.items:
-            scaled=item.get('_scaled')
-            if scaled:
-                for key in list(scaled)[:-1]:scaled.pop(key,None)
+        self.trim_renderers(aggressive=True)
         # Let deferred widget destruction finish before releasing allocator caches.
         QTimer.singleShot(0,self.finish)
         return True

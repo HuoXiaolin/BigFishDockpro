@@ -162,7 +162,9 @@ class BluetoothGauge(QObject):
     def build_menu(self):
         rows,pages=self.tray_group()
         from ui_style import menu_heading
-        self.menu.clear();menu_heading(self.menu,'外设电量')
+        from settings_menu import clear_menu
+        clear_menu(self.menu)
+        menu_heading(self.menu,'外设电量')
         for row in rows:
             self.menu.addAction(tray_line(row).replace('&','&&')).setEnabled(False)
         if not rows:self.menu.addAction(self.owner.battery_status(tray=True)).setEnabled(False)
@@ -170,6 +172,8 @@ class BluetoothGauge(QObject):
             self.menu.addAction(f'下一组（{self.tray_page+1}/{pages}）',self.turn_tray)
         self.menu.addSeparator()
         self.menu.addAction('刷新电量',self.owner.refresh_batteries)
+        from settings_menu import add_quick_menu
+        add_quick_menu(self.menu, self.owner.runtime, 'bluetooth')
         self.menu.addAction('外设电量设置…',lambda:self.owner.settings(page=5))
         self.menu.addSeparator()
         self.menu.addAction('关闭外设电量托盘图标',lambda:self.owner.set_options(resource_bt_tray=False))

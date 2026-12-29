@@ -124,9 +124,9 @@ class FoldSurface(QWidget):
         if not self.prime_first_frame():
             self.finish()
             return
-        if sys.platform == 'win32':
-            ctypes.windll.dwmapi.DwmFlush()
-        # Both layers are ready. Exchange their opacity together, before any
+        # prime_first_frame already flushed the backing store. Waiting for a
+        # compositor refresh here can block all other windows for many frames.
+        # Exchange the two layers' opacity together, before any
         # layout, native resize, repaint or event processing can intervene.
         self.setWindowOpacity(self.opacity)
         effect = getattr(self.owner, '_idle_opacity_effect', None)

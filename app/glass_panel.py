@@ -911,6 +911,8 @@ class DesktopPanel(Foldable,QDialog):
         from fold_options import FoldOptions
         from ui_style import exec_dialog,menu_group,menu_heading
         menu_heading(menu,self.model['name']+' · 桌面收纳')
+        from settings_menu import add_quick_menu
+        add_quick_menu(menu, self.runtime, 'panel')
         menu.addAction('外观与收起…').triggered.connect(self.edit_options)
         menu.addAction('粘贴到桌面').triggered.connect(lambda:self.paste_files())
         menu.addSeparator()
@@ -1235,7 +1237,7 @@ class DesktopPanel(Foldable,QDialog):
             changes = self.manager.group_changes(self.identity,geometry=geometry,**({'compact':False} if self.manual_resize else {}))
             if anchor is not None:changes['display_layout']=anchor
             if not persist:self.dock.cfg.update(changes);return
-            if any(self.dock.cfg.get(key)!=value for key,value in changes.items()) and not self.manager.commit(**changes):return
+            if any(self.dock.cfg.get(key)!=value for key,value in changes.items()) and not self.manager.commit(_interactive=True,**changes):return
             self.manual_resize = False
             self._layout_geometry=self.geometry().getRect()
             return

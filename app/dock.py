@@ -286,6 +286,8 @@ def _configuration_store():
     global _config_store
     from config_store import ConfigStore
     if _config_store is None or _config_store.path != Path(CONFIG_PATH):
+        if _config_store is not None:
+            _config_store.writer.stop()
         _config_store = ConfigStore(CONFIG_PATH, log)
     return _config_store
 
@@ -345,8 +347,8 @@ def load_config():
     return cfg
 
 
-def save_config(cfg):
-    return _configuration_store().save(cfg)
+def save_config(cfg, *, background=False):
+    return _configuration_store().save(cfg, background=background)
 
 
 # ----------------------------------------------------------------------------
@@ -916,9 +918,8 @@ class Dock(QWidget):
         self._split_flags = []
         self._logged_once = False
 
-        self.timer = QTimer(self)
-        self.timer.setTimerType(Qt.PreciseTimer)
-        self.timer.setInterval(16)
+        from frame_clock import FrameTimer
+        self.timer = FrameTimer(self)
         self.timer.timeout.connect(self._tick)
 
         self.proc_timer = QTimer(self)
@@ -1002,7 +1003,7 @@ class Dock(QWidget):
                         component.sync()
                 for note in runtime.notes.windows.values():
                     if note.isVisible() and note.effective_appearance()['theme']=='auto':note.apply_style()
-                if runtime.flash.edge:runtime.flash.sync()
+                if 'flash' in vars(runtime) and runtime.flash.edge:runtime.flash.sync()
                 if runtime.spectrum:runtime.spectrum.update()
                 if runtime.daily_picture:runtime.daily_picture.update()
                 if runtime.custom_cards:runtime.custom_cards.redraw()
@@ -1639,7 +1640,7 @@ class Dock(QWidget):
             self._motion_tick = time.perf_counter()
             screen = self.screen()
             hz = screen.refreshRate() if screen else 0.
-            self.timer.start(max(7, round(1000 / (hz if hz >= 24. else 60.))))
+            self.timer.start(1000 / (min(hz, 240.) if hz >= 24. else 60.))
 
     request_glass_frame = _kick
 
@@ -1913,7 +1914,7 @@ class Dock(QWidget):
             return
         self.page_index = (self.page_index+delta) % self.page_count
         self.cfg["dock_page"] = self.page_index
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.mouse_x = self.mouse_smooth = -99999.0
         self.hover_index = self.pressed = self.drag_idx = -1
         self._cancel_folder_hover()
@@ -2469,17 +2470,17 @@ class DockTray(QSystemTrayIcon):
         record(self.dock,'settings_open')
         budget = getattr(getattr(self, 'runtime', None), 'memory_budget', None)
         dialog = getattr(self, 'settings_dialog', None)
-        if budget and (dialog is None or not dialog.isVisible()):
+        if budget and dialog is None:
             budget.prepare_settings()
         if hasattr(self, 'runtime'):
             self.runtime.settings_open = True
         if not hasattr(self, 'settings_dialog'):
             from settings_dialog import SettingsDialog
             # Use this module's globals even when launched as the frozen __main__.
-            self.settings_dialog = SettingsDialog(self, sys.modules[__name__])
+            self.settings_dialog = SettingsDialog(self, sys.modules[__name__], start_home=hasattr(self, "runtime"))
         if hasattr(self, 'runtime') and not getattr(self.settings_dialog, '_runtime_bound', False):
             self.settings_dialog.finished.connect(lambda _: self.runtime.settings_closed())
-            self.settings_dialog.finished.connect(self.settings_dialog.release_idle_resources)
+            self.settings_dialog.finished.connect(self.settings_dialog.after_close)
             self.settings_dialog._runtime_bound = True
         if self.settings_dialog.isVisible() and not self.settings_dialog.isMinimized():
             self.settings_dialog.raise_()
@@ -2541,7 +2542,7 @@ class DockTray(QSystemTrayIcon):
 
     def set_icon_size(self, px):
         self.cfg["icon_size"] = int(px)
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.dock.reload()
 
     def set_bump(self, key):
@@ -2550,13 +2551,13 @@ class DockTray(QSystemTrayIcon):
 
     def set_language(self, val):
         self.cfg["lang"] = "en" if str(val) == "en" else "zh"
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         set_lang(self.cfg["lang"])
         self.dock.update()                # Dock 上的提示文字也跟着换
 
     def set_blur(self, val):
         self.cfg["blur_px"] = int(val)
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.dock.refresh_backdrop()      # 立刻按新的模糊程度重抓一次
 
     def ask_blur(self):
@@ -2570,12 +2571,12 @@ class DockTray(QSystemTrayIcon):
 
     def set_transparency(self, val):
         self.cfg["transparency"] = int(val)
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.dock.update()
 
     def set_theme(self, val):
         self.cfg["theme"] = val
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         if val == "auto":
             self.dock._sys_light = system_is_light()
         from ui_style import apply_theme
@@ -2587,7 +2588,7 @@ class DockTray(QSystemTrayIcon):
 
     def set_layer(self, val):
         self.cfg["layer"] = val
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.dock.apply_layer()
 
     def set_position(self, val):
@@ -2595,7 +2596,7 @@ class DockTray(QSystemTrayIcon):
             self.ask_custom_position()
             return
         self.cfg["position"] = val
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.dock.reposition()
         self.dock.refresh_backdrop()      # 换了位置，背后的画面也要重抓一次
 
@@ -2609,13 +2610,13 @@ class DockTray(QSystemTrayIcon):
             return
         self.cfg["custom_bottom"] = int(val)
         self.cfg["position"] = "custom"
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.dock.reposition()
         self.dock.refresh_backdrop()      # 换了位置，背后的画面也要重抓一次
 
     def set_blur_mode(self, val):
         self.cfg["blur_mode"] = val
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         self.dock.start_backdrop()
 
     def refresh_now(self):
@@ -2632,7 +2633,7 @@ class DockTray(QSystemTrayIcon):
 
     def set_flag(self, key, value, glass=False, running=False, geometry=False):
         self.cfg[key] = bool(value)
-        save_config(self.cfg)
+        save_config(self.cfg, background=True)
         if glass:
             self.dock.start_backdrop()
         if running:

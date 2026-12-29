@@ -114,6 +114,11 @@ class SettingsSizingMixin:
             for reference in getattr(self,'_page_density',{}).values():
                 apply_density(reference,factor)
             self.tabs.nav.fit_density()
+            hub = getattr(self, 'hub', None)
+            if hub:
+                hub.preview.updateGeometry()
+                for item in hub.rows.values():
+                    item.set_density()
             area=self.available_interface_area()
             self.setMinimumSize(min(round(SETTINGS_MINIMUM[0]*self._window_factor),area.width()-24),
                                 min(round(SETTINGS_MINIMUM[1]*self._window_factor),area.height()-24))
